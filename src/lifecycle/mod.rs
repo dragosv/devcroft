@@ -57,7 +57,6 @@ pub use status::{
     recommend_next_steps, status, status_view, wait_for_services_with,
 };
 pub use terminate::{GRACE_PERIOD, TerminateError, down, rm};
-pub(crate) use up::is_keeper_internal;
 pub use up::{
     ACTIVATION_FD_ENV, ACTIVATION_OVERLAY_ENV, KeeperEnv, UpAgentOptions, UpError, UpOptions,
     UpOutcome, ssh_key_pipe, up,
