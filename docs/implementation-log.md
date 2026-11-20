@@ -1492,3 +1492,40 @@ Implemented groups 2–5 across `src/` (`config`, `policy`, `trust_store`, `life
   - Full `--no-fail-fast` sweep with `DEVCROFT_TEST_PROVIDER=test`: ~60 integration targets passed (`nix`, `devbox`, `devenv`, `mise`, `test` rows); the 5 migrated assertion failures (`config_warnings_cli`, `filesystem_deny_never_compiles`, `provider_addition_is_inert`, `provisioning_attribution`, `pixi_provider_e2e`) were fixed and re-verified green above. One unrelated failure remained: `tests/broker_claude.rs` (`claude-code-2.1.293` / Bun v1.4.3 macOS arm64 exited with `TypeError: Failed to format a number` inside Bun's bundle before making an HTTP request; `provider_addition_is_inert` confirms baseline Seatbelt grants did not change).
   - **Material skips on macOS ARM64:** Linux mount/PID/user/network namespace & Landlock tests (`mount_locked_flags`, `mount_view_e2e`, `up_pid_namespace`, `runtime_namespace`, `isolated_egress_e2e`, `network_isolation_e2e`, `abstract_socket_not_reachable`, `fleet_*`), `postgres` (`shmget` unsupported under Seatbelt), `rsync` (`chdir` refused under Seatbelt), unauthenticated `flox` FloxHub tests under `DEVCROFT_TEST_PROVIDER=test`, `DEVCROFT_TEST_NODE` JS test, and `script` PTY test.
   - **Linux pending:** tasks `1.1`–`1.3`, `2.4` (live `fleet` CLI), `3.3`/`3.10`/`7.2` (Landlock), `3.6` (fleet mount view), `3.7` (curl/git/Go/Node TLS matrix), and `5.1` (Linux sample `/tmp` checks + online `flox-clap`/`nix-go`).
+
+**Session streams had one bound in each direction missing (2026-11-20).**
+The microVM evaluation's unread-output probe found that the keeper queued
+a session's output without limit. A client that kept its connection open
+without reading grew the keeper by everything the child wrote, and that is
+the process tier's keeper too. The channel is now 32 frames (256 KiB).
+
+The opposite direction had two defects:
+
+- **The client queued stdin without limit.** `yes | devcroft exec sleep
+  100` took 5.8 GB into the client in 2 s (measured, `tests/exec_stdin_backpressure.rs`
+  on the previous code).
+- **The keeper wrote stdin to the child inline.** Once a child that does
+  not read had a full pipe, the session loop stopped reading the
+  connection. Ctrl-C sat unread behind the stdin, and a client that gave up
+  left the child running and holding one of the keeper's 16 connection
+  slots.
+
+The fixes:
+
+- The client's queue is now bounded at 64 frames, and signals and resizes
+  never block on it. A signal that cannot be queued is undeliverable in
+  order, so it ends the session the way TERM already did: after the grace
+  period, the client closes the connection.
+- The keeper writes stdin from its own thread through a 16-frame queue. A
+  full queue stops reading the connection, which is the backpressure, but
+  the keeper still polls it for hang-up.
+
+Two macOS facts shaped the fix, both measured:
+
+- `poll` reports `POLLHUP` on a unix socket with unread data only when
+  `POLLIN` is requested; with `events = 0` it reports nothing.
+- `send(…, MSG_DONTWAIT)` blocks on a blocking `AF_UNIX` socket. That one
+  also broke the first version of the libkrun vsock patch.
+
+An ordered stream cannot do better than this. A signal behind unconsumed
+stdin is delivered only once the child reads, or the session ends.
