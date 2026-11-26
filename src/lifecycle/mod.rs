@@ -33,17 +33,13 @@ pub use hooks::HookError;
 pub use materialize::{
     ENTRY as MATERIALIZE_ENTRY, Installer, REQUEST_ENV as MATERIALIZE_REQUEST_ENV,
 };
-pub use plan::{
-    DeclaredPlan, PlanAction, PlanRefusal, PlannedAgent, PlannedBroker, PlannedCredential,
-    RecordedPlan, UpPlan, plan_up,
-};
-pub(crate) use state::recorded_artifact_objects;
 pub use state::{
     AgentMetaState, Allocation, Health, KEEPER_PROTOCOL_VERSION, Liveness, Meta, RecordedAgent,
     ServicePortBinding, StatePaths, ToolsRecord, client_key_paths, data_dir, fleet_state_dir,
     health, list_recorded_sandboxes, list_recorded_sandboxes_in, liveness, policy_digest,
     read_meta, required_keeper_protocol,
 };
+pub(crate) use state::{acquire_lifecycle_lock, recorded_artifact_objects};
 pub use status::{
     AllocationDto, BaseRuntimeDto, BrewKegDto, BrokerRefDto, DegradedCapabilityDto,
     DesiredManifestInput, DesiredStatus, EndpointDto, HostRuntimeEntryDto, KEEPER_QUERY_TIMEOUT,

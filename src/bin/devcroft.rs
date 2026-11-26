@@ -182,6 +182,7 @@ fn main() {
         Some("ps") => std::process::exit(cli_ps()),
         Some("fleet") => std::process::exit(cli_fleet(&args[2..])),
         Some("ssh") => std::process::exit(cli_ssh(&args[2..])),
+        Some("runtime") => std::process::exit(cli_runtime(&args[2..])),
         Some("policy") => std::process::exit(cli_policy(&args[2..])),
         Some("why") => std::process::exit(cli_why(&args[2..])),
         Some("help") | Some("--help") | Some("-h") => {
@@ -231,17 +232,29 @@ sandboxes
       [--plan]                  (--plan previews statically without writes or provider runs;
       [--tools <dir>]            --name gives this project root its own sandbox;
       [--recreate]               --tools adds your own tooling layer's PATH;
-      [--agent <recipe>]         --agent*/--no-agent choose or upgrade the agent)
+      [--agent <recipe>]         --agent*/--no-agent choose or upgrade the agent;
       [--agent-auth <mode>]
       [--no-agent]
       [--agent-from-config]
       [--agent-upgrade]
       [--drop-auth-state]
+      [--vm]                     --vm uses opt-in macOS ARM64 microVM runtime; process tier
+      [--vm-manifest <path>]     remains default)
   down [name]                 stop a sandbox, keeping its state
   rm [name] [--yes]           stop a sandbox and delete its state
   trust [--sandbox <name>]    approve the exact devcroft.toml bytes for this checkout
       [--revoke]              (non-interactively requires --yes --sha256 <hex>)
       [--yes] [--sha256 <h>]
+
+runtime (opt-in VM & user grants)
+  runtime status              show host microVM qualification and default tier
+  runtime list                list user-owned native and trusted-editor grants
+  runtime grant-native        authorize native process-tier execution for a project
+      [--project <dir>]
+  runtime grant-trusted-editor  allow Remote-SSH ssh-config for a VM project
+      [--project <dir>]
+  runtime export-disk [name]  export a stopped VM's private disk with SHA-256 verification
+      --out <path>
 
 running things
   exec [name] -- <cmd>        run one command inside a sandbox
@@ -305,7 +318,7 @@ agents (host)
 
 ssh
   ssh [name]                  connect over the sandbox's own SSH server
-  ssh-config [--write|--diff] emit, preview diff, or atomically update ~/.ssh/config
+  ssh-config [--write] [name] emit (or install) ~/.ssh/config (name required for VM instances)
   proxy <name>.devcroft       ProxyCommand handler; not typed directly
 
   help                        this text
@@ -364,6 +377,39 @@ fn cli_exec(args: &[String]) -> i32 {
         },
     };
 
+    match devcroft::vm::load_vm_instance(&sandbox_name) {
+        Ok(Some(vm)) => {
+            if !vm
+                .state
+                .host_process
+                .as_ref()
+                .is_some_and(devcroft::vm::is_owned_helper_alive)
+            {
+                eprintln!(
+                    "devcroft exec: VM sandbox '{sandbox_name}' is not running; run `devcroft up --vm` first"
+                );
+                return 5;
+            }
+            let req = devcroft::exec::ExecRequest {
+                cmd: cmd.clone(),
+                args: cmd_rest.to_vec(),
+                cwd: devcroft::vm::map_guest_cwd(&vm.meta.project_root, &cwd),
+            };
+            return match devcroft::exec::exec_on_socket(&vm.keeper_socket(), &req) {
+                Ok(code) => code,
+                Err(e) => {
+                    eprintln!("devcroft exec: {e}");
+                    5
+                }
+            };
+        }
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("devcroft exec: {e}");
+            return e.exit_code();
+        }
+    }
+
     if !no_up && let Err((msg, code)) = maybe_auto_up(&sandbox_name, &cwd) {
         eprintln!("devcroft exec: {msg}");
         return code;
@@ -421,6 +467,37 @@ fn cli_shell(args: &[String]) -> i32 {
             }
         },
     };
+
+    match devcroft::vm::load_vm_instance(&sandbox_name) {
+        Ok(Some(vm)) => {
+            if !vm
+                .state
+                .host_process
+                .as_ref()
+                .is_some_and(devcroft::vm::is_owned_helper_alive)
+            {
+                eprintln!(
+                    "devcroft shell: VM sandbox '{sandbox_name}' is not running; run `devcroft up --vm` first"
+                );
+                return 5;
+            }
+            let req = devcroft::exec::ShellRequest {
+                cwd: devcroft::vm::map_guest_cwd(&vm.meta.project_root, &cwd),
+            };
+            return match devcroft::exec::shell_on_socket(&vm.keeper_socket(), &req) {
+                Ok(code) => code,
+                Err(e) => {
+                    eprintln!("devcroft shell: {e}");
+                    5
+                }
+            };
+        }
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("devcroft shell: {e}");
+            return e.exit_code();
+        }
+    }
 
     if !no_up && let Err((msg, code)) = maybe_auto_up(&sandbox_name, &cwd) {
         eprintln!("devcroft shell: {msg}");
@@ -508,6 +585,36 @@ fn cli_proxy(args: &[String]) -> i32 {
         }
     };
 
+    // VM instances keep their own per-instance SSH host key and authorized key,
+    // so route directly to `vm.ssh_socket()` without running native keygen/auto-up.
+    match devcroft::vm::load_vm_instance(&sandbox_name) {
+        Ok(Some(vm)) => {
+            if !vm
+                .state
+                .host_process
+                .as_ref()
+                .is_some_and(devcroft::vm::is_owned_helper_alive)
+            {
+                eprintln!(
+                    "devcroft proxy: VM sandbox '{sandbox_name}' is not running; run `devcroft up --vm` first"
+                );
+                return 5;
+            }
+            return match devcroft::ssh::proxy_socket(&vm.ssh_socket()) {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("devcroft proxy: {e}");
+                    5
+                }
+            };
+        }
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("devcroft proxy: {e}");
+            return e.exit_code();
+        }
+    }
+
     // ssh spec's key-management requirement: any ssh-related command
     // ensures the client keypair exists before proceeding, so the real
     // ssh client on the other end of stdio finds its `IdentityFile` in
@@ -535,26 +642,38 @@ fn cli_proxy(args: &[String]) -> i32 {
     }
 }
 
-/// `devcroft ssh-config [--write]` (ssh spec's "ssh-config emission"
+/// `devcroft ssh-config [--write] [name]` (ssh spec's "ssh-config emission"
 /// requirement, task 6.2): prints design.md decision 3's wildcard `Host
-/// *.devcroft` block, or with `--write`, idempotently inserts/updates it
-/// as a marker-delimited managed section in `~/.ssh/config`.
+/// *.devcroft` block for native sandboxes, or gates VM instance blocks behind
+/// `trusted_editor` user grants.
 fn cli_ssh_config(args: &[String]) -> i32 {
-    const USAGE: &str = "devcroft ssh-config: usage: devcroft ssh-config [--write | --diff]";
-    enum Mode {
-        Print,
-        Diff,
-        Write,
-    }
-    let mode = match args {
-        [] => Mode::Print,
-        [flag] if flag == "--write" => Mode::Write,
-        [flag] if flag == "--diff" => Mode::Diff,
-        _ => {
+    const USAGE: &str = "devcroft ssh-config: usage: devcroft ssh-config [--write] [name]";
+    let mut write = false;
+    let mut name: Option<String> = None;
+    for a in args {
+        if a == "--write" {
+            write = true;
+        } else if a.starts_with('-') {
+            eprintln!("{USAGE}");
+            return 2;
+        } else if name.is_none() {
+            if !devcroft::config::is_valid_name(a) {
+                eprintln!(
+                    "devcroft ssh-config: '{a}' is not a valid sandbox name \
+                     ([a-z0-9][a-z0-9-]{{0,31}})"
+                );
+                return 2;
+            }
+            name = Some(a.clone());
+        } else {
             eprintln!("{USAGE}");
             return 2;
         }
-    };
+    }
+
+    if let Some(sandbox_name) = name {
+        return cli_vm_ssh_config(&sandbox_name, write);
+    }
 
     let (private_path, public_path) = match devcroft::lifecycle::client_key_paths() {
         Ok(paths) => paths,
@@ -626,6 +745,85 @@ fn cli_ssh_config(args: &[String]) -> i32 {
             }
             println!(
                 "devcroft: wrote the devcroft block to {}",
+                config_path.display()
+            );
+            0
+        }
+    }
+}
+
+fn cli_vm_ssh_config(sandbox_name: &str, write: bool) -> i32 {
+    let vm = match devcroft::vm::load_vm_instance(sandbox_name) {
+        Ok(Some(vm)) => vm,
+        Ok(None) => {
+            eprintln!(
+                "devcroft ssh-config: '{sandbox_name}' is not a VM instance; run `devcroft ssh-config{}` without a name for native *.devcroft",
+                if write { " --write" } else { "" }
+            );
+            return 2;
+        }
+        Err(e) => {
+            eprintln!("devcroft ssh-config: {e}");
+            return e.exit_code();
+        }
+    };
+    let project = match devcroft::vm::ProjectIdentity::from_root(&vm.meta.project_root) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("devcroft ssh-config: {e}");
+            return i32::from(e.layer().exit_code());
+        }
+    };
+    let grants = match devcroft::vm::RuntimeGrantStore::load() {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("devcroft ssh-config: {e}");
+            return i32::from(e.layer().exit_code());
+        }
+    };
+    let devcroft_bin = std::env::current_exe().unwrap_or_else(|_| "devcroft".into());
+    let proxy_command = format!("{} proxy --no-up %n", devcroft_bin.display());
+    match devcroft::vm::ssh_config_for_vm_instance(
+        sandbox_name,
+        &project,
+        &grants,
+        &proxy_command,
+        &vm.meta.ssh_identity_file,
+        &vm.meta.ssh_known_hosts,
+    ) {
+        devcroft::vm::VmSshConfigOutcome::Omitted {
+            reason,
+            guest_served_editor_hint,
+            grant_hint,
+        } => {
+            eprintln!("devcroft ssh-config: {reason}");
+            eprintln!("devcroft ssh-config: {guest_served_editor_hint}");
+            eprintln!("devcroft ssh-config: or authorize Remote-SSH via `{grant_hint}`");
+            if write { 2 } else { 0 }
+        }
+        devcroft::vm::VmSshConfigOutcome::Emitted(block) => {
+            if !write {
+                print!("{block}");
+                return 0;
+            }
+            let config_path = match ssh_config_path() {
+                Ok(p) => p,
+                Err(e) => {
+                    eprintln!("devcroft ssh-config: {e}");
+                    return 1;
+                }
+            };
+            if let Err(e) =
+                devcroft::vm::write_vm_ssh_config_section(&config_path, sandbox_name, &block)
+            {
+                eprintln!(
+                    "devcroft ssh-config: writing {}: {e}",
+                    config_path.display()
+                );
+                return 1;
+            }
+            println!(
+                "devcroft: wrote VM ssh-config block for '{sandbox_name}' to {}",
                 config_path.display()
             );
             0
@@ -3161,11 +3359,118 @@ fn print_tools_layer(
     }
 }
 
+struct UpVmFlags {
+    vm_mode: Option<bool>,
+    manifest_path: Option<std::path::PathBuf>,
+    vcpus: u8,
+    memory_mib: u32,
+}
+
+fn take_vm_flags(args: &[String]) -> Result<(UpVmFlags, Vec<String>), String> {
+    let mut rest = Vec::new();
+    let mut vm_mode: Option<bool> = None;
+    let mut manifest_path: Option<std::path::PathBuf> = None;
+    let mut vcpus = devcroft::vm::DEFAULT_VM_VCPUS;
+    let mut memory_mib = devcroft::vm::DEFAULT_VM_MEMORY_MIB;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--vm" {
+            if vm_mode == Some(false) {
+                return Err("--vm conflicts with --runtime native".to_string());
+            }
+            vm_mode = Some(true);
+        } else if a == "--runtime" {
+            let Some(v) = it.next() else {
+                return Err("--runtime requires `native` or `vm`".to_string());
+            };
+            match v.as_str() {
+                "vm" => {
+                    if vm_mode == Some(false) {
+                        return Err("--runtime vm conflicts with --runtime native".to_string());
+                    }
+                    vm_mode = Some(true);
+                }
+                "native" => {
+                    if vm_mode == Some(true) {
+                        return Err("--runtime native conflicts with --vm".to_string());
+                    }
+                    vm_mode = Some(false);
+                }
+                other => return Err(format!("--runtime {other:?}: expected `native` or `vm`")),
+            }
+        } else if let Some(v) = a.strip_prefix("--runtime=") {
+            match v {
+                "vm" => {
+                    if vm_mode == Some(false) {
+                        return Err("--runtime=vm conflicts with --runtime=native".to_string());
+                    }
+                    vm_mode = Some(true);
+                }
+                "native" => {
+                    if vm_mode == Some(true) {
+                        return Err("--runtime=native conflicts with --vm".to_string());
+                    }
+                    vm_mode = Some(false);
+                }
+                other => return Err(format!("--runtime={other:?}: expected `native` or `vm`")),
+            }
+        } else if a == "--vm-manifest" {
+            let Some(v) = it.next() else {
+                return Err("--vm-manifest requires a path".to_string());
+            };
+            manifest_path = Some(std::path::PathBuf::from(v));
+        } else if let Some(v) = a.strip_prefix("--vm-manifest=") {
+            manifest_path = Some(std::path::PathBuf::from(v));
+        } else if a == "--vm-vcpus" {
+            let Some(v) = it.next() else {
+                return Err("--vm-vcpus requires a number (1-8)".to_string());
+            };
+            vcpus = v
+                .parse::<u8>()
+                .map_err(|_| format!("--vm-vcpus {v:?}: expected an integer 1..=8"))?;
+        } else if let Some(v) = a.strip_prefix("--vm-vcpus=") {
+            vcpus = v
+                .parse::<u8>()
+                .map_err(|_| format!("--vm-vcpus={v:?}: expected an integer 1..=8"))?;
+        } else if a == "--vm-memory" {
+            let Some(v) = it.next() else {
+                return Err("--vm-memory requires MiB (128-4096)".to_string());
+            };
+            memory_mib = v
+                .parse::<u32>()
+                .map_err(|_| format!("--vm-memory {v:?}: expected MiB 128..=4096"))?;
+        } else if let Some(v) = a.strip_prefix("--vm-memory=") {
+            memory_mib = v
+                .parse::<u32>()
+                .map_err(|_| format!("--vm-memory={v:?}: expected MiB 128..=4096"))?;
+        } else {
+            rest.push(a.clone());
+        }
+    }
+    Ok((
+        UpVmFlags {
+            vm_mode,
+            manifest_path,
+            vcpus,
+            memory_mib,
+        },
+        rest,
+    ))
+}
+
+fn vm_rollback_creation_disabled() -> bool {
+    matches!(
+        std::env::var("DEVCROFT_VM_ROLLBACK").ok().as_deref(),
+        Some("1") | Some("true") | Some("TRUE")
+    )
+}
+
 fn cli_up(args: &[String]) -> i32 {
-    const USAGE: &str = "devcroft up: usage: devcroft up [name] [--name <n>] [--plan] \
-                         [--tools <dir>] [--recreate] [--yes] [--skip-hooks] \
-                         [--agent <recipe>] [--agent-auth <mode>] [--no-agent] \
-                         [--agent-from-config] [--agent-upgrade] [--drop-auth-state]";
+    const USAGE: &str = "devcroft up: usage: devcroft up [name] [--name <n>] [--tools <dir>] \
+                         [--recreate] [--yes] [--skip-hooks] [--agent <recipe>] \
+                         [--agent-auth <mode>] [--no-agent] [--agent-from-config] \
+                         [--agent-upgrade] [--drop-auth-state] [--vm] \
+                         [--vm-manifest <path>]";
     let (name_override, args) = match take_name_override(args) {
         Ok(v) => v,
         Err(msg) => {
@@ -3184,6 +3489,13 @@ fn cli_up(args: &[String]) -> i32 {
         Ok(v) => v,
         Err(msg) => {
             eprintln!("devcroft up: config: {msg}");
+            return 2;
+        }
+    };
+    let (vm_flags, args) = match take_vm_flags(&args) {
+        Ok(v) => v,
+        Err(msg) => {
+            eprintln!("devcroft up: {msg}");
             return 2;
         }
     };
@@ -3229,6 +3541,89 @@ fn cli_up(args: &[String]) -> i32 {
         },
         None => manifest,
     };
+
+    if (recreate || agent_flags.drop_auth_state) && !yes && !stdout_is_tty() {
+        eprintln!(
+            "devcroft up: --recreate/--drop-auth-state is destructive; pass --yes to run non-interactively"
+        );
+        return 2;
+    }
+
+    if vm_flags.vm_mode == Some(true) {
+        println!(
+            "devcroft: bringing up opt-in VM sandbox '{}'...",
+            manifest.sandbox.name
+        );
+        let opts = devcroft::vm::VmUpOptions {
+            manifest_path: vm_flags.manifest_path,
+            vcpus: vm_flags.vcpus,
+            memory_mib: vm_flags.memory_mib,
+            recreate,
+            rollback_disabled: vm_rollback_creation_disabled(),
+        };
+        return match devcroft::vm::up_vm_instance(
+            &manifest.sandbox.name,
+            &project_root,
+            &manifest.env.provider,
+            &opts,
+        ) {
+            Ok(outcome) => {
+                let verb = if outcome.already_up {
+                    "already up".to_string()
+                } else if outcome.restarted {
+                    format!(
+                        "restarted (generation {})",
+                        outcome.instance.state.instance_generation
+                    )
+                } else {
+                    "started".to_string()
+                };
+                println!(
+                    "devcroft: VM sandbox '{}' is {verb}.",
+                    manifest.sandbox.name
+                );
+                let runtime_label = match outcome.instance.state.runtime_kind {
+                    devcroft::vm::RuntimeKind::Vm { target, adapter } => {
+                        format!(
+                            "{} ({} / {}) [opt-in]",
+                            "vm",
+                            adapter.as_str(),
+                            target.as_str()
+                        )
+                    }
+                    devcroft::vm::RuntimeKind::Native => "native".to_string(),
+                };
+                println!("devcroft: runtime: {runtime_label}");
+                println!(
+                    "devcroft: selected-by: {}",
+                    outcome.instance.state.selection_source.describe()
+                );
+                if let Some(id) = &outcome.instance.state.host_process {
+                    println!("devcroft: helper pid: {}", id.pid);
+                }
+                0
+            }
+            Err(e) => {
+                eprintln!("devcroft up: {e}");
+                e.exit_code()
+            }
+        };
+    }
+
+    if let Ok(Some(_)) = devcroft::vm::load_vm_instance(&manifest.sandbox.name) {
+        eprintln!(
+            "devcroft up: config: sandbox '{}' is an existing VM instance; run `devcroft up --vm` or `devcroft rm {}` first",
+            manifest.sandbox.name, manifest.sandbox.name
+        );
+        return 2;
+    }
+
+    // config spec: "validation succeeds but a warning is printed at
+    // `up`, once". Printed before the sandbox comes up, so a grant of
+    // `~/.ssh` is visible above whatever the run produces rather than
+    // scrolled off underneath it.
+    print_manifest_warnings(&cwd);
+    print_degraded_capabilities(&manifest);
 
     let (user_config, tools) = match select_tools_layer(tools_flag.as_deref(), "up") {
         Ok(v) => v,
@@ -3360,6 +3755,36 @@ fn cli_down(args: &[String]) -> i32 {
         Ok(name) => name,
         Err(code) => return code,
     };
+    match devcroft::vm::load_vm_instance(&name) {
+        Ok(Some(_)) => match devcroft::vm::down_vm_instance(&name) {
+            Ok(outcome) => {
+                let stop_label = match outcome.classification {
+                    devcroft::vm::StopClassification::Orderly => "orderly",
+                    devcroft::vm::StopClassification::ForcedStop => "forced-stop",
+                    devcroft::vm::StopClassification::Crash => "crash",
+                    devcroft::vm::StopClassification::UnverifiedStop => "unverified-stop",
+                };
+                println!(
+                    "devcroft: VM sandbox '{name}' is down ({stop_label}, private disk {}).",
+                    if outcome.private_disk_retained {
+                        "retained"
+                    } else {
+                        "missing"
+                    }
+                );
+                return 0;
+            }
+            Err(e) => {
+                eprintln!("devcroft down: {e}");
+                return e.exit_code();
+            }
+        },
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("devcroft down: {e}");
+            return e.exit_code();
+        }
+    }
     match devcroft::lifecycle::down(&name) {
         Ok(()) => {
             println!("devcroft: sandbox '{name}' is down.");
@@ -3392,6 +3817,24 @@ fn cli_rm(args: &[String]) -> i32 {
         return 2;
     }
 
+    match devcroft::vm::load_vm_instance(&name) {
+        Ok(Some(_)) => match devcroft::vm::rm_vm_instance(&name) {
+            Ok(_) => {
+                println!("devcroft: removed all VM state for '{name}'.");
+                return 0;
+            }
+            Err(e) => {
+                eprintln!("devcroft rm: {e}");
+                return e.exit_code();
+            }
+        },
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("devcroft rm: {e}");
+            return e.exit_code();
+        }
+    }
+
     match devcroft::lifecycle::rm(&name) {
         Ok(()) => {
             println!("devcroft: removed all state for '{name}'.");
@@ -3404,12 +3847,60 @@ fn cli_rm(args: &[String]) -> i32 {
     }
 }
 
-/// `devcroft status [name | --sandbox <name>] [--json]` (lifecycle spec's
-/// "Status and logs" requirement + `add-ux-diagnostics` D5): renders from one
-/// shared [`devcroft::lifecycle::StatusView`] (either human text or a single
-/// v1 JSON document on stdout). When queried by explicit name and recorded
-/// state exists, succeeds even if the checkout moved or its manifest is
-/// missing/invalid.
+fn component_health_label(h: devcroft::vm::ComponentHealth) -> &'static str {
+    match h {
+        devcroft::vm::ComponentHealth::Healthy => "healthy",
+        devcroft::vm::ComponentHealth::Unhealthy => "unhealthy",
+        devcroft::vm::ComponentHealth::Stopped => "stopped",
+        devcroft::vm::ComponentHealth::Unknown => "unknown",
+    }
+}
+
+fn print_vm_status(st: &devcroft::vm::VmLiveStatus) {
+    println!("sandbox: {}", st.instance.meta.sandbox_name);
+    match st.instance.state.runtime_kind {
+        devcroft::vm::RuntimeKind::Vm { target, adapter } => {
+            println!(
+                "runtime: vm ({} / {}) [opt-in]",
+                adapter.as_str(),
+                target.as_str()
+            );
+        }
+        devcroft::vm::RuntimeKind::Native => println!("runtime: native"),
+    }
+    println!(
+        "selected-by: {}",
+        st.instance.state.selection_source.describe()
+    );
+    println!("generation: {}", st.instance.state.instance_generation);
+    println!("helper: {}", component_health_label(st.health.helper));
+    println!("transport: {}", component_health_label(st.health.transport));
+    match (st.health.keeper, st.uptime_secs, st.session_count) {
+        (devcroft::vm::ComponentHealth::Healthy, Some(uptime), Some(sessions)) => {
+            println!("keeper: healthy (uptime {uptime}s, {sessions} session(s))");
+        }
+        _ => println!("keeper: {}", component_health_label(st.health.keeper)),
+    }
+    if let Some(guest_state) = st.guest_state {
+        println!("guest-state-counter: {guest_state}");
+    }
+    println!("private-disk: {}", st.instance.meta.private_disk.display());
+    if let Some(stop) = st.instance.state.last_stop {
+        let label = match stop {
+            devcroft::vm::StopClassification::Orderly => "orderly",
+            devcroft::vm::StopClassification::ForcedStop => "forced-stop",
+            devcroft::vm::StopClassification::Crash => "crash",
+            devcroft::vm::StopClassification::UnverifiedStop => "unverified-stop",
+        };
+        println!("last-stop: {label}");
+    }
+}
+
+/// `devcroft status [name]` (lifecycle spec's "Status and logs"
+/// requirement): keeper health, uptime, session count, environment
+/// staleness, and degraded capabilities. Needs the full manifest (for
+/// degraded-capability detection), so — like `up`/`policy`/`why` — it
+/// requires an actual discoverable project root, not just a name.
 fn cli_status(args: &[String]) -> i32 {
     const USAGE: &str = "devcroft status: usage: devcroft status [name | --sandbox <name>] [--json] [--next] [--wait [--timeout <secs>]]";
     let mut positional: Option<String> = None;
@@ -3488,6 +3979,27 @@ fn cli_status(args: &[String]) -> i32 {
         return 2;
     }
     let selected_name = positional.or(sandbox_flag);
+    if let Some(explicit_name) = selected_name.as_deref() {
+        if !devcroft::config::is_valid_name(explicit_name) {
+            eprintln!(
+                "devcroft status: '{explicit_name}' is not a valid sandbox name \
+                 ([a-z0-9][a-z0-9-]{{0,31}})"
+            );
+            return 2;
+        }
+        if let Ok(Some(_)) = devcroft::vm::load_vm_instance(explicit_name) {
+            return match devcroft::vm::status_vm_instance(explicit_name) {
+                Ok(st) => {
+                    print_vm_status(&st);
+                    0
+                }
+                Err(e) => {
+                    eprintln!("devcroft status: {e}");
+                    e.exit_code()
+                }
+            };
+        }
+    }
 
     let cwd = match std::env::current_dir() {
         Ok(dir) => dir,
@@ -3593,25 +4105,24 @@ fn cli_status(args: &[String]) -> i32 {
             }
         };
 
-    let healthy_project_root = match &resolved {
-        ResolvedStatusTarget::Manifest { project_root, .. } => Some(project_root.as_path()),
-        ResolvedStatusTarget::RecordedOnly { .. } => None,
-    };
-
-    let (mut view, exit_code) = if wait {
-        let timeout = std::time::Duration::from_secs(timeout_secs.unwrap_or(30));
-        match devcroft::lifecycle::wait_for_services_with(
-            timeout,
-            std::time::Duration::from_millis(100),
-            build_once,
-        ) {
-            Ok((v, outcome)) => (v, outcome.exit_code()),
+    if let Ok(Some(_)) = devcroft::vm::load_vm_instance(&manifest.sandbox.name) {
+        return match devcroft::vm::status_vm_instance(&manifest.sandbox.name) {
+            Ok(st) => {
+                print_vm_status(&st);
+                0
+            }
             Err(e) => {
                 eprintln!("devcroft status: {e}");
-                return match e {
-                    devcroft::lifecycle::StatusError::State(_) => 1,
-                    devcroft::lifecycle::StatusError::Keeper(_) => 5,
-                };
+                e.exit_code()
+            }
+        };
+    }
+
+    match devcroft::lifecycle::status(&manifest) {
+        Ok(s) => {
+            print_status(&s, &manifest.env.provider);
+            if matches!(s.keeper, devcroft::lifecycle::KeeperStatus::Healthy { .. }) {
+                print_legacy_filesystem_notice(&manifest.sandbox.name, &project_root);
             }
         }
     } else {
@@ -4076,10 +4587,337 @@ fn print_pins(manifest: &devcroft::config::Manifest, cwd: &std::path::Path, lead
     }
 }
 
-/// `devcroft logs [name] [--tail N] [--service <service>] [--follow | -f]`
-/// (lifecycle spec's "Status and logs" requirement + `add-ux-diagnostics` D2 +
-/// `add-ux-diagnostics-phase3` D3): bounded snapshot or streaming follow of
-/// keeper logs or verified-attribution lines for one declared service.
+/// The tooling layer in `status`: which, what the project's `PATH` shadows in
+/// it, and whether it is stale. A layer from the user configuration is
+/// compared against the configuration as it reads now; one given with
+/// `--tools` only against itself. Nothing when there is no layer and none is
+/// configured.
+fn print_tools_status(manifest: &devcroft::config::Manifest) {
+    let recorded = devcroft::lifecycle::StatePaths::new(&manifest.sandbox.name)
+        .ok()
+        .and_then(|paths| devcroft::lifecycle::read_meta(&paths.meta).ok().flatten())
+        .and_then(|meta| meta.tools);
+    let wanted = match &recorded {
+        Some(r) if r.source == devcroft::tooling::Source::Flag.as_str() => {
+            Ok(devcroft::tooling::recorded_layer(r))
+        }
+        _ => devcroft::config::load_user_config()
+            .map_err(|e| e.to_string())
+            .and_then(|config| devcroft::tooling::select(None, &config).map_err(|e| e.to_string())),
+    };
+    if let Some(r) = &recorded {
+        println!(
+            "tools: {} ({}), on PATH after the project's",
+            r.path, r.provider
+        );
+        if !r.shadowed.is_empty() {
+            println!(
+                "tools: shadowed by the project's PATH: {}",
+                r.shadowed.join(", ")
+            );
+        }
+    }
+    match wanted {
+        Ok(wanted) => {
+            if let Some(reason) =
+                devcroft::tooling::stale_reason(recorded.as_ref(), wanted.as_ref())
+            {
+                println!("tools: stale — {reason}; run `devcroft up --recreate`");
+            }
+        }
+        Err(e) => println!("tools: unknown — {e}"),
+    }
+}
+
+/// The brew layer in `status` (`add-brew-package-layer` task 4.10): the
+/// prefix and the formulae in it, labeled as personal and not restored on
+/// recreate. Names come from directory names the session can create, so
+/// they are escaped. The origin is "a lifecycle hook" only for kegs `up`
+/// recorded in the state directory (task 4.11), else "unknown". Nothing for
+/// a sandbox without a prefix.
+fn print_brew_status(manifest: &devcroft::config::Manifest) {
+    let Some(prefix) = devcroft::lifecycle::StatePaths::new(&manifest.sandbox.name)
+        .ok()
+        .and_then(|paths| devcroft::lifecycle::read_meta(&paths.meta).ok().flatten())
+        .and_then(|meta| meta.brew_prefix)
+    else {
+        return;
+    };
+    let kegs = devcroft::brew_prefix::installed(std::path::Path::new(&prefix));
+    let by_hook = devcroft::lifecycle::StatePaths::new(&manifest.sandbox.name)
+        .map(|paths| {
+            devcroft::brew_prefix::read_hook_record(
+                &paths.root.join(devcroft::brew_prefix::HOOK_RECORD),
+            )
+        })
+        .unwrap_or_default();
+    println!(
+        "brew: personal layer at {prefix}, not part of the project environment and not \
+         restored by `devcroft up --recreate`"
+    );
+    if kegs.is_empty() {
+        println!("brew: nothing installed");
+    }
+    for keg in kegs {
+        let origin = if by_hook.contains(&keg) {
+            "a lifecycle hook"
+        } else {
+            "unknown"
+        };
+        println!(
+            "brew: {} {} (installed by: {origin})",
+            devcroft::fleet::report::escape(&keg.0),
+            devcroft::fleet::report::escape(&keg.1)
+        );
+    }
+}
+
+fn print_status(s: &devcroft::lifecycle::SandboxStatus, provider: &str) {
+    println!("sandbox: {}", s.name);
+    if let Ok(kind) = devcroft::provider::ProviderKind::from_name(provider) {
+        println!("guarantee: {}", kind.tier().describe());
+        if let Some(reason) = kind.native() {
+            println!("native mode: {reason}");
+        }
+    }
+    match &s.keeper {
+        devcroft::lifecycle::KeeperStatus::None => println!("keeper: not running"),
+        devcroft::lifecycle::KeeperStatus::Stale => {
+            println!(
+                "keeper: stale (dead pid or unresponsive socket) — run `devcroft up` to recover"
+            )
+        }
+        devcroft::lifecycle::KeeperStatus::Healthy {
+            uptime_secs,
+            session_count,
+        } => println!("keeper: healthy (uptime {uptime_secs}s, {session_count} session(s))"),
+    }
+    // Its own line, beside the keeper's rather than instead of it: waiting
+    // on a human is a healthy sandbox's normal state (`agent-attention`).
+    // The message is the agent's, escaped so it cannot drive the terminal.
+    match &s.attention {
+        Ok(Some(note)) => println!(
+            "attention: {} (reported {} ago)",
+            devcroft::fleet::report::escape(&note.message),
+            ago(devcroft::fleet::report::now_unix(), note.at_unix)
+        ),
+        Ok(None) => {}
+        Err(e) => println!("attention: unknown — {e}"),
+    }
+    match s.env_stale {
+        Some(true) => {
+            let what = match provider {
+                "nix" => "flake",
+                "mise" => "mise.toml/.mise.toml or a consumed input",
+                "pixi" => "pixi manifest, lock, config or an activation script",
+                "devbox" => "devbox.json/devbox.lock",
+                "devenv" => "devenv definition",
+                "swift" => "Swift package",
+                _ => "flox manifest",
+            };
+            println!(
+                "env: stale — the {what} changed since the last `up`; run `devcroft up --recreate`"
+            )
+        }
+        Some(false) => println!("env: fresh"),
+        None => println!("env: unknown"),
+    }
+    // add-hardened-tier: `resolved_backend` is "process" for the process
+    // tier, or "<backend>/<platform>" (e.g. "gvisor/systrap") for the
+    // hardened tier — printed as `isolation: hardened (gvisor/systrap)`
+    // per that change's spec scenario, `isolation: process` otherwise.
+    match s.isolation.as_deref() {
+        Some("process") => println!("isolation: process"),
+        Some(backend) => println!("isolation: hardened ({backend})"),
+        None => println!("isolation: unknown (no successful `up` yet)"),
+    }
+    // `add-manifest-approval`: trust state, recorded/current hash, unapplied keys,
+    // and manifest visibility inside the sandbox.
+    match s.trust_state {
+        Some(devcroft::trust::TrustState::Trusted) => println!("trust: trusted"),
+        Some(devcroft::trust::TrustState::Untrusted) => println!("trust: untrusted"),
+        None if s.isolation.is_some() => println!("trust: unrecorded (legacy generation)"),
+        None => {}
+    }
+    if let Some(rec_hash) = &s.manifest_sha256 {
+        let match_note = match s.manifest_matches_disk {
+            Some(true) => " (matches disk)",
+            Some(false) if s.trust_state == Some(devcroft::trust::TrustState::Trusted) => {
+                " (CHANGED on disk; running sessions are NOT revoked — run `devcroft down && devcroft up` or `devcroft trust && devcroft up --recreate`)"
+            }
+            Some(false) => " (changed on disk)",
+            None => " (current disk file unreadable)",
+        };
+        println!("manifest.sha256: {rec_hash}{match_note}");
+    }
+    if let Some(vis) = &s.manifest_visibility {
+        println!("manifest.visibility: {vis}");
+    }
+    if !s.not_applied.is_empty() {
+        println!("not_applied:");
+        for na in &s.not_applied {
+            println!("  {} ({})", na.key, na.summary);
+        }
+    }
+    match (&s.sandbox_identity, &s.isolation) {
+        (Some(id), _) => println!("identity: {id}"),
+        (None, Some(_)) => println!(
+            "identity: legacy (the user's uid and name; `devcroft up --recreate` starts the \
+             sandbox with its own)"
+        ),
+        (None, None) => {}
+    }
+    // `add-session-locale` D7: what sessions start with, and why.
+    match (&s.session_locale, &s.isolation) {
+        (Some(locale), _) => println!("locale: {locale}"),
+        (None, Some(_)) => println!(
+            "locale: not recorded (brought up before devcroft resolved one; \
+             `devcroft up --recreate` resolves it)"
+        ),
+        (None, None) => {}
+    }
+    // `add-own-userland`: the generation the keeper started with, beside
+    // the installed binary's. A live keeper keeps its own until
+    // `up --recreate`, so a difference is worth one line saying so.
+    let installed = devcroft::runtime::GENERATION;
+    match s.runtime_generation {
+        Some(g) if g == installed => println!("runtime: generation {g}"),
+        Some(g) => println!(
+            "runtime: generation {g} (the installed devcroft embeds {installed}; \
+             sessions keep {g} until `devcroft up --recreate`)"
+        ),
+        None => println!(
+            "runtime: not recorded (the installed devcroft embeds generation {installed}; \
+             `devcroft up --recreate` starts the sandbox with it)"
+        ),
+    }
+    if s.runtime_shell {
+        println!(
+            "shell: {}",
+            devcroft::runtime::layer::runtime_shell_notice()
+        );
+    }
+    // `add-runtime-provenance`: counts per kind, and every host entry by
+    // name, since those are what break reproducibility at this level.
+    match &s.base_runtime {
+        Some(record) => {
+            let counts = record
+                .counts()
+                .iter()
+                .map(|(k, n)| format!("{k} {n}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            println!("base runtime: {counts} (`policy --render` lists each)");
+            for e in record.host_entries() {
+                let what = if e.lookup == devcroft::runtime::provenance::BY_NAME {
+                    format!("{} (by name)", e.name)
+                } else {
+                    e.lookup.clone()
+                };
+                println!(
+                    "  host: {what} → {}",
+                    e.provenance.path().unwrap_or_default()
+                );
+            }
+        }
+        None => println!("base runtime: not recorded (run `devcroft up` to record it)"),
+    }
+    // A healthy keeper with a dead database must not read as simply
+    // healthy (the `services` spec's "failure is visible, never silent"),
+    // so failures are named per service rather than summarized.
+    match &s.services {
+        None => {}
+        Some(report) => {
+            for svc in &report.states {
+                // The pid is only shown while running: process-compose
+                // keeps reporting the last pid after a service dies, and
+                // printing it next to "failed" reads as though something
+                // is still there to inspect.
+                // Readiness as fleet's `ls` shows it, only for a service
+                // with a probe (`add-service-readiness`): without this an
+                // `up` sandbox reported a postgres whose `pg_isready` had
+                // not passed exactly as one that had.
+                let readiness = match svc.ready {
+                    Some(true) => ", ready",
+                    Some(false) => ", not ready",
+                    None => "",
+                };
+                match svc.pid {
+                    Some(pid) if svc.health == devcroft::services::ServiceHealth::Running => {
+                        println!(
+                            "service {}: {} pid={pid}{readiness}",
+                            svc.name,
+                            svc.health.label()
+                        )
+                    }
+                    _ => println!("service {}: {}{readiness}", svc.name, svc.health.label()),
+                }
+            }
+            // A supervisor that never came up, or died, is the failure
+            // that used to be invisible: every service disappeared from
+            // the listing at once and the sandbox read as healthy.
+            if let Some(err) = &report.supervisor_error {
+                println!("services: {err} — see `devcroft logs` for output");
+            }
+            let failed = report
+                .states
+                .iter()
+                .filter(|s| s.health.is_failure())
+                .count();
+            if failed > 0 {
+                println!("services: {failed} failed — see `devcroft logs` for output");
+            }
+        }
+    }
+
+    // `add-port-allocation`: every allocated port with the variable that
+    // carries it, since nothing can connect to a value it cannot read. A
+    // stopped sandbox keeps its record, but a bare port there would read as
+    // though something were listening on it.
+    let running = matches!(s.keeper, devcroft::lifecycle::KeeperStatus::Healthy { .. });
+    for a in &s.allocations {
+        if running {
+            println!("port {}={} (service {})", a.var, a.port, a.service);
+        } else {
+            println!(
+                "port {}={} (service {}): recorded for this sandbox; nothing is \
+                 listening while it is down",
+                a.var, a.port, a.service
+            );
+        }
+    }
+
+    if s.degraded.is_empty() {
+        println!("policy: no degraded capabilities on this host");
+    } else {
+        for d in &s.degraded {
+            println!("policy: {d}");
+        }
+    }
+}
+
+/// Prints a sandbox's log, with terminal controls escaped when stdout is a
+/// terminal: log content comes from inside the sandbox.
+fn print_log_bytes(bytes: Vec<u8>) -> i32 {
+    use std::io::Write;
+    // SAFETY: `isatty` has no preconditions beyond passing a valid fd integer.
+    let rendered = if unsafe { libc::isatty(libc::STDOUT_FILENO) } != 0 {
+        devcroft::lifecycle::escape_terminal_controls(&bytes)
+    } else {
+        bytes
+    };
+    let mut out = std::io::stdout().lock();
+    if let Err(e) = out.write_all(&rendered).and_then(|()| out.flush()) {
+        eprintln!("devcroft logs: {e}");
+        return 1;
+    }
+    0
+}
+
+/// `devcroft logs [name] [--tail N]` (lifecycle spec's "Status and logs"
+/// requirement): the keeper log tail, including session spawn/exit
+/// records with timestamps (`keeper::connection` writes these to its own
+/// stdout/stderr, which `up` redirects to this file).
 fn cli_logs(args: &[String]) -> i32 {
     const USAGE: &str = "devcroft logs: usage: devcroft logs [name] [--tail N] [--service <service>] [--follow | -f]";
     let mut name_arg: Option<String> = None;
@@ -4151,51 +4989,22 @@ fn cli_logs(args: &[String]) -> i32 {
         }
     };
 
-    // SAFETY: `isatty` has no preconditions beyond passing a valid fd integer.
-    let is_tty = unsafe { libc::isatty(libc::STDOUT_FILENO) } != 0;
-
-    if follow {
-        let mut out = std::io::stdout().lock();
-        let mut err = std::io::stderr().lock();
-        return match devcroft::lifecycle::follow_logs(
-            &name,
-            service.as_deref(),
-            tail,
-            is_tty,
-            &mut out,
-            &mut err,
-        ) {
-            Ok(()) => 0,
+    if let Ok(Some(_)) = devcroft::vm::load_vm_instance(&name) {
+        return match devcroft::vm::logs_vm_instance(&name, tail) {
+            Ok(text) => print_log_bytes(text.into_bytes()),
             Err(e) => {
-                use std::io::Write;
-                let _ = writeln!(err, "devcroft logs: {e}");
+                eprintln!("devcroft logs: {e}");
                 e.exit_code()
             }
         };
     }
 
-    let snapshot = match service.as_deref() {
-        Some(svc) => match devcroft::lifecycle::logs_service_snapshot(&name, svc, tail) {
-            Ok(snap) => snap,
-            Err(e) => {
-                eprintln!("devcroft logs: {e}");
-                return e.exit_code();
-            }
-        },
-        None => match devcroft::lifecycle::logs_snapshot(&name, tail) {
-            Ok(snap) => snap,
-            Err(e) => {
-                eprintln!("devcroft logs: state: {e}");
-                return 1;
-            }
-        },
-    };
-
-    if snapshot.truncated {
-        eprintln!(
-            "devcroft logs: note: log exceeded {} MiB snapshot cap; showing the last complete lines",
-            devcroft::lifecycle::MAX_LOG_READ_BYTES / (1024 * 1024)
-        );
+    match devcroft::lifecycle::logs_bytes(&name, tail) {
+        Ok(bytes) => print_log_bytes(bytes),
+        Err(e) => {
+            eprintln!("devcroft logs: state: {e}");
+            1
+        }
     }
 
     use std::io::Write;
@@ -4827,13 +5636,63 @@ fn fleet_client_key() -> Result<String, String> {
 }
 
 fn cli_ps() -> i32 {
+    let vm_instances = match devcroft::vm::list_vm_instances() {
+        Ok(list) => list,
+        Err(e) => {
+            eprintln!("devcroft ps: {e}");
+            return e.exit_code();
+        }
+    };
+    let vm_by_name: std::collections::BTreeMap<String, devcroft::vm::VmCliInstance> = vm_instances
+        .into_iter()
+        .map(|inst| (inst.meta.sandbox_name.clone(), inst))
+        .collect();
+
     match devcroft::lifecycle::ps() {
         Ok(sandboxes) => {
-            if sandboxes.is_empty() {
-                println!("no sandboxes");
-                return 0;
-            }
+            let mut printed_any = false;
             for s in sandboxes {
+                if let Some(vm) = vm_by_name.get(&s.name)
+                    && s.project_root.is_none()
+                {
+                    let health = if let Ok(st) = devcroft::vm::status_vm_instance(&s.name) {
+                        match (
+                            st.health.helper,
+                            st.health.keeper,
+                            st.uptime_secs,
+                            st.session_count,
+                        ) {
+                            (
+                                devcroft::vm::ComponentHealth::Healthy,
+                                devcroft::vm::ComponentHealth::Healthy,
+                                Some(uptime),
+                                Some(sessions),
+                            ) => format!(
+                                "vm healthy (gen {}, uptime {uptime}s, {sessions} session(s))",
+                                st.instance.state.instance_generation
+                            ),
+                            (devcroft::vm::ComponentHealth::Healthy, _, _, _) => format!(
+                                "vm degraded (gen {})",
+                                st.instance.state.instance_generation
+                            ),
+                            _ => format!(
+                                "vm stopped (gen {})",
+                                st.instance.state.instance_generation
+                            ),
+                        }
+                    } else {
+                        "vm stopped".to_string()
+                    };
+                    println!(
+                        "{}\t[vm]\t{}\t{}",
+                        vm.meta.sandbox_name,
+                        health,
+                        vm.meta.project_root.display()
+                    );
+                    printed_any = true;
+                    continue;
+                }
+
                 let health = match s.keeper {
                     devcroft::lifecycle::KeeperStatus::None => "not running".to_string(),
                     devcroft::lifecycle::KeeperStatus::Stale => "stale".to_string(),
@@ -4856,6 +5715,7 @@ fn cli_ps() -> i32 {
                     s.project_root.as_deref().unwrap_or("-"),
                     attention
                 );
+                printed_any = true;
                 // Services listed individually, indented under their
                 // sandbox, and labelled — the `cli` spec requires services
                 // and sessions be distinguishable, and the single
@@ -4879,6 +5739,9 @@ fn cli_ps() -> i32 {
                     }
                 }
             }
+            if !printed_any {
+                println!("no sandboxes");
+            }
             0
         }
         Err(e) => {
@@ -4888,21 +5751,76 @@ fn cli_ps() -> i32 {
     }
 }
 
-/// `devcroft ssh [--no-up] [name]`: not itself part of any capability
-/// spec beyond being named in the cli spec's command surface (no
-/// Requirement/Scenario describes its behavior anywhere in the specs).
-/// Interpreted here as the obvious convenience its neighbors (`proxy`,
-/// `ssh-config`) exist to support: auto-up, then exec (replace this
-/// process, `CommandExt::exec`) into a real system `ssh` with the exact
-/// options the `ssh-config` block installs, so a user gets full real-
-/// terminal fidelity without needing `ssh-config --write` run first or
-/// needing to remember the `<name>.devcroft` hostname convention.
+fn parse_local_forward_spec(raw: &str) -> Result<devcroft::vm::LocalPortForward, String> {
+    let parts: Vec<&str> = raw.split(':').collect();
+    match parts.as_slice() {
+        [local, guest] => {
+            let local_port = local
+                .parse::<u16>()
+                .map_err(|_| format!("invalid local port in `-L {raw}`"))?;
+            let guest_port = guest
+                .parse::<u16>()
+                .map_err(|_| format!("invalid guest port in `-L {raw}`"))?;
+            Ok(devcroft::vm::LocalPortForward {
+                local_port,
+                guest_port,
+            })
+        }
+        ["127.0.0.1", local, "127.0.0.1", guest] => {
+            let local_port = local
+                .parse::<u16>()
+                .map_err(|_| format!("invalid local port in `-L {raw}`"))?;
+            let guest_port = guest
+                .parse::<u16>()
+                .map_err(|_| format!("invalid guest port in `-L {raw}`"))?;
+            Ok(devcroft::vm::LocalPortForward {
+                local_port,
+                guest_port,
+            })
+        }
+        _ => Err(format!(
+            "`-L {raw}` must be `127.0.0.1:<local>:127.0.0.1:<guest>` or `<local>:<guest>`"
+        )),
+    }
+}
+
+/// `devcroft ssh [--no-up] [name] [-N] [-L <local>:<guest>]`: connects over
+/// the sandbox's own SSH server (`CommandExt::exec` into `ssh`), routing VM
+/// instances through hardened `UserKnownHostsFile` and loopback-only forwards.
 fn cli_ssh(args: &[String]) -> i32 {
     use std::os::unix::process::CommandExt;
 
-    const USAGE: &str = "devcroft ssh: usage: devcroft ssh [--no-up] [name]";
-    let no_up = args.iter().any(|a| a == "--no-up");
-    let name_args: Vec<&String> = args.iter().filter(|a| *a != "--no-up").collect();
+    const USAGE: &str = "devcroft ssh: usage: devcroft ssh [--no-up] [name] [-N] [-L 127.0.0.1:<local>:127.0.0.1:<guest>]";
+    let mut no_up = false;
+    let mut tunnel_only = false;
+    let mut forwards: Vec<devcroft::vm::LocalPortForward> = Vec::new();
+    let mut name_args: Vec<String> = Vec::new();
+
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--no-up" => no_up = true,
+            "-N" => tunnel_only = true,
+            "-L" => {
+                let Some(spec) = it.next() else {
+                    eprintln!("{USAGE}");
+                    return 2;
+                };
+                match parse_local_forward_spec(spec) {
+                    Ok(fwd) => forwards.push(fwd),
+                    Err(msg) => {
+                        eprintln!("devcroft ssh: {msg}");
+                        return 2;
+                    }
+                }
+            }
+            _ if a.starts_with('-') => {
+                eprintln!("{USAGE}");
+                return 2;
+            }
+            _ => name_args.push(a.clone()),
+        }
+    }
     if name_args.len() > 1 {
         eprintln!("{USAGE}");
         return 2;
@@ -4916,7 +5834,7 @@ fn cli_ssh(args: &[String]) -> i32 {
         }
     };
     let sandbox_name = match name_args.first() {
-        Some(name) => (*name).clone(),
+        Some(name) => name.clone(),
         None => match resolve_sandbox_name(&cwd) {
             Ok(name) => name,
             Err(msg) => {
@@ -4925,6 +5843,69 @@ fn cli_ssh(args: &[String]) -> i32 {
             }
         },
     };
+
+    let devcroft_bin = std::env::current_exe().unwrap_or_else(|_| "devcroft".into());
+    match devcroft::vm::load_vm_instance(&sandbox_name) {
+        Ok(Some(vm)) => {
+            if !vm
+                .state
+                .host_process
+                .as_ref()
+                .is_some_and(devcroft::vm::is_owned_helper_alive)
+            {
+                eprintln!(
+                    "devcroft ssh: VM sandbox '{sandbox_name}' is not running; run `devcroft up --vm` first"
+                );
+                return 5;
+            }
+            let host_alias = format!("{sandbox_name}.devcroft");
+            let proxy_cmd = format!("{} proxy --no-up %n", devcroft_bin.display());
+            let mut ssh_args = match if tunnel_only && forwards.len() == 1 {
+                devcroft::vm::guest_served_editor_forward_args(
+                    &host_alias,
+                    &proxy_cmd,
+                    &vm.meta.ssh_identity_file,
+                    &vm.meta.ssh_known_hosts,
+                    forwards[0].local_port,
+                    forwards[0].guest_port,
+                )
+            } else {
+                devcroft::vm::build_vm_ssh_client_args(
+                    &host_alias,
+                    &proxy_cmd,
+                    &vm.meta.ssh_identity_file,
+                    &vm.meta.ssh_known_hosts,
+                    &forwards,
+                )
+            } {
+                Ok(a) => a,
+                Err(e) => {
+                    eprintln!("devcroft ssh: {e}");
+                    return i32::from(e.layer().exit_code());
+                }
+            };
+            if tunnel_only && forwards.len() != 1 {
+                let tail = ssh_args.pop().expect("host alias present");
+                ssh_args.push("-N".to_string());
+                ssh_args.push(tail);
+            }
+            let err = std::process::Command::new("ssh").args(&ssh_args).exec();
+            eprintln!("devcroft ssh: exec ssh: {err}");
+            return 1;
+        }
+        Ok(None) => {}
+        Err(e) => {
+            eprintln!("devcroft ssh: {e}");
+            return e.exit_code();
+        }
+    }
+
+    if tunnel_only || !forwards.is_empty() {
+        eprintln!(
+            "devcroft ssh: `-N` and `-L` guest-served forwards are supported for VM instances; omit them for native SSH"
+        );
+        return 2;
+    }
 
     if let Err(e) = ensure_client_keypair() {
         eprintln!("devcroft ssh: {e}");
@@ -4945,7 +5926,6 @@ fn cli_ssh(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let devcroft_bin = std::env::current_exe().unwrap_or_else(|_| "devcroft".into());
 
     // `--no-up` on the inner `proxy`: this command already brought the
     // sandbox up (or confirmed it didn't need to be), so `proxy` doesn't
@@ -4970,9 +5950,244 @@ fn cli_ssh(args: &[String]) -> i32 {
     1
 }
 
-/// `devcroft policy --render [--backend nono] [name]` or
-/// `devcroft policy --diff [name]` (policy spec's "Inspectable policy"
-/// requirement + `add-ux-diagnostics-phase2` D4).
+fn resolve_runtime_project_arg(
+    args: &[String],
+    usage: &str,
+    cmd: &str,
+) -> Result<devcroft::vm::ProjectIdentity, i32> {
+    let mut project_flag: Option<std::path::PathBuf> = None;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--project" {
+            let Some(v) = it.next() else {
+                eprintln!("{usage}");
+                return Err(2);
+            };
+            project_flag = Some(std::path::PathBuf::from(v));
+        } else if let Some(v) = a.strip_prefix("--project=") {
+            project_flag = Some(std::path::PathBuf::from(v));
+        } else {
+            eprintln!("{usage}");
+            return Err(2);
+        }
+    }
+
+    let cwd = std::env::current_dir().map_err(|e| {
+        eprintln!("devcroft runtime {cmd}: cannot determine current directory: {e}");
+        1
+    })?;
+    let raw_root = match project_flag {
+        Some(p) => {
+            if p.is_absolute() {
+                p
+            } else {
+                cwd.join(p)
+            }
+        }
+        None => match devcroft::config::discover(&cwd) {
+            Ok(manifest_path) => manifest_path.parent().unwrap_or(&cwd).to_path_buf(),
+            Err(_) => cwd,
+        },
+    };
+    devcroft::vm::ProjectIdentity::from_root(&raw_root).map_err(|e| {
+        eprintln!("devcroft runtime {cmd}: {e}");
+        i32::from(e.layer().exit_code())
+    })
+}
+
+/// `devcroft runtime status | list | grant-native | grant-trusted-editor | export-disk`
+fn cli_runtime(args: &[String]) -> i32 {
+    const USAGE: &str = "devcroft runtime: usage: devcroft runtime <status|list|grant-native|grant-trusted-editor|export-disk> [args...]";
+    let Some((sub, rest)) = args.split_first() else {
+        eprintln!("{USAGE}");
+        return 2;
+    };
+    match sub.as_str() {
+        "status" => {
+            if !rest.is_empty() {
+                eprintln!("devcroft runtime status: takes no arguments");
+                return 2;
+            }
+            let host = devcroft::vm::current_host_platform();
+            let qual = devcroft::vm::qualification_for(host);
+            println!("host: {}", host.as_str());
+            println!("default-runtime: process (VM mode is opt-in via `devcroft up --vm`)");
+            match qual.status {
+                devcroft::vm::QualificationStatus::QualifiedOptIn {
+                    adapter,
+                    guest_target,
+                    min_os,
+                    required_controls,
+                } => {
+                    println!(
+                        "qualification: qualified-opt-in ({} -> {}, {min_os})",
+                        adapter.as_str(),
+                        guest_target.as_str()
+                    );
+                    println!("required-controls: {}", required_controls.join(", "));
+                }
+                devcroft::vm::QualificationStatus::Unqualified {
+                    reason,
+                    regression_requirement,
+                } => {
+                    println!("qualification: unqualified ({reason})");
+                    println!("regression-requirement: {regression_requirement}");
+                }
+            }
+            println!("accepted-assessment: {}", qual.accepted_assessment);
+            println!(
+                "rollback-creation-disabled: {}",
+                vm_rollback_creation_disabled()
+            );
+            match devcroft::vm::RuntimeGrantStore::user_grants_path() {
+                Some(path) => println!("grants-file: {}", path.display()),
+                None => println!("grants-file: unavailable (HOME/XDG_CONFIG_HOME unset)"),
+            }
+            0
+        }
+        "list" => {
+            if !rest.is_empty() {
+                eprintln!("devcroft runtime list: takes no arguments");
+                return 2;
+            }
+            let store = match devcroft::vm::RuntimeGrantStore::load() {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("devcroft runtime list: {e}");
+                    return i32::from(e.layer().exit_code());
+                }
+            };
+            if store.grants.is_empty() {
+                println!("no runtime grants recorded");
+                return 0;
+            }
+            for g in &store.grants {
+                let runtime = match g.runtime {
+                    Some(devcroft::vm::GrantedRuntime::Native) => "native",
+                    None => "-",
+                };
+                println!(
+                    "{}\truntime={runtime}\ttrusted_editor={}\tgranted_at={}",
+                    g.project_root.display(),
+                    if g.trusted_editor { "yes" } else { "no" },
+                    g.granted_at
+                );
+            }
+            0
+        }
+        "grant-native" => {
+            const SUB_USAGE: &str = "devcroft runtime grant-native: usage: devcroft runtime grant-native [--project <path>]";
+            let project = match resolve_runtime_project_arg(rest, SUB_USAGE, "grant-native") {
+                Ok(p) => p,
+                Err(code) => return code,
+            };
+            let Some(path) = devcroft::vm::RuntimeGrantStore::user_grants_path() else {
+                eprintln!("devcroft runtime grant-native: HOME or XDG_CONFIG_HOME must be set");
+                return 1;
+            };
+            let mut store = match devcroft::vm::RuntimeGrantStore::load_from(&path) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("devcroft runtime grant-native: {e}");
+                    return i32::from(e.layer().exit_code());
+                }
+            };
+            store.grant_native(&project, devcroft::vm::current_grant_timestamp());
+            if let Err(e) = store.save(&path) {
+                eprintln!("devcroft runtime grant-native: {e}");
+                return i32::from(e.layer().exit_code());
+            }
+            println!(
+                "devcroft: granted native runtime authority to {} (saved in {})",
+                project.as_path().display(),
+                path.display()
+            );
+            0
+        }
+        "grant-trusted-editor" => {
+            const SUB_USAGE: &str = "devcroft runtime grant-trusted-editor: usage: devcroft runtime grant-trusted-editor [--project <path>]";
+            let project = match resolve_runtime_project_arg(rest, SUB_USAGE, "grant-trusted-editor")
+            {
+                Ok(p) => p,
+                Err(code) => return code,
+            };
+            let Some(path) = devcroft::vm::RuntimeGrantStore::user_grants_path() else {
+                eprintln!(
+                    "devcroft runtime grant-trusted-editor: HOME or XDG_CONFIG_HOME must be set"
+                );
+                return 1;
+            };
+            let mut store = match devcroft::vm::RuntimeGrantStore::load_from(&path) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("devcroft runtime grant-trusted-editor: {e}");
+                    return i32::from(e.layer().exit_code());
+                }
+            };
+            store.grant_trusted_editor(&project, devcroft::vm::current_grant_timestamp());
+            if let Err(e) = store.save(&path) {
+                eprintln!("devcroft runtime grant-trusted-editor: {e}");
+                return i32::from(e.layer().exit_code());
+            }
+            println!(
+                "devcroft: granted trusted-editor (Remote-SSH) access to {} without elevating runtime execution to native (saved in {})",
+                project.as_path().display(),
+                path.display()
+            );
+            0
+        }
+        "export-disk" => {
+            const SUB_USAGE: &str = "devcroft runtime export-disk: usage: devcroft runtime export-disk [name] --out <path>";
+            let mut out_path: Option<std::path::PathBuf> = None;
+            let mut name_args: Vec<String> = Vec::new();
+            let mut it = rest.iter();
+            while let Some(a) = it.next() {
+                if a == "--out" {
+                    let Some(v) = it.next() else {
+                        eprintln!("{SUB_USAGE}");
+                        return 2;
+                    };
+                    out_path = Some(std::path::PathBuf::from(v));
+                } else if let Some(v) = a.strip_prefix("--out=") {
+                    out_path = Some(std::path::PathBuf::from(v));
+                } else if a.starts_with('-') {
+                    eprintln!("{SUB_USAGE}");
+                    return 2;
+                } else {
+                    name_args.push(a.clone());
+                }
+            }
+            let Some(out_path) = out_path else {
+                eprintln!("{SUB_USAGE}");
+                return 2;
+            };
+            let name = match resolve_name_arg(&name_args, SUB_USAGE, "runtime export-disk") {
+                Ok(n) => n,
+                Err(code) => return code,
+            };
+            match devcroft::vm::export_vm_disk(&name, &out_path) {
+                Ok(bytes) => {
+                    println!(
+                        "devcroft: exported {bytes} bytes of verified private disk for '{name}' to {}",
+                        out_path.display()
+                    );
+                    0
+                }
+                Err(e) => {
+                    eprintln!("devcroft runtime export-disk: {e}");
+                    e.exit_code()
+                }
+            }
+        }
+        _ => {
+            eprintln!("{USAGE}");
+            2
+        }
+    }
+}
+
+/// `devcroft policy --render [--backend nono] [name]` (policy spec's
+/// "Inspectable policy" requirement).
 fn cli_policy(args: &[String]) -> i32 {
     const USAGE: &str = "devcroft policy: usage: devcroft policy --render [--backend nono] [name] | devcroft policy --diff [name]";
     let mut render = false;
