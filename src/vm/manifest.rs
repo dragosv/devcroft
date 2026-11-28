@@ -204,9 +204,12 @@ impl TrustedArtifactManifestV1 {
         for (name, entry) in self.named_artifacts() {
             validate_artifact_entry(name, entry)?;
         }
-        if self.artifacts.workload.is_some() != self.artifacts.data_seed.is_some() {
+        // `data_seed` is the copy model's private workspace disk. VM mode now
+        // shares the project, so it is accepted but never attached; it still
+        // needs a workload image beside it.
+        if self.artifacts.data_seed.is_some() && self.artifacts.workload.is_none() {
             return Err(ManifestError::Io(
-                "workload and data_seed must be provided together".into(),
+                "data_seed requires a workload image".into(),
             ));
         }
         if let Some(entry) = &self.artifacts.workload {
@@ -516,10 +519,16 @@ mod tests {
     }
 
     #[test]
-    fn workload_and_data_seed_require_pairing_and_validate() {
+    fn workload_stands_alone_and_a_data_seed_needs_one() {
+        // A data seed without a workload image is refused.
+        let mut seed_only = sample_manifest();
+        seed_only.artifacts.data_seed = Some(entry("images/data.seed.img", "Apache-2.0"));
+        assert!(seed_only.validate().is_err());
+
+        // A workload image is valid on its own: the project is shared, not seeded.
         let mut partial = sample_manifest();
         partial.artifacts.workload = Some(entry("images/toolchain.img", "MIT"));
-        assert!(partial.validate().is_err());
+        partial.validate().unwrap();
 
         partial.artifacts.data_seed = Some(entry("images/data.seed.img", "Apache-2.0"));
         partial.validate().unwrap();

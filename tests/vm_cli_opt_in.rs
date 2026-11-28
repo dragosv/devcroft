@@ -334,6 +334,16 @@ fn vm_ssh_config_gates_on_trusted_editor_grant_and_preserves_native_default() {
     )
     .unwrap();
 
+    // An instance created before the project was shared is refused rather than
+    // started with a working directory its guest does not have.
+    write_project_manifest(&proj, "eddemo", "nix");
+    let old_up = h.run_in(&proj, &["up", "--vm"], &[]);
+    let old_err = String::from_utf8_lossy(&old_up.stderr);
+    assert_eq!(old_up.status.code(), Some(2), "{old_err}");
+    assert!(old_err.contains("private workspace disk"), "{old_err}");
+    assert!(old_err.contains("runtime export-disk eddemo"), "{old_err}");
+    assert!(old_err.contains("up --vm --recreate"), "{old_err}");
+
     // Without trusted-editor grant: stdout is empty, stderr explains guest-served + grant hint.
     let omitted = h.run_in(&proj, &["ssh-config", "eddemo"], &[]);
     assert_eq!(omitted.status.code(), Some(0));
@@ -1061,7 +1071,7 @@ fn real_libkrun_vm_install_local_sync_and_ssh_e2e() {
     fs::write(proj.join("src/hello.txt"), b"hello-from-host\n").unwrap();
     fs::create_dir_all(proj.join(".git")).unwrap();
     fs::write(proj.join(".git/HEAD"), b"ref: refs/heads/main\n").unwrap();
-    std::os::unix::fs::symlink("/etc/hosts", proj.join("escape-link")).unwrap();
+    let proj = fs::canonicalize(&proj).unwrap();
 
     // 1. Install local bundle into default user store (`~/.local/share/devcroft/vm-artifacts`).
     let inst = h.run_in(
@@ -1098,19 +1108,17 @@ fn real_libkrun_vm_install_local_sync_and_ssh_e2e() {
         "{rstat_out}"
     );
 
-    // 2. Boot opt-in VM WITHOUT `--vm-manifest` and sync workspace in one command (`--sync`).
-    let up = h.run_in(&proj, &["up", "--vm", "--sync"], &[]);
+    // 2. Boot opt-in VM WITHOUT `--vm-manifest`; the project is shared, not copied.
+    let up = h.run_in(&proj, &["up", "--vm"], &[]);
     assert_eq!(
         up.status.code(),
         Some(0),
-        "up --vm --sync failed without --vm-manifest\nstdout: {}\nstderr: {}",
+        "up --vm failed without --vm-manifest\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&up.stdout),
         String::from_utf8_lossy(&up.stderr)
     );
-    let up_out = String::from_utf8_lossy(&up.stdout);
-    assert!(up_out.contains("synced 2 file(s)"), "{up_out}");
 
-    // 3. Re-sync is idempotent and skipped symlinks / `.git` stay absent in `/workspace`.
+    // 3. The project's files, `.git` included, are there without a transfer.
     let check_sync = h.run_in(
         &proj,
         &[
@@ -1118,7 +1126,7 @@ fn real_libkrun_vm_install_local_sync_and_ssh_e2e() {
             "--",
             "/bin/sh",
             "-c",
-            "cat /workspace/src/hello.txt; test ! -e /workspace/escape-link; test ! -e /workspace/.git/HEAD; echo SYNC_OK",
+            "cat src/hello.txt; test -e .git/HEAD; echo SYNC_OK",
         ],
         &[],
     );
@@ -1141,7 +1149,7 @@ fn real_libkrun_vm_install_local_sync_and_ssh_e2e() {
             "--",
             "sh",
             "-c",
-            "uname -s; cat /workspace/src/hello.txt",
+            &format!("uname -s; cat {}/src/hello.txt", proj.display()),
         ],
         &[],
     );
@@ -1197,9 +1205,7 @@ fn real_libkrun_vm_install_local_sync_and_ssh_e2e() {
         "expected forwarded HTTP fixture response from guest :8080, got: {response}"
     );
 
-    // 6. Guest edits & safe `sync-out`: write file + hostile symlink in guest, verify
-    //    `sync-out --out` transfers only the regular file and skips sentinels/symlinks,
-    //    `sync-out` without `--out`/`--yes` refuses exit 2, and `--yes` updates host project.
+    // 6. A guest edit is a host edit, as from a native sandbox.
     let mutate = h.run_in(
         &proj,
         &[
@@ -1207,54 +1213,15 @@ fn real_libkrun_vm_install_local_sync_and_ssh_e2e() {
             "--",
             "/bin/sh",
             "-c",
-            "printf 'edited-by-agent\\n' > /workspace/src/from_guest.txt && ln -s /etc/passwd /workspace/evil_link",
+            "printf 'edited-by-agent\\n' > src/from_guest.txt",
         ],
         &[],
     );
     assert_eq!(mutate.status.code(), Some(0));
-
-    let export_dir = h.root.join("exported-workspace");
-    let sync_out_dir = h.run_in(
-        &proj,
-        &[
-            "runtime",
-            "sync-out",
-            "vmsyncproj",
-            "--out",
-            export_dir.to_str().unwrap(),
-        ],
-        &[],
-    );
-    assert_eq!(
-        sync_out_dir.status.code(),
-        Some(0),
-        "sync-out --out failed\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&sync_out_dir.stdout),
-        String::from_utf8_lossy(&sync_out_dir.stderr)
-    );
-    assert_eq!(
-        fs::read_to_string(export_dir.join("src/from_guest.txt")).unwrap(),
-        "edited-by-agent\n"
-    );
-    assert!(!export_dir.join("evil_link").exists());
-    assert!(!export_dir.join("instance-id").exists());
-    assert!(!export_dir.join("allowed").exists());
-
-    let sync_out_no_yes = h.run_in(&proj, &["runtime", "sync-out", "vmsyncproj"], &[]);
-    assert_eq!(sync_out_no_yes.status.code(), Some(2));
-
-    let sync_out_yes = h.run_in(&proj, &["runtime", "sync-out", "vmsyncproj", "--yes"], &[]);
-    assert_eq!(
-        sync_out_yes.status.code(),
-        Some(0),
-        "stderr: {}",
-        String::from_utf8_lossy(&sync_out_yes.stderr)
-    );
     assert_eq!(
         fs::read_to_string(proj.join("src/from_guest.txt")).unwrap(),
         "edited-by-agent\n"
     );
-    assert!(!proj.join("evil_link").exists());
 
     let rm = h.run_in(&proj, &["rm", "--yes"], &[]);
     assert_eq!(rm.status.code(), Some(0));
@@ -1399,12 +1366,12 @@ fn real_libkrun_vm_workload_toolchain_and_persistent_workspace_e2e() {
         String::from_utf8_lossy(&inst.stdout)
     );
 
-    // 2. Boot VM + sync workspace in one command (`up --vm --sync`).
-    let up = h.run_in(&proj, &["up", "--vm", "--sync"], &[]);
+    // 2. Boot the VM; the project is shared into it.
+    let up = h.run_in(&proj, &["up", "--vm"], &[]);
     assert_eq!(
         up.status.code(),
         Some(0),
-        "up --vm --sync failed\nstdout: {}\nstderr: {}",
+        "up --vm failed\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&up.stdout),
         String::from_utf8_lossy(&up.stderr)
     );
@@ -1412,7 +1379,7 @@ fn real_libkrun_vm_workload_toolchain_and_persistent_workspace_e2e() {
     let st = h.run_in(&proj, &["status", "vmworkproj"], &[]);
     assert_eq!(st.status.code(), Some(0));
     let st_out = String::from_utf8_lossy(&st.stdout);
-    assert!(st_out.contains("workspace-disk:"), "{st_out}");
+    assert!(!st_out.contains("workspace-disk:"), "{st_out}");
     assert!(st_out.contains("workload-image:"), "{st_out}");
 
     // 3. Compile and execute C code inside the Landlock-confined guest using mounted `/toolchain` gcc.
@@ -1423,7 +1390,7 @@ fn real_libkrun_vm_workload_toolchain_and_persistent_workspace_e2e() {
             "--",
             "/bin/sh",
             "-c",
-            "PATH=/usr/bin:/bin TMPDIR=/tmp /usr/bin/gcc -O2 /workspace/src/hello.c -o /workspace/hello_bin && /workspace/hello_bin",
+            "PATH=/usr/bin:/bin /usr/bin/gcc -O2 src/hello.c -o hello_bin && ./hello_bin",
         ],
         &[],
     );
@@ -1440,10 +1407,23 @@ fn real_libkrun_vm_workload_toolchain_and_persistent_workspace_e2e() {
         String::from_utf8_lossy(&build_and_run.stdout)
     );
 
-    // 4. Cold shutdown & restart WITHOUT `--sync` -> persistent `/workspace` ext4 disk survives!
+    // The build output is a host file, as from a native sandbox.
+    assert!(proj.join("hello_bin").is_file());
+
+    // 4. Cold shutdown & restart: the build output is still there.
     let down = h.run_in(&proj, &["down", "vmworkproj"], &[]);
     assert_eq!(down.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&down.stdout).contains("orderly"));
+    assert!(
+        String::from_utf8_lossy(&down.stdout).contains("orderly"),
+        "down: {}\n{}\nhelper log: {}",
+        String::from_utf8_lossy(&down.stdout),
+        String::from_utf8_lossy(&down.stderr),
+        fs::read_to_string(
+            h.home
+                .join(".local/share/devcroft/vmworkproj/vm/helper.log")
+        )
+        .unwrap_or_default()
+    );
 
     let up2 = h.run_in(&proj, &["up", "--vm"], &[]);
     assert_eq!(
@@ -1457,7 +1437,7 @@ fn real_libkrun_vm_workload_toolchain_and_persistent_workspace_e2e() {
     assert_eq!(st2.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&st2.stdout).contains("generation: 2"));
 
-    let rerun = h.run_in(&proj, &["exec", "--", "/workspace/hello_bin"], &[]);
+    let rerun = h.run_in(&proj, &["exec", "--", "./hello_bin"], &[]);
     assert_eq!(
         rerun.status.code(),
         Some(0),
@@ -1470,28 +1450,6 @@ fn real_libkrun_vm_workload_toolchain_and_persistent_workspace_e2e() {
         "{}",
         String::from_utf8_lossy(&rerun.stdout)
     );
-
-    // 5. Safe `sync-out` exports compiled artifact and source out of persistent `/workspace`.
-    let export_dir = h.root.join("exported-work");
-    let sync_out = h.run_in(
-        &proj,
-        &[
-            "runtime",
-            "sync-out",
-            "vmworkproj",
-            "--out",
-            export_dir.to_str().unwrap(),
-        ],
-        &[],
-    );
-    assert_eq!(
-        sync_out.status.code(),
-        Some(0),
-        "stderr: {}",
-        String::from_utf8_lossy(&sync_out.stderr)
-    );
-    assert!(export_dir.join("src/hello.c").is_file());
-    assert!(export_dir.join("hello_bin").is_file());
 
     let rm = h.run_in(&proj, &["rm", "--yes"], &[]);
     assert_eq!(rm.status.code(), Some(0));
@@ -1951,4 +1909,27 @@ fn real_libkrun_vm_shared_workspace_home_and_temp_e2e() {
         "{}",
         String::from_utf8_lossy(&down.stderr)
     );
+    let down_out = String::from_utf8_lossy(&down.stdout);
+    assert!(down_out.contains("orderly"), "{down_out}");
+    // As native `down`: scratch emptied, HOME kept.
+    assert!(!tmpdir.join("temp-file").exists());
+    assert!(home.join("home-file").is_file());
+
+    // As native `rm`: HOME and scratch gone, the project's files untouched.
+    let rm = h.run_in(&proj, &["rm", "--yes"], &[]);
+    assert_eq!(
+        rm.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&rm.stderr)
+    );
+    h.sandbox_to_cleanup = None;
+    assert!(!home.exists());
+    assert!(!tmpdir.exists());
+    assert!(!proj.join(".devcroft").exists());
+    assert_eq!(
+        fs::read_to_string(proj.join("hello.txt")).unwrap(),
+        "edited-on-host\n"
+    );
+    assert!(proj.join("devcroft.toml").is_file());
 }

@@ -191,12 +191,14 @@ fn boot(cfg: &Launch) -> Result<(), String> {
         BlockDevice::new("state", text_path(&cfg.state)?, DiskFormat::Raw).map_err(map)?;
     state.set_sync_mode(SyncMode::Full);
     devices.add(state);
-    if let (Some(workload), Some(data)) = (&cfg.workload, &cfg.data) {
+    if let Some(workload) = &cfg.workload {
         let mut tools = BlockDevice::new("toolchain", text_path(&workload.path)?, DiskFormat::Raw)
             .map_err(map)?;
         tools.set_read_only(true);
         tools.set_sync_mode(SyncMode::Full);
         devices.add(tools);
+    }
+    if let Some(data) = &cfg.data {
         let mut private =
             BlockDevice::new("workspace", text_path(data)?, DiskFormat::Raw).map_err(map)?;
         private.set_sync_mode(SyncMode::Full);
