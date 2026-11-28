@@ -126,44 +126,64 @@ in both lookup forms inside a real guest and check the record against it.
 
 ### Requirement: Sessions start in the matching guest directory
 
-`exec`, `shell` and `ssh` SHALL start in the guest path that corresponds to the
-host working directory relative to the project root, as native starts in the host
-working directory. A host directory outside the project SHALL start at the
-project root and say so.
+`exec`, `shell` and `ssh` SHALL start in the guest path equal to the host working
+directory, as native starts in the host working directory. A host directory
+outside the shared directories SHALL start at the project root and say so.
 
 #### Scenario: Running from a subdirectory
 
 - **WHEN** `devcroft exec -- pwd` runs from `<project>/crates/core`
-- **THEN** it prints the guest path for `crates/core`
+- **THEN** it prints `<project>/crates/core`
 
-### Requirement: The workspace either matches native or states its difference
+### Requirement: The workspace, HOME and TEMP are the native ones, shared live
 
-Natively a session sees the project directory live. A VM instance SHALL either
-present the project directory with the same visibility of host edits, deletions
-and `.git`, or SHALL state at `up`, `status` and in the documentation exactly how
-its workspace differs. Whichever model ships SHALL NOT silently drop host
-deletions, SHALL NOT exclude `.git` without saying so, and SHALL NOT overwrite a
-host file changed since the last transfer without detecting the conflict.
+A VM instance SHALL share into the guest, read-write and live, the host
+directories a native sandbox uses: the project root, the sandbox's HOME
+(`<project>/.devcroft/<name>/home`) and the sandbox's own scratch directory. Each
+SHALL appear in the guest at the same absolute path it has on the host. A
+session's `HOME` SHALL name the shared HOME, and `TMPDIR`, `TMP` and `TEMP` SHALL
+name the shared scratch directory, as natively.
 
-#### Scenario: A file deleted on the host
+#### Scenario: An edit on the host
 
-- **WHEN** a file is deleted on the host and the workspace is next brought in line
-- **THEN** it is deleted in the guest too, or the difference is reported
+- **WHEN** a file in the project is edited or deleted on the host
+- **THEN** a running guest session sees the change without any transfer command
 
-#### Scenario: Both sides changed a file
+#### Scenario: A tool writes to HOME
 
-- **WHEN** a file changed on the host and in the guest since the last transfer
-- **THEN** the transfer stops on that file and names it, rather than overwriting
-  either copy
+- **WHEN** a guest session writes `~/.config/tool/settings`
+- **THEN** the file is at `<project>/.devcroft/<name>/home/.config/tool/settings` on
+  the host, where a native session of the same sandbox would have written it
 
-### Requirement: Destroying a VM workspace never loses work silently
+#### Scenario: Scratch is per sandbox
 
-`rm` and `up --recreate` on a VM instance SHALL name any guest workspace changes
-not yet transferred to the host before deleting the workspace disk, and SHALL
-require `--yes` when stdout is not a terminal, as native destructive commands do.
+- **WHEN** two sandboxes run, one native and one in a VM
+- **THEN** each sees only its own scratch directory, as two native sandboxes do
 
-#### Scenario: Recreating with unsynced changes
+### Requirement: The share is qualified before it is relied on
 
-- **WHEN** `devcroft up --vm --recreate` runs and the guest workspace holds changes
-  the host does not have
-- **THEN** the command lists them and stops unless the user confirms
+The `virtio-fs` share SHALL pass a qualification on macOS ARM64 before the
+`microvm` branch merges: small-file build time against the accepted thresholds,
+case-insensitive host versus Linux semantics, uid and mode mapping, symlinks
+pointing outside a share, change notification, and helper or guest crash during
+writes. A behavior that differs from native SHALL be listed in
+`docs/known-gaps.md`.
+
+#### Scenario: A symlink points out of the share
+
+- **WHEN** a guest creates a symlink in the project to a host path outside the three
+  shared directories and follows it
+- **THEN** the guest cannot read or write that host path
+
+### Requirement: Removing a VM sandbox removes what native removes
+
+`rm` on a VM instance SHALL remove the guest's private disks and controller state
+and the sandbox's HOME, as native `rm` removes its artifact directory, and SHALL
+NOT touch the project's own files. It SHALL require `--yes` when stdout is not a
+terminal.
+
+#### Scenario: Removing a VM sandbox
+
+- **WHEN** `devcroft rm --yes <name>` runs for a VM instance
+- **THEN** the project's files are unchanged, and the sandbox's HOME and VM state
+  are gone

@@ -113,6 +113,71 @@ static void mount_required(const char *type, const char *target) {
     if (mount(type, target, type, MS_NOSUID | MS_NODEV, NULL) < 0) fail(target);
 }
 
+/* Host directories the trusted helper shares through virtio-fs, named on the
+ * kernel command line as `dcshare=<tag>,<hex host path>,<role>`. Each is
+ * mounted at its host path, so paths mean the same on both sides. The
+ * command line comes from the confined helper, never from the wire. */
+#define SHARE_PATH_MAX 512
+static char share_home[SHARE_PATH_MAX + 1];
+static char share_temp[SHARE_PATH_MAX + 1];
+#ifdef ENABLE_KEEPER
+static char env_home[SHARE_PATH_MAX + 8];
+static char env_tmpdir[SHARE_PATH_MAX + 8];
+static char env_tmp[SHARE_PATH_MAX + 8];
+static char env_temp[SHARE_PATH_MAX + 8];
+#endif
+
+static int unhex_path(const char *hex, size_t len, char *out) {
+    if (len == 0 || len % 2 || len / 2 > SHARE_PATH_MAX) return -1;
+    for (size_t i = 0; i < len / 2; ++i) {
+        unsigned int byte;
+        if (sscanf(hex + 2 * i, "%2x", &byte) != 1 || byte == 0) return -1;
+        out[i] = (char)byte;
+    }
+    out[len / 2] = 0;
+    return out[0] == '/' ? 0 : -1;
+}
+
+static void mkdir_parents(const char *path) {
+    char buf[SHARE_PATH_MAX + 1];
+    snprintf(buf, sizeof(buf), "%s", path);
+    for (char *p = buf + 1; *p; ++p) {
+        if (*p != '/') continue;
+        *p = 0;
+        if (mkdir(buf, 0755) && errno != EEXIST) fail("share parent");
+        *p = '/';
+    }
+    if (mkdir(buf, 0755) && errno != EEXIST) fail("share mountpoint");
+}
+
+static void mount_shares(void) {
+    char cmdline[4096];
+    int fd = open("/proc/cmdline", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) fail("read cmdline");
+    ssize_t n = read(fd, cmdline, sizeof(cmdline) - 1);
+    close(fd);
+    if (n <= 0) fail("read cmdline");
+    cmdline[n] = 0;
+    char *save = NULL;
+    for (char *tok = strtok_r(cmdline, " \n", &save); tok; tok = strtok_r(NULL, " \n", &save)) {
+        if (strncmp(tok, "dcshare=", 8)) continue;
+        char *tag = tok + 8, *hex = strchr(tag, ',');
+        char *role = hex ? strchr(hex + 1, ',') : NULL;
+        if (!hex || !role) fail("malformed dcshare");
+        *hex++ = 0;
+        *role = 0;
+        role++;
+        char path[SHARE_PATH_MAX + 1];
+        if (unhex_path(hex, (size_t)(role - 1 - hex), path)) fail("malformed share path");
+        mkdir_parents(path);
+        if (mount(tag, path, "virtiofs", MS_NOSUID | MS_NODEV, NULL)) fail("mount share");
+        if (!strcmp(role, "home")) snprintf(share_home, sizeof(share_home), "%s", path);
+        else if (!strcmp(role, "temp")) snprintf(share_temp, sizeof(share_temp), "%s", path);
+        else if (strcmp(role, "workspace")) fail("unknown share role");
+        dprintf(1, "guest: share %s mounted at %s\n", role, path);
+    }
+}
+
 static int send_all(int fd, const char *data) {
     size_t len = strlen(data);
     while (len) {
@@ -425,7 +490,11 @@ static void start_keeper(void) {
     if (child < 0) fail("fork keeper");
     if (!child) {
         char *argv[] = {"/guest-keeper", NULL};
-        char *env[] = {"PATH=/usr/bin:/bin", "HOME=/home/devcroft", "SHELL=/bin/sh",
+        snprintf(env_home, sizeof(env_home), "HOME=%s", share_home[0] ? share_home : "/home/devcroft");
+        snprintf(env_tmpdir, sizeof(env_tmpdir), "TMPDIR=%s", share_temp[0] ? share_temp : "/tmp");
+        snprintf(env_tmp, sizeof(env_tmp), "TMP=%s", share_temp[0] ? share_temp : "/tmp");
+        snprintf(env_temp, sizeof(env_temp), "TEMP=%s", share_temp[0] ? share_temp : "/tmp");
+        char *env[] = {"PATH=/usr/bin:/bin", env_home, env_tmpdir, env_tmp, env_temp, "SHELL=/bin/sh",
                       "DEVCROFT_TASK=fixture-task", "DEVCROFT_SHELL=/bin/sh",
                       "DEVCROFT_SSH_HOST_KEY=fixture-not-a-key",
 #ifdef ENABLE_REMOTE_SSH_FIXTURE
@@ -459,6 +528,7 @@ int main(void) {
     if (mount("devtmpfs", "/dev", "devtmpfs", MS_NOSUID, NULL) < 0) fail("devtmpfs");
     mount_required("tmpfs", "/run");
     mount_required("tmpfs", "/tmp");
+    mount_shares();
 #ifdef ENABLE_CACHE_BOUNDARY_PROBE
     /* Avoid the independent mounted-block-device write prohibition. The
      * privileged challenge must reach the VMM before either data disk mounts. */

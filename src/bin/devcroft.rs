@@ -237,6 +237,8 @@ sandboxes
 runtime (opt-in VM & user grants)
   runtime status              show host microVM qualification and default tier
   runtime list                list user-owned native and trusted-editor grants
+  runtime grant [--yes]       accept this project's VM egress hosts and [env] forward
+      [--project <dir>]         names, for this revision of devcroft.toml
   runtime grant-native        authorize native process-tier execution for a project
       [--project <dir>]
   runtime grant-trusted-editor  allow Remote-SSH ssh-config for a VM project
@@ -362,7 +364,7 @@ fn cli_exec(args: &[String]) -> i32 {
             let req = devcroft::exec::ExecRequest {
                 cmd: cmd.clone(),
                 args: cmd_rest.to_vec(),
-                cwd: devcroft::vm::map_guest_cwd(&vm.meta.project_root, &cwd),
+                cwd: devcroft::vm::map_guest_cwd(&vm.meta, &cwd),
             };
             let session_env = devcroft::vm::vm_session_env(&vm);
             return match devcroft::exec::exec_on_socket_with_env(
@@ -452,7 +454,7 @@ fn cli_shell(args: &[String]) -> i32 {
                 return 5;
             }
             let req = devcroft::exec::ShellRequest {
-                cwd: devcroft::vm::map_guest_cwd(&vm.meta.project_root, &cwd),
+                cwd: devcroft::vm::map_guest_cwd(&vm.meta, &cwd),
             };
             let session_env = devcroft::vm::vm_session_env(&vm);
             return match devcroft::exec::shell_on_socket_with_env(
@@ -4959,9 +4961,103 @@ fn resolve_runtime_project_arg(
     })
 }
 
-/// `devcroft runtime status | list | grant-native | grant-trusted-editor | export-disk`
+/// `devcroft runtime grant [--project <path>] [--yes]`: show what this
+/// project's `devcroft.toml` requests for VM mode (`network.allow` hosts and
+/// `[env] forward` names) and accept it for this revision of the manifest.
+/// A changed manifest is asked again.
+fn cli_runtime_grant(args: &[String]) -> i32 {
+    const SUB_USAGE: &str =
+        "devcroft runtime grant: usage: devcroft runtime grant [--project <path>] [--yes]";
+    let yes = args.iter().any(|a| a == "--yes");
+    let rest: Vec<String> = args.iter().filter(|a| *a != "--yes").cloned().collect();
+    let project = match resolve_runtime_project_arg(&rest, SUB_USAGE, "grant") {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let manifest_path = project.as_path().join(devcroft::config::MANIFEST_FILE_NAME);
+    let text = match std::fs::read_to_string(&manifest_path) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("devcroft runtime grant: {}: {e}", manifest_path.display());
+            return 2;
+        }
+    };
+    let manifest = match devcroft::config::parse(&text) {
+        Ok((m, _)) => m,
+        Err(e) => {
+            eprintln!("devcroft runtime grant: {e}");
+            return 2;
+        }
+    };
+    let definition = match devcroft::vm::project_definition_sha256(project.as_path()) {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("devcroft runtime grant: {e}");
+            return e.exit_code();
+        }
+    };
+    let egress = manifest.network.allow.clone();
+    let forward = manifest.env.forward.clone();
+    println!(
+        "devcroft: {} (devcroft.toml sha256={definition}) requests for VM mode:",
+        project.as_path().display()
+    );
+    if egress.is_empty() && forward.is_empty() {
+        println!("  nothing: no network.allow hosts and no [env] forward names");
+    }
+    for host in &egress {
+        println!("  egress: {host}");
+    }
+    for name in &forward {
+        println!("  forward: {name} (its value is copied from your shell into the VM)");
+    }
+    if !yes {
+        if !stdout_is_tty() {
+            eprintln!("devcroft runtime grant: pass --yes to accept non-interactively");
+            return 2;
+        }
+        print!("Grant these for this revision of devcroft.toml? [y/N] ");
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        let mut answer = String::new();
+        if std::io::stdin().read_line(&mut answer).is_err()
+            || !matches!(answer.trim(), "y" | "Y" | "yes")
+        {
+            println!("devcroft: nothing granted.");
+            return 1;
+        }
+    }
+    let Some(path) = devcroft::vm::RuntimeGrantStore::user_grants_path() else {
+        eprintln!("devcroft runtime grant: HOME or XDG_CONFIG_HOME must be set");
+        return 1;
+    };
+    let mut store = match devcroft::vm::RuntimeGrantStore::load_from(&path) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("devcroft runtime grant: {e}");
+            return i32::from(e.layer().exit_code());
+        }
+    };
+    store.grant_vm_access(
+        &project,
+        &definition,
+        egress,
+        forward,
+        devcroft::vm::current_grant_timestamp(),
+    );
+    if let Err(e) = store.save(&path) {
+        eprintln!("devcroft runtime grant: {e}");
+        return i32::from(e.layer().exit_code());
+    }
+    println!(
+        "devcroft: granted for this revision of devcroft.toml (saved in {})",
+        path.display()
+    );
+    0
+}
+
+/// `devcroft runtime status | list | grant | grant-native | grant-trusted-editor | export-disk`
 fn cli_runtime(args: &[String]) -> i32 {
-    const USAGE: &str = "devcroft runtime: usage: devcroft runtime <status|list|grant-native|grant-trusted-editor|install-local|sync-in|sync-out|export-disk> [args...]";
+    const USAGE: &str = "devcroft runtime: usage: devcroft runtime <status|list|grant|grant-native|grant-trusted-editor|install-local|sync-in|sync-out|export-disk> [args...]";
     let Some((sub, rest)) = args.split_first() else {
         eprintln!("{USAGE}");
         return 2;
@@ -5084,6 +5180,7 @@ fn cli_runtime(args: &[String]) -> i32 {
             );
             0
         }
+        "grant" => cli_runtime_grant(rest),
         "grant-trusted-editor" => {
             const SUB_USAGE: &str = "devcroft runtime grant-trusted-editor: usage: devcroft runtime grant-trusted-editor [--project <path>]";
             let project = match resolve_runtime_project_arg(rest, SUB_USAGE, "grant-trusted-editor")
@@ -5406,7 +5503,7 @@ fn cli_policy(args: &[String]) -> i32 {
             &project_root,
             manifest.network.default == devcroft::config::NetworkDefault::Allow,
             &manifest.network.allow,
-            &manifest.provisioning.network.allow,
+            &manifest.env.forward,
             &user_config.brokers,
             &user_config.credentials,
             devcroft::vm::DEFAULT_VM_VCPUS,
@@ -6026,11 +6123,29 @@ fn cli_why(args: &[String]) -> i32 {
                 return 2;
             }
         };
+        let project_root = devcroft::config::discover(&cwd)
+            .ok()
+            .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+            .unwrap_or_else(|| cwd.clone());
+        let plan = match devcroft::vm::plan_vm_authority(
+            &project_root,
+            &manifest.network.allow,
+            &manifest.env.forward,
+            &user_config.credentials,
+            devcroft::vm::DEFAULT_VM_VCPUS,
+            devcroft::vm::DEFAULT_VM_MEMORY_MIB,
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("devcroft why: {e}");
+                return e.exit_code();
+            }
+        };
         if let Some(host_val) = host {
             let v = devcroft::vm::explain_vm_why_host(
                 manifest.network.default == devcroft::config::NetworkDefault::Allow,
+                &plan,
                 &manifest.network.allow,
-                &manifest.provisioning.network.allow,
                 &user_config.brokers,
                 &host_val,
                 provisioning,
@@ -6041,9 +6156,8 @@ fn cli_why(args: &[String]) -> i32 {
         }
         if let Some(name_val) = env_name {
             let v = devcroft::vm::explain_vm_why_env(
-                &manifest.network.allow,
+                &plan,
                 &manifest.env.vars,
-                &manifest.env.forward,
                 &user_config.brokers,
                 &user_config.credentials,
                 &name_val,
