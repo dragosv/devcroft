@@ -1412,3 +1412,35 @@ repo's gitdir lies outside `workspace`. First-class worktree gitdir handling
 remains unbuilt; Linux Landlock behavior is expected to deny the same lookup
 when outside the worktree (unmeasured on Linux here).
 
+## VM mode (opt-in): shared directories behave like macOS, and small files are slow
+
+`devcroft up --vm` shares the project, the sandbox's HOME and its scratch
+directory into the Linux guest through virtio-fs, at their host paths
+(`align-vm-runtime-with-native`). Measured on macOS ARM64 on 2026-11-29
+(`experiments/microvm/results/macos-arm64-virtiofs-share-qualification.json`,
+three runs each):
+
+- **Many small files are slow.** Creating and reading 2,048 small files took
+  2.05 s in the share against 0.023 s in the guest's own tmpfs, about 89 times
+  slower. A real build is close: xxHash 0.8.3 built in 1.59 s in the share and
+  1.34 s in tmpfs. Workloads that create many small files in the project
+  (`node_modules`, large Cargo `target` trees) pay the difference; pointing
+  their output at `$TMPDIR` avoids it.
+- **Names are case-insensitive**, because the host's APFS volume is. In the
+  guest, writing `case.txt` overwrote `Case.txt`. A native macOS sandbox behaves
+  the same way; a Linux machine would keep both files.
+- **Host changes are not reported to guest watchers.** An `inotifyd` in the
+  guest saw nothing when the host created a file in the project, so file
+  watchers and hot reload inside the VM miss edits made on the host. Edits made
+  inside the guest are visible on the host at once.
+- **Ownership is mapped.** Guest processes see every shared file as owned by
+  root; on the host the files belong to the user who ran `devcroft`. Modes set
+  in the guest (`chmod 750`) reach the host.
+- **Data the guest wrote reached the host when the helper was killed.** With the
+  helper killed by `SIGKILL` in the middle of a write loop, a synced file was
+  intact and every appended line already written was on the host, whole and in
+  order. One sample; host power loss is not covered.
+
+The share uses libkrun's `LinuxSimplified` permission semantics. The other
+macOS mode, `LinuxSimplifiedFixedOwner`, keeps an attribute cache, and with it
+a guest read a file the host had just rewritten at its old, shorter size.

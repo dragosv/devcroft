@@ -69,7 +69,6 @@ static int terminate_all_children(void) {
     return waitpid(-1, NULL, WNOHANG) < 0 && errno == ECHILD;
 }
 
-#ifdef ENABLE_WORKLOAD
 static int unmount_verified(const char *target) {
     for (unsigned int i = 0; i < 50; ++i) {
         if (umount(target) == 0) return 1;
@@ -79,6 +78,12 @@ static int unmount_verified(const char *target) {
     dprintf(2, "guest: umount %s failed: %s\n", target, strerror(errno));
     return 0;
 }
+
+#define SHARE_MAX 3
+static char share_mounts[SHARE_MAX][513];
+static unsigned int share_count;
+#ifdef ENABLE_WORKLOAD
+static int workspace_disk_mounted;
 #endif
 
 static int quiesce_and_unmount(void) {
@@ -90,8 +95,10 @@ static int quiesce_and_unmount(void) {
 #ifdef ENABLE_AGENT_PROBE
     (void)umount("/etc/hosts");
 #endif
+    for (unsigned int i = share_count; i > 0; --i)
+        if (!unmount_verified(share_mounts[i - 1])) return 0;
 #ifdef ENABLE_WORKLOAD
-    if (!unmount_verified("/workspace")) return 0;
+    if (workspace_disk_mounted && !unmount_verified("/workspace")) return 0;
 #ifdef ENABLE_ADAPTABLE
     if (!unmount_verified("/private-base")) return 0;
 #endif
@@ -170,7 +177,9 @@ static void mount_shares(void) {
         char path[SHARE_PATH_MAX + 1];
         if (unhex_path(hex, (size_t)(role - 1 - hex), path)) fail("malformed share path");
         mkdir_parents(path);
+        if (share_count == SHARE_MAX) fail("too many shares");
         if (mount(tag, path, "virtiofs", MS_NOSUID | MS_NODEV, NULL)) fail("mount share");
+        snprintf(share_mounts[share_count++], sizeof(share_mounts[0]), "%s", path);
         if (!strcmp(role, "home")) snprintf(share_home, sizeof(share_home), "%s", path);
         else if (!strcmp(role, "temp")) snprintf(share_temp, sizeof(share_temp), "%s", path);
         else if (strcmp(role, "workspace")) fail("unknown share role");
@@ -542,8 +551,13 @@ int main(void) {
         fail("mount private base");
     prepare_private_base();
 #else
-    if (mount("/dev/vdd", "/workspace", "ext4", MS_NOSUID | MS_NODEV, NULL))
-        fail("mount private workspace");
+    /* Only the copy model attached a private workspace disk; with the project
+     * shared through virtio-fs there is none, and /workspace stays empty. */
+    if (!access("/dev/vdd", F_OK)) {
+        if (mount("/dev/vdd", "/workspace", "ext4", MS_NOSUID | MS_NODEV, NULL))
+            fail("mount private workspace");
+        workspace_disk_mounted = 1;
+    }
 #endif
 #endif
     int landlock_abi = 0;
