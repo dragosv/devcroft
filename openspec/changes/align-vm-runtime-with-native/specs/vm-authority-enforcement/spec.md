@@ -39,25 +39,25 @@ reaches the guest.
 - **WHEN** a user grant allows a forwarded name for that project
 - **THEN** the guest receives it and `up` lists it among delivered values
 
-### Requirement: Transfers out of the guest cannot plant host-executed files
+### Requirement: The guest's host write access equals native's
 
-A transfer of guest files into the host checkout SHALL refuse, or write elsewhere
-for review, any path the host or devcroft would later read as configuration or
-execute: `devcroft.toml`, files under `.devcroft/`, `.envrc`, VCS hooks and
-configuration, editor task and launch files, build tool configuration that runs
-code, and any file arriving with an executable mode it did not have on the host.
-The refused paths SHALL be named.
+A VM guest, including guest root, SHALL be able to reach on the host only the
+directories a native sandbox of the same project can write: the project root, the
+sandbox's HOME and its scratch directory. The helper's host confinement SHALL
+grant those and no other host path. The threat model SHALL describe the guest's
+reach into the checkout in the same terms as a native sandbox's.
 
-#### Scenario: The guest rewrites devcroft.toml
+#### Scenario: Guest root reaches for another host path
 
-- **WHEN** the guest modified `devcroft.toml` and the user transfers the workspace out
-- **THEN** the host `devcroft.toml` is unchanged
-- **AND** the command names the refused path
+- **WHEN** guest root tries to read or write a host path outside the three shared
+  directories, through the share, a symlink or a device
+- **THEN** the attempt fails, and a positive control in a shared directory succeeds
 
-#### Scenario: The guest adds an executable
+#### Scenario: A guest rewrites the project's manifest
 
-- **WHEN** a transfer would create a new executable file in the host checkout
-- **THEN** it is written without the executable bit, or refused, and named
+- **WHEN** a guest modifies `devcroft.toml` in the shared project
+- **THEN** the change is visible on the host, as it would be from a native sandbox,
+  and the next `up --vm` applies the grant rules to it as to any new request
 
 ### Requirement: Task evidence reflects the reachable path
 

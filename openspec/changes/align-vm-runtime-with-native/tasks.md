@@ -1,19 +1,20 @@
 ## 1. Correct the record first
 
-- [ ] 1.1 Reopen each `add-vm-project-runtime` task whose cited function the `up --vm` path does not call (2.5, 2.6, 3.1-3.6 as of 2026-11-28), and rewrite the evidence of the rest to cite the CLI path. Review finding 1.
-- [ ] 1.2 Add the 2026-11-23 hvi stop runs (two `panic-without-stop-intent` failures in nine with the bounded helper, none in eight with the old one) to `results/macos-arm64-hvi-pending-bound.json`, and keep the row's status scoped until they are explained.
-- [ ] 1.3 Record the workspace-model decision (design D6) and the `network.allow` grant default in `docs/decisions.md`, with the owner's answer. Blocks group 6.
+- [x] 1.1 Reopen each `add-vm-project-runtime` task whose cited function the `up --vm` path does not call (2.5, 2.6, 3.1-3.6 as of 2026-11-28), and rewrite the evidence of the rest to cite the CLI path. Review finding 1.
+- [x] 1.2 Add the 2026-11-23 hvi stop runs (two `panic-without-stop-intent` failures in nine with the bounded helper, none in eight with the old one) to `results/macos-arm64-hvi-pending-bound.json`, and keep the row's status scoped until they are explained.
+- [x] 1.3 Record the workspace-model decision (design D6) and the `network.allow` grant default in `docs/decisions.md`, with the owner's answer. Recorded 2026-11-28: shared `virtio-fs` workspace, HOME and TEMP at host paths; egress needs a grant from the first run; nix first.
 
 ## 2. Authority: render equals enforcement
 
-- [ ] 2.1 Compile `CompiledVmAuthority` once in `up --vm` and derive the proxy allowlist, broker routes, delivered values and launch record from it. Review finding 2.
-- [ ] 2.2 Make `policy --render` render that value; delete the grant set `render_vm_policy_plan` builds from requests; test that render, proxy allowlist and launch record are equal.
-- [ ] 2.3 Extend `RuntimeGrantStore` with egress hosts and forwarded names bound to project identity and definition hash, plus one command that shows and accepts the current request set.
-- [ ] 2.4 Refuse `[env] forward` and host-referencing `[env.vars]` without a grant; list every host-sourced value delivered at `up`; test with a forwarded secret, granted and not. Review finding 3.
+- [x] 2.1 Compile `CompiledVmAuthority` once in `up --vm` and derive the proxy allowlist, broker routes, delivered values and launch record from it. Review finding 2.
+- [x] 2.2 Make `policy --render` render that value; delete the grant set `render_vm_policy_plan` builds from requests; test that render, proxy allowlist and launch record are equal.
+- [x] 2.3 Extend `RuntimeGrantStore` with egress hosts and forwarded names bound to project identity and definition hash, plus one command that shows and accepts the current request set.
+- [x] 2.4 Refuse `[env] forward` and host-referencing `[env.vars]` without a grant; list every host-sourced value delivered at `up`; test with a forwarded secret, granted and not. Review finding 3.
 
-## 3. Transfers out
+## 3. Host write access
 
-- [ ] 3.1 Add the refused set to `sync-out` (`devcroft.toml`, `.devcroft/`, `.envrc`, `.git/`, editor task/launch files, code-running build configuration, new executable modes) with quarantine and named output; one test per entry. Review finding 4.
+- [x] 3.1 Grant the helper's Seatbelt profile exactly the project root, the sandbox HOME and its scratch directory, and prove from guest root that a fourth host path is unreachable through the share, a symlink or a device, with a positive control. Review finding 4. Done 2026-11-28: helper Seatbelt adds `subpath` read/write for the validated shares only (`experiments/microvm/libkrun/src/sandbox.rs`); `real_libkrun_vm_shared_workspace_home_and_temp_e2e` shows guest root cannot read a host sentinel outside the shares, directly or through a symlink in the project, while files in the shares are readable and writable.
+- [ ] 3.2 Describe the guest's reach into the checkout in `docs/threat-model.md` in the same terms as a native sandbox's.
 
 ## 4. Environment from the provider
 
@@ -35,12 +36,15 @@
 - [ ] 5.4 Report the per-name provenance record for VM instances at `up` and `status`.
 - [ ] 5.5 Add a parity test: the same sample natively and in a VM, every base name in both lookup forms run in a real guest, provenance kinds compared.
 
-## 6. Workspace
+## 6. Workspace, HOME and TEMP
 
-- [ ] 6.1 Implement the decided model (1.3); for option 2: base manifest, three-way comparison, deletions, conflict stop, `.git` included, streaming limits. Review finding 7.
-- [ ] 6.2 Map the host working directory to the guest path in `exec`, `shell` and `ssh`. Review finding 9.
-- [ ] 6.3 Make `rm` and `up --recreate` list untransferred guest changes and require confirmation or `--yes`. Review finding 8.
-- [ ] 6.4 Refuse restarting an instance created with a bundle workload, telling the user to transfer work out and recreate.
+- [x] 6.1 Build the helper with libkrun's `virtio-fs` device and add three shares to the launch record: project root, sandbox HOME, sandbox scratch directory, each with its host path as guest mount point. Review finding 7. Done 2026-11-28: launch record `shares` (`HelperShare`, validated in the helper's `config.rs`), one `FsDevice` per share, kernel `artifacts/kernel-virtiofs` (`CONFIG_FUSE_FS`, `CONFIG_VIRTIO_FS`).
+- [x] 6.2 Mount the shares in guest init at their host paths, and set `HOME`, `TMPDIR`, `TMP` and `TEMP` for sessions as native does. Done 2026-11-28: `guest/init.c` mounts `dcshare=` shares at their host paths (`nosuid,nodev`) and gives the keeper `HOME`, `TMPDIR`, `TMP`, `TEMP`; the guest keeper grants every virtio-fs mount read/write before restricting itself.
+- [x] 6.3 Start `exec`, `shell` and `ssh` in the host working directory's path. Review finding 9. Done 2026-11-28: `map_guest_cwd` returns the host working directory when it is inside a share, else the project root; unit test and the shares e2e test.
+- [ ] 6.4 (Found 2026-11-28: `LinuxSimplifiedFixedOwner` keeps an attribute cache, and a guest read a host-rewritten file at its old size; the helper uses `LinuxSimplified`, which keeps none. The rest is not yet measured.) Qualify the share on macOS ARM64: small-file build time against the accepted thresholds, case-insensitivity, uid/mode mapping, symlinks out of a share, change notification, helper and guest crash during writes; record the result and list differences in `docs/known-gaps.md`.
+- [ ] 6.5 Remove `runtime sync-in`, `runtime sync-out` and `up --sync`, and the private workspace disk. Review findings 7 and 8.
+- [ ] 6.6 Make `rm` on a VM instance remove the sandbox HOME and VM state as native `rm` does, never the project's files, with `--yes` required off a terminal.
+- [ ] 6.7 Refuse restarting an instance created with a private workspace disk, pointing at `runtime export-disk` and `up --vm --recreate`.
 
 ## 7. Structure
 

@@ -5,8 +5,9 @@ mod sandbox;
 
 use config::{CONTROL_PORT, KEEPER_PORT, Launch, PROXY_PORT, REVISION, SSH_PORT};
 use krun::api::{
-    BalloonDevice, BlockDevice, ConsoleDevice, DiskFormat, FreePageReportingMode, KernelFormat,
-    MmioDeviceManager, Payload, RngDevice, SyncMode, TsiFlags, VmmBuilder, VsockDevice,
+    BalloonDevice, BlockDevice, ConsoleDevice, DiskFormat, FreePageReportingMode, FsDevice,
+    KernelFormat, MmioDeviceManager, Payload, PermissionSemantics, RngDevice, SyncMode, TsiFlags,
+    VmmBuilder, VsockDevice,
 };
 use std::path::Path;
 
@@ -146,15 +147,32 @@ fn boot(cfg: &Launch) -> Result<(), String> {
     } else {
         KernelFormat::Elf
     };
+    let mut cmdline = String::from(if cfg.workload.is_some() {
+        "console=hvc0 rdinit=/init panic=-1 reboot=k"
+    } else {
+        "console=hvc0 rdinit=/init panic=-1 reboot=k quiet"
+    });
+    // Guest init mounts each share at its host path. The path is hex-encoded
+    // so no byte of it can be read as another kernel argument.
+    for share in &cfg.shares {
+        let hex: String = share
+            .host_path
+            .as_os_str()
+            .as_encoded_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        cmdline.push_str(&format!(
+            " dcshare={},{hex},{}",
+            share.tag(),
+            share.role.as_str()
+        ));
+    }
     let payload = Payload::load_external(
         text_path(&cfg.kernel.path)?,
         format,
         Some(text_path(&cfg.initramfs.path)?),
-        if cfg.workload.is_some() {
-            "console=hvc0 rdinit=/init panic=-1 reboot=k"
-        } else {
-            "console=hvc0 rdinit=/init panic=-1 reboot=k quiet"
-        },
+        &cmdline,
     )
     .map_err(map)?;
     let mut devices = MmioDeviceManager::new();
@@ -183,6 +201,16 @@ fn boot(cfg: &Launch) -> Result<(), String> {
             BlockDevice::new("workspace", text_path(data)?, DiskFormat::Raw).map_err(map)?;
         private.set_sync_mode(SyncMode::Full);
         devices.add(private);
+    }
+    for share in &cfg.shares {
+        let mut fs = FsDevice::new(&share.tag(), text_path(&share.host_path)?).map_err(map)?;
+        // Files read as owned by the requester (guest root) and are created
+        // on the host as the user running the helper. This mode keeps no
+        // attribute cache: `LinuxSimplifiedFixedOwner` does, and a guest then
+        // read a file the host had just rewritten at its old, shorter size.
+        fs.set_permission_semantics(PermissionSemantics::LinuxSimplified)
+            .map_err(map)?;
+        devices.add(fs);
     }
     let mut vsock = VsockDevice::new(3, TsiFlags::empty()).map_err(map)?;
     vsock.add_unix_port(CONTROL_PORT, text_path(&cfg.control_socket())?, true);

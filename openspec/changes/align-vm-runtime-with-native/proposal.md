@@ -29,11 +29,12 @@ recorded as a decided limit.
 - `[env] forward` and other project-controlled keys never move host values into
   a VM without a user-owned grant, and every value that does reach the guest is
   named at `up`.
-- `sync-out` cannot write files the host would later execute or that change
-  devcroft's own configuration.
-- The workspace model reaches native parity or states its difference: deletions,
-  `.git`, size limits, conflicts, data loss at `rm`/`--recreate`, and the working
-  directory of `exec`/`shell`.
+- The project directory, the sandbox's HOME and its scratch directory are shared
+  into the guest live through `virtio-fs`, at their host paths, as a native
+  session sees them. The guest's host write access is exactly native's.
+  `runtime sync-in`, `sync-out` and `up --sync` are removed. **BREAKING** for
+  existing VM instances, which held the workspace on a private disk.
+- `exec`, `shell` and `ssh` start in the host working directory's guest path.
 - The CLI surface for VM mode is discoverable from `USAGE`, consistently named,
   checked by `doctor`, and described in README, known gaps and the threat model.
 - `add-vm-project-runtime`'s task evidence is corrected to say what the CLI path
@@ -45,11 +46,12 @@ recorded as a decided limit.
 ### New Capabilities
 
 - `vm-native-parity`: the same `devcroft.toml` yields the same provider
-  environment, shell, base userland, provenance record, working directory and
-  lifecycle guarantees in VM mode as natively, or a named refusal.
+  environment, shell, base userland, provenance record, workspace, HOME, TEMP,
+  working directory and lifecycle guarantees in VM mode as natively, or a named
+  refusal.
 - `vm-authority-enforcement`: the VM's rendered authority equals its enforced
-  authority, project-controlled keys cannot move host secrets or host-executed
-  files across the boundary, and refusals name the missing grant.
+  authority, project-controlled keys cannot move host secrets in, the guest's
+  host write access equals native's, and refusals name the missing grant.
 - `vm-cli-surface`: VM commands and flags are listed, named consistently,
   diagnosed by `doctor`, and documented with their limits.
 
@@ -69,5 +71,7 @@ unarchived `vm-project-runtime` and `vm-authority-boundary` capabilities of
   `AGENTS.md`, `USAGE`.
 - `openspec/changes/add-vm-project-runtime/tasks.md` (reopened tasks) and
   `experiments/microvm/results/macos-arm64-hvi-pending-bound.json`.
-- A workspace decision may revisit the 2026-11-26 owner decision recorded in
-  `docs/decisions.md` (private ext4 disks, no `virtio-fs`).
+- The 2026-11-28 owner decision reverses the 2026-11-26 premise of private ext4
+  disks without `virtio-fs` for the workspace, HOME and TEMP
+  (`docs/decisions.md`). The helper needs libkrun's `virtio-fs` device and a
+  Seatbelt profile granting exactly those three directories.

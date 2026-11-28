@@ -153,8 +153,9 @@ fn quoted(path: &std::path::Path) -> Result<String, String> {
 #[cfg(target_os = "macos")]
 fn profile(cfg: &Launch) -> Result<String, String> {
     // Unlike hvi's post-resource-open profile this must also allow libkrun to
-    // acquire its boot resources. There are no host filesystem shares, TCP/UDP
-    // grants, process-exec/fork grants, or access to the operator's home.
+    // acquire its boot resources. The only host filesystem shares are the
+    // launch record's validated `shares`; there are no TCP/UDP grants,
+    // process-exec/fork grants, or other access to the operator's home.
     let mut p = String::from("(version 1)\n(deny default)\n(allow sysctl-read)\n");
     for a in cfg.artifacts() {
         p.push_str(&format!(
@@ -171,6 +172,14 @@ fn profile(cfg: &Launch) -> Result<String, String> {
         p.push_str(&format!(
             "(allow network-bind network-inbound network-outbound (local unix-socket (path {})))\n",
             quoted(&socket)?
+        ));
+    }
+    // Shared directories are the host paths a native sandbox of the same
+    // project can write: its project root, its HOME and its scratch directory.
+    for share in &cfg.shares {
+        p.push_str(&format!(
+            "(allow file-read* file-write* (subpath {}))\n",
+            quoted(&share.host_path)?
         ));
     }
     if let Some(proxy) = &cfg.proxy_socket {

@@ -43,7 +43,10 @@ fn main() {
     println!("cargo:rustc-env=DEVCROFT_KRUN_PATCH_SHA256={hash}");
     let reset_hash = format!("{:x}", Sha256::digest(fs::read(reset_patch).unwrap()));
     println!("cargo:rustc-env=DEVCROFT_KRUN_RESET_PATCH_SHA256={reset_hash}");
-    let backpressure_hash = format!("{:x}", Sha256::digest(fs::read(backpressure_patch).unwrap()));
+    let backpressure_hash = format!(
+        "{:x}",
+        Sha256::digest(fs::read(backpressure_patch).unwrap())
+    );
     println!("cargo:rustc-env=DEVCROFT_KRUN_BACKPRESSURE_PATCH_SHA256={backpressure_hash}");
     let hardening_hash = format!("{:x}", Sha256::digest(fs::read(hardening_patch).unwrap()));
     println!("cargo:rustc-env=DEVCROFT_KRUN_HARDENING_PATCH_SHA256={hardening_hash}");

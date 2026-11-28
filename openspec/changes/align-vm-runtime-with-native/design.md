@@ -29,8 +29,7 @@ change's specs.
   and provenance record natively and in a VM, differing only in target system.
 - What `policy --render` shows for a VM is what the proxy, helper and guest get.
 - No project-controlled key moves host secrets in, or host-executed files out.
-- The workspace either matches native visibility or states its difference, and
-  never loses work silently.
+- The workspace, HOME and TEMP are the native ones, shared live into the guest.
 - A user can find, start, diagnose and understand VM mode from `USAGE`, `doctor`
   and the docs.
 
@@ -96,32 +95,45 @@ definition hash, so a changed manifest re-asks.
 they are refused and named at `up`. Every delivered host-sourced value is listed,
 not only `[credentials] env`.
 
-### D5 — Transfers out are filtered and reviewable
+### D5 — The guest's host write access equals native's
 
-`sync-out` keeps its traversal and symlink refusals and adds a refused set:
-`devcroft.toml`, `.devcroft/`, `.envrc`, `.git/` (hooks and config), editor
-task/launch files, build-tool configuration that executes code, and new
-executable modes. Refused files go to a quarantine directory beside the
-controller state for review, and are named.
+With a shared workspace there is no transfer step to filter. Instead the guest
+can write to exactly the host directories a native sandbox can write: the
+project root, the sandbox's HOME and its scratch directory. The helper's
+Seatbelt profile grants those three and nothing else of the host filesystem, and
+a test proves a fourth host path is unreachable from guest root. A guest that
+rewrites `devcroft.toml` or a hook in the checkout has the reach a native
+sandbox has, and the threat model says so in the same words for both runtimes.
+`runtime sync-in`, `sync-out` and `up --sync` are removed.
 
-### D6 — Workspace model is an owner decision
+### D6 — Workspace, HOME and TEMP are shared through virtio-fs (owner decision)
 
-Three options, recorded rather than chosen here:
+The owner chose, on 2026-11-28, to share these three host directories into the
+guest through libkrun's `virtio-fs` device, reversing the 2026-11-26 premise of
+private ext4 disks without `virtio-fs` for them (`docs/decisions.md`):
 
-1. Share the project directory into the guest (`virtio-fs`). Native visibility,
-   but it reverses the 2026-11-26 decision to use private ext4 disks without
-   `virtio-fs`, and gives guest root write access to the host checkout.
-2. Keep a private guest workspace and make transfer correct: a recorded base
-   manifest (path, mode, content hash) from the last transfer gives three-way
-   comparison, so deletions propagate, conflicts stop the transfer, `.git` is
-   included, and size limits become streaming limits rather than 1,000 files.
-3. Make the guest workspace the source of truth, with the host reaching it over
-   SFTP or the guest-served editor, and transfer only at explicit export.
+| Host directory | Guest path | Environment |
+|---|---|---|
+| project root | the same absolute path as on the host | session working directory |
+| `<project>/.devcroft/<name>/home` | the same absolute path | `HOME` |
+| the sandbox's 0700 scratch directory under `/private/tmp/dc-<uid>` | the same absolute path | `TMPDIR`, `TMP`, `TEMP` |
 
-Option 2 keeps the boundary the evaluation qualified and fixes every review
-finding about the copy model. Options 1 and 3 are recorded so the choice is
-deliberate. Until the owner decides, the requirements apply to whichever model
-ships.
+Using the host's absolute paths keeps every path the provider captured, every
+path a tool writes into a config file, and every path a user copies from a
+session valid on both sides, as natively. The guest's system state (`/etc`,
+`/var`, the store mount, devcroft's runtime) stays on its private and read-only
+disks.
+
+The share is new host attack surface: the VMM serves FUSE requests from the
+guest in userspace. It is qualified before the merge gate: small-file build
+performance against the accepted thresholds, case-insensitive host versus Linux
+semantics, uid and mode mapping, symlinks that point outside a share, file
+change notification, and helper or guest crash during writes.
+
+Alternatives considered and recorded: a private guest workspace with three-way
+transfer (keeps the qualified boundary, but not live), a guest workspace as
+source of truth, and a read-only share with private guest writes. They lose the
+native parity the owner asked for.
 
 ### D7 — One instance lookup, not per-command branching
 
@@ -148,26 +160,26 @@ flags.
   refusal names the missing target, and the docs say how to add it per provider.
 - [Grants make first use slower] → one grant command accepts the current request
   set for a project and definition, shown before it is accepted.
-- [The quarantine set misses a host-executed file type] → the set lives in one
-  table with a test per entry; additions are cheap; the threat model names the
-  residual.
-- [Three-way transfer is new code on a trust boundary] → bounded manifest
-  parsing, negative tests for traversal, conflicts and oversize input.
+- [`virtio-fs` is new attack surface and may be slow on many small files] →
+  qualify it before the merge gate, grant only the three directories in the
+  helper's Seatbelt profile, and measure against the accepted thresholds.
+- [The quarantine idea no longer applies] → the guest's reach into the checkout
+  equals native's and is documented as such, rather than filtered.
 
 ## Migration Plan
 
-Existing VM instances were created with the bundle workload. On the first `up
---vm` after this change, such an instance is refused with a message telling the
-user to transfer work out, then `up --vm --recreate`. Native instances are
+Existing VM instances were created with the bundle workload and a private
+workspace disk. On the first `up --vm` after this change, such an instance is
+refused with a message telling the user to run `devcroft runtime export-disk`
+for anything left on that disk, then `up --vm --recreate`. Native instances are
 untouched. `add-vm-project-runtime` tasks whose behavior the CLI does not reach
 are reopened in the same change that lands this one. Rollback keeps
 `DEVCROFT_VM_ROLLBACK`, now documented.
 
 ## Open Questions
 
-- Workspace model (D6): option 1, 2 or 3.
-- Whether the opt-in preview accepts unreviewed `network.allow` hosts with a
-  printed warning, or requires a grant from the first run.
+- Whether libkrun's `virtio-fs` on macOS meets the small-file performance the
+  evaluation measured on ext4; if not, which workloads the docs warn about.
 - Which providers requalify first for the Linux guest. The order of `nix`,
   `flox`, `devbox`, `devenv`, `mise` and `pixi` determines what the parity test
   can cover first. mise and pixi download artifacts during preparation, so their
