@@ -3079,7 +3079,6 @@ struct UpVmFlags {
     manifest_path: Option<std::path::PathBuf>,
     vcpus: u8,
     memory_mib: u32,
-    sync_workspace: bool,
 }
 
 fn take_vm_flags(args: &[String]) -> Result<(UpVmFlags, Vec<String>), String> {
@@ -3088,7 +3087,6 @@ fn take_vm_flags(args: &[String]) -> Result<(UpVmFlags, Vec<String>), String> {
     let mut manifest_path: Option<std::path::PathBuf> = None;
     let mut vcpus = devcroft::vm::DEFAULT_VM_VCPUS;
     let mut memory_mib = devcroft::vm::DEFAULT_VM_MEMORY_MIB;
-    let mut sync_workspace = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         if a == "--vm" {
@@ -3096,8 +3094,6 @@ fn take_vm_flags(args: &[String]) -> Result<(UpVmFlags, Vec<String>), String> {
                 return Err("--vm conflicts with --runtime native".to_string());
             }
             vm_mode = Some(true);
-        } else if a == "--sync" {
-            sync_workspace = true;
         } else if a == "--runtime" {
             let Some(v) = it.next() else {
                 return Err("--runtime requires `native` or `vm`".to_string());
@@ -3166,16 +3162,12 @@ fn take_vm_flags(args: &[String]) -> Result<(UpVmFlags, Vec<String>), String> {
             rest.push(a.clone());
         }
     }
-    if sync_workspace && vm_mode != Some(true) {
-        return Err("--sync requires --vm".to_string());
-    }
     Ok((
         UpVmFlags {
             vm_mode,
             manifest_path,
             vcpus,
             memory_mib,
-            sync_workspace,
         },
         rest,
     ))
@@ -3345,21 +3337,6 @@ fn cli_up(args: &[String]) -> i32 {
                         "devcroft: credentials delivered (in clear to sandbox sessions): {}",
                         outcome.instance.meta.disclosed_credentials.join(", ")
                     );
-                }
-                if vm_flags.sync_workspace {
-                    match devcroft::vm::sync_project_into_vm(&manifest.sandbox.name) {
-                        Ok(summary) => println!(
-                            "devcroft: synced {} file(s) ({} bytes, skipped {} excluded/symlink entry(ies)) into VM '{}' (/workspace)",
-                            summary.files_synced,
-                            summary.bytes_synced,
-                            summary.skipped_entries,
-                            manifest.sandbox.name
-                        ),
-                        Err(e) => {
-                            eprintln!("devcroft up: {e}");
-                            return e.exit_code();
-                        }
-                    }
                 }
                 0
             }
@@ -5057,7 +5034,7 @@ fn cli_runtime_grant(args: &[String]) -> i32 {
 
 /// `devcroft runtime status | list | grant | grant-native | grant-trusted-editor | export-disk`
 fn cli_runtime(args: &[String]) -> i32 {
-    const USAGE: &str = "devcroft runtime: usage: devcroft runtime <status|list|grant|grant-native|grant-trusted-editor|install-local|sync-in|sync-out|export-disk> [args...]";
+    const USAGE: &str = "devcroft runtime: usage: devcroft runtime <status|list|grant|grant-native|grant-trusted-editor|install-local|export-disk> [args...]";
     let Some((sub, rest)) = args.split_first() else {
         eprintln!("{USAGE}");
         return 2;
@@ -5321,69 +5298,6 @@ fn cli_runtime(args: &[String]) -> i32 {
                 }
                 Err(e) => {
                     eprintln!("devcroft runtime install-local: {e}");
-                    e.exit_code()
-                }
-            }
-        }
-        "sync-in" => {
-            const SUB_USAGE: &str =
-                "devcroft runtime sync-in: usage: devcroft runtime sync-in [name]";
-            let name = match resolve_name_arg(rest, SUB_USAGE, "runtime sync-in") {
-                Ok(n) => n,
-                Err(code) => return code,
-            };
-            match devcroft::vm::sync_project_into_vm(&name) {
-                Ok(summary) => {
-                    println!(
-                        "devcroft: synced {} file(s) ({} bytes, skipped {} excluded/symlink entry(ies)) into VM '{name}' (/workspace)",
-                        summary.files_synced, summary.bytes_synced, summary.skipped_entries
-                    );
-                    0
-                }
-                Err(e) => {
-                    eprintln!("devcroft runtime sync-in: {e}");
-                    e.exit_code()
-                }
-            }
-        }
-        "sync-out" => {
-            const SUB_USAGE: &str = "devcroft runtime sync-out: usage: devcroft runtime sync-out [name] [--out <dir>] [--yes]";
-            let mut out_dir: Option<std::path::PathBuf> = None;
-            let mut yes = false;
-            let mut name_args: Vec<String> = Vec::new();
-            let mut it = rest.iter();
-            while let Some(a) = it.next() {
-                if a == "--out" {
-                    let Some(v) = it.next() else {
-                        eprintln!("{SUB_USAGE}");
-                        return 2;
-                    };
-                    out_dir = Some(std::path::PathBuf::from(v));
-                } else if let Some(v) = a.strip_prefix("--out=") {
-                    out_dir = Some(std::path::PathBuf::from(v));
-                } else if a == "--yes" || a == "-y" {
-                    yes = true;
-                } else if a.starts_with('-') {
-                    eprintln!("{SUB_USAGE}");
-                    return 2;
-                } else {
-                    name_args.push(a.clone());
-                }
-            }
-            let name = match resolve_name_arg(&name_args, SUB_USAGE, "runtime sync-out") {
-                Ok(n) => n,
-                Err(code) => return code,
-            };
-            match devcroft::vm::sync_project_from_vm(&name, out_dir.as_deref(), yes) {
-                Ok(summary) => {
-                    println!(
-                        "devcroft: synced out {} file(s) ({} bytes, skipped {} sentinel/symlink entry(ies)) from VM '{name}'",
-                        summary.files_synced, summary.bytes_synced, summary.skipped_entries
-                    );
-                    0
-                }
-                Err(e) => {
-                    eprintln!("devcroft runtime sync-out: {e}");
                     e.exit_code()
                 }
             }
@@ -6174,7 +6088,8 @@ fn cli_why(args: &[String]) -> i32 {
             eprintln!("devcroft why: --op must be read, write, or readwrite");
             return 2;
         }
-        let v = devcroft::vm::explain_vm_why_path(&path_val, &op_val);
+        let shares = devcroft::vm::expected_share_paths(&manifest.sandbox.name, &project_root);
+        let v = devcroft::vm::explain_vm_why_path(&shares, &path_val, &op_val);
         println!("{}", if v.allowed { "ALLOWED" } else { "DENIED" });
         println!("{}", v.detail);
         return 0;

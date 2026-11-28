@@ -163,13 +163,15 @@ class LaunchValidation(unittest.TestCase):
         Path(cfg["data"]).write_bytes(b"\0" * 8192)
         return cfg
 
-    def test_optional_disks_must_be_paired(self):
+    def test_a_data_disk_needs_a_workload_but_not_the_reverse(self):
+        # VM mode shares the project, so a toolchain needs no private data disk.
         cfg = self.workload_config()
-        for missing in ("workload", "data"):
-            with self.subTest(missing=missing):
-                partial = copy.deepcopy(cfg)
-                del partial[missing]
-                self.assertIn("provided together", self.check(partial).stderr)
+        workload_only = copy.deepcopy(cfg)
+        del workload_only["data"]
+        self.assertEqual(self.check(workload_only).returncode, 0, self.check(workload_only).stderr)
+        data_only = copy.deepcopy(cfg)
+        del data_only["workload"]
+        self.assertIn("needs a workload image", self.check(data_only).stderr)
 
     def test_toolchain_content_is_hash_checked(self):
         cfg = self.workload_config()

@@ -1,0 +1,102 @@
+{
+ "schema": 1,
+ "date": "2026-11-29",
+ "platform": "macos-arm64-native",
+ "qualification": "virtio-fs share behavior through the real `up --vm` path; diagnostic, one host, not an audit",
+ "inputs": {
+  "helper": {
+   "path": "/Users/dragos/Development/devcroft-codex/experiments/microvm/libkrun/target/debug/devcroft-krun-spike",
+   "sha256": "0baf219e921fbca9e333a2620448798565616d8a3fe92b3434a5ed1fe67fb32b"
+  },
+  "kernel": {
+   "path": "/Users/dragos/Development/devcroft-codex/experiments/microvm/artifacts/kernel-virtiofs/Image",
+   "sha256": "cc8333eb616a279f933637192c2bce62a9ed4e6fc8e70c31dcb4dc10e393d5ef"
+  },
+  "initramfs": {
+   "path": "/Users/dragos/Development/devcroft-codex/experiments/microvm/artifacts/stage-b-workload-shares/initramfs.cpio",
+   "sha256": "1beaf3377fda2b8a0f96992b30a0edd4fffadb1298dc513ec4f95fa9ca3afbce"
+  },
+  "runtime": {
+   "path": "/Users/dragos/Development/devcroft-codex/experiments/microvm/artifacts/stage-b-workload-shares/runtime.img",
+   "sha256": "768f5b593e9f9f6888ea6930f6b6dc3adb65fd204b3c48361e0864dd6ae93f0c"
+  },
+  "workload": {
+   "path": "/Users/dragos/Development/devcroft-codex/experiments/microvm/artifacts/workload/toolchain.img",
+   "sha256": "9d3c6a36a43e238c2b88df3f0a9a418a1af1edbbba70bf16ba466e91814bc45b"
+  }
+ },
+ "source": {
+  "path": "/Users/dragos/Development/devcroft-codex/experiments/microvm/artifacts/workload/xxhash.tar.gz",
+  "sha256": "aae608dfe8213dfd05d909a57718ef82f30722c392344583d3f39050c7f29a80"
+ },
+ "devcroft": {
+  "path": "/Users/dragos/Development/devcroft-codex/target/debug/devcroft",
+  "sha256": "efb66e5697edff9000f502175ecd952901bf1c0c863d8ca26feebebc9c20c66d"
+ },
+ "reps": 3,
+ "cases": {
+  "xxhash_build": {
+   "share": {
+    "seconds": [
+     1.57,
+     1.591,
+     1.591
+    ],
+    "median": 1.591
+   },
+   "guest_tmpfs": {
+    "seconds": [
+     1.337,
+     1.324,
+     1.335
+    ],
+    "median": 1.335
+   },
+   "share_over_tmpfs": 1.19
+  },
+  "small_files_2048": {
+   "share": {
+    "seconds": [
+     1.448,
+     2.074,
+     2.05
+    ],
+    "median": 2.05
+   },
+   "guest_tmpfs": {
+    "seconds": [
+     0.019,
+     0.024,
+     0.023
+    ],
+    "median": 0.023
+   },
+   "share_over_tmpfs": 89.13
+  },
+  "case_insensitive_host": {
+   "guest_read_of_Case_txt_after_writing_case_txt": "lower",
+   "guest_entries_matching": 1,
+   "host_entries": [
+    "Case.txt"
+   ],
+   "host_content": "lower"
+  },
+  "mode_and_owner": {
+   "guest_stat": "750 0 0",
+   "host_mode": "0o750",
+   "host_uid_is_invoking_user": true
+  },
+  "change_notification": {
+   "host_created_file_reported_in_guest": false,
+   "guest_output": ""
+  },
+  "helper_sigkill_mid_write": {
+   "synced_file_on_host": "synced\n",
+   "crash_log_lines_on_host": 3483,
+   "crash_log_lines_well_formed": true,
+   "crash_log_sequence_contiguous": true
+  }
+ },
+ "up_seconds": 6.966,
+ "status": "recorded"
+}

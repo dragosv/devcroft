@@ -112,10 +112,10 @@ impl Launch {
             artifact.path = regular_file(&artifact.path)?;
             verify(artifact)?;
         }
-        if cfg.workload.is_some() != cfg.data.is_some() {
-            return Err(
-                "config: workload image and private data disk must be provided together".into(),
-            );
+        // A workload toolchain may come without a private data disk: VM mode
+        // shares the project instead. A data disk still needs a toolchain.
+        if cfg.data.is_some() && cfg.workload.is_none() {
+            return Err("config: a private data disk needs a workload image".into());
         }
         if let Some(artifact) = &mut cfg.workload {
             artifact.path = regular_file(&artifact.path)?;

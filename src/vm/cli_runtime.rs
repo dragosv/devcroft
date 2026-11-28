@@ -13,7 +13,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::IpAddr;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -21,7 +21,6 @@ use rand::Rng;
 use serde::{Deserialize, Serialize};
 
 use crate::config::{BrokerDecl, is_valid_name};
-use crate::keeper::protocol::{Frame, SpawnRequest};
 use crate::lifecycle::{StatePaths, acquire_lifecycle_lock};
 
 use super::authority::{
@@ -1013,6 +1012,18 @@ pub fn up_vm_instance(
         ));
     }
 
+    if let Some(old) = existing_vm.as_ref()
+        && old.meta.shares.is_empty()
+        && !opts.recreate
+    {
+        return Err(VmCliError::layered(
+            ErrorLayer::Config,
+            format!(
+                "VM sandbox '{sandbox_name}' was created before VM mode shared the project into the guest, and its files are on a private workspace disk; run `devcroft runtime export-disk {sandbox_name} --out <path>` for anything left on it, then `devcroft up --vm --recreate`"
+            ),
+        ));
+    }
+
     let existing_runtime = existing_vm
         .as_ref()
         .map(|inst| match inst.state.runtime_kind {
@@ -1125,19 +1136,16 @@ pub fn up_vm_instance(
         &packaged.runtime_image,
         &artifact_manifest.artifacts.runtime_image.sha256,
     )?;
-    let (workload_path, workload_sha, data_seed_path) = match (
-        &artifact_manifest.artifacts.workload,
-        &packaged.workload,
-        &artifact_manifest.artifacts.data_seed,
-        &packaged.data_seed,
-    ) {
-        (Some(w_entry), Some(w_path), Some(d_entry), Some(d_path)) => {
-            let (w_canon, w_sha) = verify_artifact_file("workload", w_path, &w_entry.sha256)?;
-            let (d_canon, _) = verify_artifact_file("data_seed", d_path, &d_entry.sha256)?;
-            (Some(w_canon), Some(w_sha), Some(d_canon))
-        }
-        _ => (None, None, None),
-    };
+    // The project is shared into the guest, so a bundle's `data_seed` (the
+    // private workspace disk the copy model used) is no longer attached.
+    let (workload_path, workload_sha) =
+        match (&artifact_manifest.artifacts.workload, &packaged.workload) {
+            (Some(w_entry), Some(w_path)) => {
+                let (w_canon, w_sha) = verify_artifact_file("workload", w_path, &w_entry.sha256)?;
+                (Some(w_canon), Some(w_sha))
+            }
+            _ => (None, None),
+        };
 
     let boot_sha_input = match &workload_sha {
         Some(w_sha) => format!("{kernel_sha}:{initramfs_sha}:{runtime_sha}:{w_sha}"),
@@ -1204,26 +1212,7 @@ pub fn up_vm_instance(
         cleanup_stale_sockets(&existing.meta.instance_dir);
         let canonical_disk = fs::canonicalize(&plan.preserved_private_disk)
             .map_err(|e| VmCliError::StateIo(e.to_string()))?;
-        let preserved_workspace = match (
-            data_seed_path.as_ref(),
-            existing.meta.workspace_disk.as_ref(),
-        ) {
-            (Some(_), Some(ws)) => {
-                if !ws.is_file() {
-                    return Err(VmCliError::layered(
-                        ErrorLayer::Config,
-                        format!("missing persistent VM workspace disk {}", ws.display()),
-                    ));
-                }
-                Some(fs::canonicalize(ws).map_err(|e| VmCliError::StateIo(e.to_string()))?)
-            }
-            (Some(seed), None) => {
-                let ws_path = existing.meta.instance_dir.join("workspace.img");
-                copy_regular_artifact("workspace_disk", seed, &ws_path, 0o600)?;
-                Some(fs::canonicalize(&ws_path).map_err(|e| VmCliError::StateIo(e.to_string()))?)
-            }
-            (None, _) => None,
-        };
+        let preserved_workspace: Option<PathBuf> = None;
         (
             existing.meta.instance_dir,
             canonical_disk,
@@ -1255,14 +1244,7 @@ pub fn up_vm_instance(
             .map_err(|e| VmCliError::layered(e.layer(), e.to_string()))?;
         let canonical_disk =
             fs::canonicalize(&disk_path).map_err(|e| VmCliError::StateIo(e.to_string()))?;
-        let seeded_workspace = match data_seed_path.as_ref() {
-            Some(seed) => {
-                let ws_path = endpoints.instance_dir.join("workspace.img");
-                copy_regular_artifact("workspace_disk", seed, &ws_path, 0o600)?;
-                Some(fs::canonicalize(&ws_path).map_err(|e| VmCliError::StateIo(e.to_string()))?)
-            }
-            None => None,
-        };
+        let seeded_workspace: Option<PathBuf> = None;
         (
             endpoints.instance_dir,
             canonical_disk,
@@ -1685,7 +1667,11 @@ pub fn down_vm_instance(sandbox_name: &str) -> Result<ShutdownOutcome, VmCliErro
             format!("VM sandbox '{sandbox_name}' not found"),
         )
     })?;
-    down_vm_instance_inner(&instance)
+    let outcome = down_vm_instance_inner(&instance)?;
+    // As native `down`: the scratch directory is emptied, and kept.
+    crate::runtime::local_temp::clean(&state_paths.root, false)
+        .map_err(|e| VmCliError::StateIo(format!("sandbox scratch directory: {e}")))?;
+    Ok(outcome)
 }
 
 /// Stops (if still running) and removes only the owned directories/files of a VM instance.
@@ -1724,6 +1710,23 @@ pub fn rm_vm_instance(sandbox_name: &str) -> Result<RemovalReport, VmCliError> {
         None,
     )?;
 
+    // As native `rm`: the scratch directory goes, and so does the sandbox's
+    // own `.devcroft/<name>` (its HOME), never the project's files. The shared
+    // `.devcroft` parent goes only once it is empty.
+    crate::runtime::local_temp::clean(&state_paths.root, true)
+        .map_err(|e| VmCliError::StateIo(format!("sandbox scratch directory: {e}")))?;
+    let artifacts = crate::services::artifact_dir(&instance.meta.project_root, sandbox_name);
+    match fs::remove_dir_all(&artifacts) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(VmCliError::StateIo(format!("{}: {e}", artifacts.display()))),
+    }
+    let _ = fs::remove_dir(
+        instance
+            .meta
+            .project_root
+            .join(crate::services::ARTIFACT_DIR),
+    );
     if state_paths.root.is_dir() {
         let _ = fs::remove_dir(&state_paths.root);
     }
@@ -1857,20 +1860,6 @@ pub fn current_grant_timestamp() -> String {
     format!("unix:{secs}")
 }
 
-const MAX_SYNC_FILES: usize = 1000;
-const MAX_SYNC_BYTES: u64 = 32 * 1024 * 1024;
-const MAX_SYNC_ARCHIVE_BYTES: usize = 40 * 1024 * 1024;
-const GUEST_SENTINEL_FILES: &[&str] = &["instance-id", "allowed"];
-const SYNC_EXCLUDED_DIRS: &[&str] = &[
-    ".git",
-    ".devcroft",
-    "target",
-    "node_modules",
-    ".flox",
-    ".devenv",
-    ".devbox",
-];
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallLocalVmBundleRequest {
     pub helper: PathBuf,
@@ -1890,13 +1879,6 @@ pub struct InstalledVmBundleSummary {
     pub manifest_version: String,
     pub target: GuestTarget,
     pub has_workload: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct VmSyncSummary {
-    pub files_synced: usize,
-    pub bytes_synced: u64,
-    pub skipped_entries: usize,
 }
 
 fn validate_bundle_version(version: &str) -> Result<(), VmCliError> {
@@ -1974,10 +1956,10 @@ pub fn install_local_vm_bundle(
     req: &InstallLocalVmBundleRequest,
 ) -> Result<InstalledVmBundleSummary, VmCliError> {
     validate_bundle_version(&req.version)?;
-    if req.workload.is_some() != req.data_seed.is_some() {
+    if req.data_seed.is_some() && req.workload.is_none() {
         return Err(VmCliError::layered(
             ErrorLayer::Config,
-            "`--workload` and `--data-seed` must be provided together",
+            "`--data-seed` requires `--workload`",
         ));
     }
     let out_dir = match &req.out_dir {
@@ -2004,18 +1986,21 @@ pub fn install_local_vm_bundle(
     copy_regular_artifact("kernel", &req.kernel, &kernel_dest, 0o644)?;
     copy_regular_artifact("initramfs", &req.initramfs, &initramfs_dest, 0o644)?;
     copy_regular_artifact("runtime_image", &req.runtime_image, &runtime_dest, 0o644)?;
-    let (workload_entry, data_seed_entry) = match (&req.workload, &req.data_seed) {
-        (Some(w_src), Some(d_src)) => {
+    let workload_entry = match &req.workload {
+        Some(w_src) => {
             let w_dest = bundle_dir.join("toolchain.img");
-            let d_dest = bundle_dir.join("data.seed.img");
             copy_regular_artifact("workload", w_src, &w_dest, 0o644)?;
-            copy_regular_artifact("data_seed", d_src, &d_dest, 0o644)?;
-            (
-                Some(artifact_entry_for_file("toolchain.img", &w_dest)?),
-                Some(artifact_entry_for_file("data.seed.img", &d_dest)?),
-            )
+            Some(artifact_entry_for_file("toolchain.img", &w_dest)?)
         }
-        _ => (None, None),
+        None => None,
+    };
+    let data_seed_entry = match &req.data_seed {
+        Some(d_src) => {
+            let d_dest = bundle_dir.join("data.seed.img");
+            copy_regular_artifact("data_seed", d_src, &d_dest, 0o644)?;
+            Some(artifact_entry_for_file("data.seed.img", &d_dest)?)
+        }
+        None => None,
     };
     fs::write(&prep_dest, b"devcroft-local-prep-placeholder\n")
         .map_err(|e| VmCliError::StateIo(format!("{}: {e}", prep_dest.display())))?;
@@ -2095,243 +2080,6 @@ pub fn inspect_default_vm_bundle() -> Result<Option<InstalledVmBundleSummary>, V
         target: parsed.target,
         has_workload: parsed.artifacts.workload.is_some(),
     }))
-}
-
-fn write_ustar_header(
-    archive: &mut Vec<u8>,
-    rel_path: &str,
-    mode: u32,
-    size: u64,
-    typeflag: u8,
-) -> Result<(), VmCliError> {
-    let mut header = [0u8; 512];
-    let bytes = rel_path.as_bytes();
-    if bytes.len() <= 100 {
-        header[..bytes.len()].copy_from_slice(bytes);
-    } else if bytes.len() <= 255 {
-        let split = bytes.len().saturating_sub(100);
-        if let Some(pos) = bytes[split..]
-            .iter()
-            .position(|b| *b == b'/')
-            .map(|idx| split + idx)
-            && pos <= 155
-            && bytes.len() - pos - 1 <= 100
-        {
-            let prefix = &bytes[..pos];
-            let name = &bytes[pos + 1..];
-            header[..name.len()].copy_from_slice(name);
-            header[345..345 + prefix.len()].copy_from_slice(prefix);
-        } else {
-            return Err(VmCliError::layered(
-                ErrorLayer::Config,
-                format!("sync path exceeds POSIX ustar component limits: `{rel_path}`"),
-            ));
-        }
-    } else {
-        return Err(VmCliError::layered(
-            ErrorLayer::Config,
-            format!("sync path exceeds 255 bytes: `{rel_path}`"),
-        ));
-    }
-
-    let mode_s = format!("{:07o}\0", mode & 0o7777);
-    header[100..108].copy_from_slice(mode_s.as_bytes());
-    header[108..116].copy_from_slice(b"0000000\0");
-    header[116..124].copy_from_slice(b"0000000\0");
-    let size_s = format!("{size:011o}\0");
-    header[124..136].copy_from_slice(size_s.as_bytes());
-    header[136..148].copy_from_slice(b"00000000000\0");
-    header[148..156].fill(b' ');
-    header[156] = typeflag;
-    header[257..263].copy_from_slice(b"ustar\0");
-    header[263..265].copy_from_slice(b"00");
-    header[265..269].copy_from_slice(b"root");
-    header[297..301].copy_from_slice(b"root");
-
-    let csum: u32 = header.iter().map(|&b| u32::from(b)).sum();
-    let csum_s = format!("{csum:06o}\0 ");
-    header[148..156].copy_from_slice(csum_s.as_bytes());
-    archive.extend_from_slice(&header);
-    Ok(())
-}
-
-fn collect_ustar_dir(
-    root: &Path,
-    rel: &Path,
-    archive: &mut Vec<u8>,
-    summary: &mut VmSyncSummary,
-) -> Result<(), VmCliError> {
-    let dir_path = if rel.as_os_str().is_empty() {
-        root.to_path_buf()
-    } else {
-        root.join(rel)
-    };
-    let mut entries: Vec<PathBuf> = fs::read_dir(&dir_path)
-        .map_err(|e| VmCliError::StateIo(format!("{}: {e}", dir_path.display())))?
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .collect();
-    entries.sort();
-
-    for entry in entries {
-        let Some(file_name) = entry.file_name().and_then(|s| s.to_str()) else {
-            summary.skipped_entries += 1;
-            continue;
-        };
-        let meta = fs::symlink_metadata(&entry)
-            .map_err(|e| VmCliError::StateIo(format!("{}: {e}", entry.display())))?;
-        if meta.file_type().is_symlink() {
-            summary.skipped_entries += 1;
-            continue;
-        }
-        if meta.is_dir() && SYNC_EXCLUDED_DIRS.contains(&file_name) {
-            summary.skipped_entries += 1;
-            continue;
-        }
-        let child_rel = rel.join(file_name);
-        if child_rel.components().any(|c| {
-            matches!(
-                c,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_)
-            )
-        }) {
-            return Err(VmCliError::layered(
-                ErrorLayer::Config,
-                format!("unsafe sync path `{}`", child_rel.display()),
-            ));
-        }
-        let rel_str = child_rel.to_str().ok_or_else(|| {
-            VmCliError::layered(
-                ErrorLayer::Config,
-                format!("non-UTF-8 path `{}`", child_rel.display()),
-            )
-        })?;
-
-        if meta.is_dir() {
-            let dir_entry = format!("{rel_str}/");
-            write_ustar_header(archive, &dir_entry, 0o755, 0, b'5')?;
-            collect_ustar_dir(root, &child_rel, archive, summary)?;
-        } else if meta.is_file() {
-            if summary.files_synced >= MAX_SYNC_FILES {
-                return Err(VmCliError::layered(
-                    ErrorLayer::Config,
-                    format!("project sync exceeds MAX_SYNC_FILES ({MAX_SYNC_FILES})"),
-                ));
-            }
-            let data = fs::read(&entry)
-                .map_err(|e| VmCliError::StateIo(format!("{}: {e}", entry.display())))?;
-            let len = u64::try_from(data.len()).unwrap_or(u64::MAX);
-            if summary.bytes_synced.saturating_add(len) > MAX_SYNC_BYTES {
-                return Err(VmCliError::layered(
-                    ErrorLayer::Config,
-                    format!(
-                        "project sync exceeds MAX_SYNC_BYTES ({} MiB)",
-                        MAX_SYNC_BYTES / (1024 * 1024)
-                    ),
-                ));
-            }
-            let mode = if meta.permissions().mode() & 0o111 != 0 {
-                0o755
-            } else {
-                0o644
-            };
-            write_ustar_header(archive, rel_str, mode, len, b'0')?;
-            archive.extend_from_slice(&data);
-            let rem = data.len() % 512;
-            if rem != 0 {
-                archive.resize(archive.len() + (512 - rem), 0);
-            }
-            summary.files_synced += 1;
-            summary.bytes_synced += len;
-        } else {
-            summary.skipped_entries += 1;
-        }
-    }
-    Ok(())
-}
-
-fn encode_ustar_archive(root: &Path) -> Result<(Vec<u8>, VmSyncSummary), VmCliError> {
-    let mut archive = Vec::new();
-    let mut summary = VmSyncSummary {
-        files_synced: 0,
-        bytes_synced: 0,
-        skipped_entries: 0,
-    };
-    collect_ustar_dir(root, Path::new(""), &mut archive, &mut summary)?;
-    archive.resize(archive.len() + 1024, 0);
-    Ok((archive, summary))
-}
-
-/// Safely streams project files into `/workspace` inside a running VM over the
-/// keeper transport (`tar -xf - -C /workspace`), never following symlinks or
-/// crossing outside `project_root`.
-pub fn sync_project_into_vm(sandbox_name: &str) -> Result<VmSyncSummary, VmCliError> {
-    let instance = load_vm_instance(sandbox_name)?.ok_or_else(|| {
-        VmCliError::layered(
-            ErrorLayer::Config,
-            format!("VM sandbox '{sandbox_name}' not found"),
-        )
-    })?;
-    if !instance
-        .state
-        .host_process
-        .as_ref()
-        .is_some_and(is_owned_helper_alive)
-    {
-        return Err(VmCliError::layered(
-            ErrorLayer::Keeper,
-            format!("VM sandbox '{sandbox_name}' is not running; run `devcroft up --vm` first"),
-        ));
-    }
-
-    let (archive, summary) = encode_ustar_archive(&instance.meta.project_root)?;
-    let client = VmKeeperClient::new(instance.keeper_socket(), Duration::from_secs(30));
-    let mut session = client
-        .open_session(SpawnRequest {
-            cmd: "/bin/tar".to_owned(),
-            args: vec![
-                "-xf".to_owned(),
-                "-".to_owned(),
-                "-C".to_owned(),
-                CANONICAL_GUEST_WORKSPACE.to_owned(),
-            ],
-            cwd: CANONICAL_GUEST_WORKSPACE.to_owned(),
-            env: BTreeMap::new(),
-            pty: None,
-        })
-        .map_err(|e| VmCliError::layered(e.layer(), e.to_string()))?;
-
-    for chunk in archive.chunks(32 * 1024) {
-        session
-            .write_stdin(chunk)
-            .map_err(|e| VmCliError::layered(e.layer(), e.to_string()))?;
-    }
-    session
-        .close_stdin()
-        .map_err(|e| VmCliError::layered(e.layer(), e.to_string()))?;
-
-    let mut err_buf = Vec::new();
-    let exit = loop {
-        match session
-            .read_frame()
-            .map_err(|e| VmCliError::layered(e.layer(), e.to_string()))?
-        {
-            Frame::Stdout(_) => {}
-            Frame::Stderr(b) if err_buf.len() < 4096 => {
-                err_buf.extend_from_slice(&b[..b.len().min(4096 - err_buf.len())]);
-            }
-            Frame::Exit(st) => break st,
-            _ => {}
-        }
-    };
-    if exit.code != Some(0) {
-        let stderr = String::from_utf8_lossy(&err_buf);
-        return Err(VmCliError::layered(
-            ErrorLayer::Keeper,
-            format!("guest tar extraction failed ({exit:?}): {stderr}"),
-        ));
-    }
-    Ok(summary)
 }
 
 /// Renders the VM runtime authority, egress routes, and credential brokering
@@ -2468,366 +2216,6 @@ pub fn render_vm_policy_plan(
         let _ = writeln!(out, "  credential-clear-env: {name}");
     }
     Ok(out)
-}
-
-fn parse_tar_octal(field: &[u8]) -> Result<u64, VmCliError> {
-    let s = std::str::from_utf8(field).map_err(|_| {
-        VmCliError::layered(
-            ErrorLayer::Keeper,
-            "tar header contains non-UTF-8 octal field",
-        )
-    })?;
-    let trimmed = s.trim_matches(|c: char| c == '\0' || c == ' ');
-    if trimmed.is_empty() {
-        return Ok(0);
-    }
-    u64::from_str_radix(trimmed, 8).map_err(|e| {
-        VmCliError::layered(
-            ErrorLayer::Keeper,
-            format!("invalid tar octal field `{trimmed}`: {e}"),
-        )
-    })
-}
-
-fn parse_tar_cstr(field: &[u8]) -> Result<&str, VmCliError> {
-    let end = field.iter().position(|&b| b == 0).unwrap_or(field.len());
-    std::str::from_utf8(&field[..end])
-        .map_err(|_| VmCliError::layered(ErrorLayer::Keeper, "tar header path is not valid UTF-8"))
-}
-
-fn ensure_no_symlink_components(dest_root: &Path, rel: &Path) -> Result<(), VmCliError> {
-    let mut cur = dest_root.to_path_buf();
-    for comp in rel.components() {
-        cur.push(comp.as_os_str());
-        match fs::symlink_metadata(&cur) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                return Err(VmCliError::layered(
-                    ErrorLayer::Keeper,
-                    format!(
-                        "refusing to sync through pre-existing host symlink `{}`",
-                        cur.display()
-                    ),
-                ));
-            }
-            Ok(_) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => {
-                return Err(VmCliError::StateIo(format!("{}: {e}", cur.display())));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Hardened POSIX `ustar` extractor for untrusted guest archives:
-/// verifies block alignment & octal checksums, strips special bits,
-/// skips symlinks/hardlinks/devices/guest boot sentinels, refuses path traversal
-/// or `.git`/`.devcroft` writes, and never follows host symlinks.
-pub fn extract_safe_ustar_archive(
-    archive: &[u8],
-    dest_root: &Path,
-) -> Result<VmSyncSummary, VmCliError> {
-    if !archive.len().is_multiple_of(512) {
-        return Err(VmCliError::layered(
-            ErrorLayer::Keeper,
-            format!(
-                "guest tar stream length {} is not 512-byte aligned",
-                archive.len()
-            ),
-        ));
-    }
-    fs::create_dir_all(dest_root).map_err(|e| VmCliError::StateIo(e.to_string()))?;
-    let canonical_dest =
-        fs::canonicalize(dest_root).map_err(|e| VmCliError::StateIo(e.to_string()))?;
-
-    let mut summary = VmSyncSummary {
-        files_synced: 0,
-        bytes_synced: 0,
-        skipped_entries: 0,
-    };
-    let mut offset = 0usize;
-
-    while offset + 512 <= archive.len() {
-        let block = &archive[offset..offset + 512];
-        offset += 512;
-        if block.iter().all(|&b| b == 0) {
-            break;
-        }
-
-        let expected_csum = parse_tar_octal(&block[148..156])?;
-        let sum: u32 = block
-            .iter()
-            .enumerate()
-            .map(|(i, &b)| {
-                if (148..156).contains(&i) {
-                    u32::from(b' ')
-                } else {
-                    u32::from(b)
-                }
-            })
-            .sum();
-        if u64::from(sum) != expected_csum {
-            return Err(VmCliError::layered(
-                ErrorLayer::Keeper,
-                format!(
-                    "guest tar header checksum mismatch at offset {}",
-                    offset - 512
-                ),
-            ));
-        }
-
-        let name = parse_tar_cstr(&block[0..100])?;
-        let prefix = if block[257..262] == *b"ustar" {
-            parse_tar_cstr(&block[345..500])?
-        } else {
-            ""
-        };
-        let mode = parse_tar_octal(&block[100..108])?;
-        let size = parse_tar_octal(&block[124..136])?;
-        let typeflag = block[156];
-
-        let size_usize = usize::try_from(size).map_err(|_| {
-            VmCliError::layered(ErrorLayer::Keeper, "guest tar entry size overflows usize")
-        })?;
-        let padded = size_usize
-            .div_ceil(512)
-            .checked_mul(512)
-            .ok_or_else(|| VmCliError::layered(ErrorLayer::Keeper, "guest tar padding overflow"))?;
-        let payload_end = offset
-            .checked_add(padded)
-            .ok_or_else(|| VmCliError::layered(ErrorLayer::Keeper, "guest tar offset overflow"))?;
-        if payload_end > archive.len() {
-            return Err(VmCliError::layered(
-                ErrorLayer::Keeper,
-                "guest tar payload extends beyond end of archive",
-            ));
-        }
-        let payload = &archive[offset..offset + size_usize];
-        offset = payload_end;
-
-        if matches!(typeflag, b'x' | b'g' | b'L' | b'K') {
-            summary.skipped_entries += 1;
-            continue;
-        }
-
-        let raw_path = if prefix.is_empty() {
-            name.to_owned()
-        } else {
-            format!("{prefix}/{name}")
-        };
-        if raw_path.contains('\0') || raw_path.starts_with('/') {
-            return Err(VmCliError::layered(
-                ErrorLayer::Keeper,
-                format!("unsafe guest sync path `{raw_path}`"),
-            ));
-        }
-        let mut trimmed = raw_path.as_str();
-        while let Some(rest) = trimmed.strip_prefix("./") {
-            trimmed = rest;
-        }
-        trimmed = trimmed.trim_end_matches('/');
-        if trimmed.is_empty() || trimmed == "." {
-            continue;
-        }
-
-        let rel_path = Path::new(trimmed);
-        let mut first_comp: Option<&str> = None;
-        let mut comp_count = 0usize;
-        for c in rel_path.components() {
-            match c {
-                Component::Normal(s) => {
-                    let s_str = s.to_str().ok_or_else(|| {
-                        VmCliError::layered(ErrorLayer::Keeper, "non-UTF-8 tar path component")
-                    })?;
-                    if first_comp.is_none() {
-                        first_comp = Some(s_str);
-                    }
-                    comp_count += 1;
-                }
-                Component::CurDir => {}
-                Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                    return Err(VmCliError::layered(
-                        ErrorLayer::Keeper,
-                        format!("unsafe traversal in guest sync path `{raw_path}`"),
-                    ));
-                }
-            }
-        }
-        if let Some(first) = first_comp
-            && matches!(first, ".git" | ".devcroft")
-        {
-            return Err(VmCliError::layered(
-                ErrorLayer::Keeper,
-                format!("refusing guest write into protected directory `{raw_path}`"),
-            ));
-        }
-        if comp_count == 1
-            && let Some(first) = first_comp
-            && GUEST_SENTINEL_FILES.contains(&first)
-        {
-            summary.skipped_entries += 1;
-            continue;
-        }
-
-        if !(typeflag == b'0' || typeflag == 0 || typeflag == b'5') {
-            summary.skipped_entries += 1;
-            continue;
-        }
-
-        ensure_no_symlink_components(&canonical_dest, rel_path)?;
-        let target_path = canonical_dest.join(rel_path);
-
-        if typeflag == b'5' {
-            if let Ok(meta) = fs::symlink_metadata(&target_path)
-                && !meta.is_dir()
-            {
-                return Err(VmCliError::layered(
-                    ErrorLayer::Keeper,
-                    format!(
-                        "cannot overwrite non-directory `{}` with directory",
-                        target_path.display()
-                    ),
-                ));
-            }
-            fs::create_dir_all(&target_path).map_err(|e| VmCliError::StateIo(e.to_string()))?;
-            fs::set_permissions(&target_path, fs::Permissions::from_mode(0o755))
-                .map_err(|e| VmCliError::StateIo(e.to_string()))?;
-            continue;
-        }
-
-        if summary.files_synced >= MAX_SYNC_FILES {
-            return Err(VmCliError::layered(
-                ErrorLayer::Keeper,
-                format!("guest sync-out exceeds MAX_SYNC_FILES ({MAX_SYNC_FILES})"),
-            ));
-        }
-        if summary.bytes_synced.saturating_add(size) > MAX_SYNC_BYTES {
-            return Err(VmCliError::layered(
-                ErrorLayer::Keeper,
-                format!(
-                    "guest sync-out exceeds MAX_SYNC_BYTES ({} MiB)",
-                    MAX_SYNC_BYTES / (1024 * 1024)
-                ),
-            ));
-        }
-
-        if let Some(parent) = target_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| VmCliError::StateIo(e.to_string()))?;
-        }
-        let safe_mode = if mode & 0o111 != 0 { 0o755 } else { 0o644 };
-        let mut out_file = OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .mode(safe_mode)
-            .open(&target_path)
-            .map_err(|e| VmCliError::StateIo(format!("{}: {e}", target_path.display())))?;
-        out_file
-            .write_all(payload)
-            .and_then(|_| out_file.sync_all())
-            .map_err(|e| VmCliError::StateIo(format!("{}: {e}", target_path.display())))?;
-        fs::set_permissions(&target_path, fs::Permissions::from_mode(safe_mode))
-            .map_err(|e| VmCliError::StateIo(format!("{}: {e}", target_path.display())))?;
-        summary.files_synced += 1;
-        summary.bytes_synced += size;
-    }
-
-    Ok(summary)
-}
-
-/// Pulls files safely from `/workspace` inside a running VM over the keeper
-/// transport (`tar -cf - -C /workspace .`). Requires either `--out <dir>` or
-/// explicit confirmation (`allow_overwrite_project = true`) before modifying
-/// the host project directory.
-pub fn sync_project_from_vm(
-    sandbox_name: &str,
-    out_dir: Option<&Path>,
-    allow_overwrite_project: bool,
-) -> Result<VmSyncSummary, VmCliError> {
-    let instance = load_vm_instance(sandbox_name)?.ok_or_else(|| {
-        VmCliError::layered(
-            ErrorLayer::Config,
-            format!("VM sandbox '{sandbox_name}' not found"),
-        )
-    })?;
-    if !instance
-        .state
-        .host_process
-        .as_ref()
-        .is_some_and(is_owned_helper_alive)
-    {
-        return Err(VmCliError::layered(
-            ErrorLayer::Keeper,
-            format!("VM sandbox '{sandbox_name}' is not running; run `devcroft up --vm` first"),
-        ));
-    }
-
-    let dest = match out_dir {
-        Some(p) => p,
-        None if allow_overwrite_project => &instance.meta.project_root,
-        None => {
-            return Err(VmCliError::layered(
-                ErrorLayer::Config,
-                "sync-out into project_root overwrites host files; pass `--out <dir>` or `--yes` to confirm",
-            ));
-        }
-    };
-
-    let client = VmKeeperClient::new(instance.keeper_socket(), Duration::from_secs(30));
-    let mut session = client
-        .open_session(SpawnRequest {
-            cmd: "/bin/tar".to_owned(),
-            args: vec![
-                "-cf".to_owned(),
-                "-".to_owned(),
-                "-C".to_owned(),
-                CANONICAL_GUEST_WORKSPACE.to_owned(),
-                ".".to_owned(),
-            ],
-            cwd: CANONICAL_GUEST_WORKSPACE.to_owned(),
-            env: BTreeMap::new(),
-            pty: None,
-        })
-        .map_err(|e| VmCliError::layered(e.layer(), e.to_string()))?;
-    session
-        .close_stdin()
-        .map_err(|e| VmCliError::layered(e.layer(), e.to_string()))?;
-
-    let mut archive = Vec::new();
-    let mut err_buf = Vec::new();
-    let exit = loop {
-        match session
-            .read_frame()
-            .map_err(|e| VmCliError::layered(e.layer(), e.to_string()))?
-        {
-            Frame::Stdout(b) => {
-                if archive.len().saturating_add(b.len()) > MAX_SYNC_ARCHIVE_BYTES {
-                    return Err(VmCliError::layered(
-                        ErrorLayer::Keeper,
-                        format!(
-                            "guest tar archive exceeded MAX_SYNC_ARCHIVE_BYTES ({} MiB)",
-                            MAX_SYNC_ARCHIVE_BYTES / (1024 * 1024)
-                        ),
-                    ));
-                }
-                archive.extend_from_slice(&b);
-            }
-            Frame::Stderr(b) if err_buf.len() < 4096 => {
-                err_buf.extend_from_slice(&b[..b.len().min(4096 - err_buf.len())]);
-            }
-            Frame::Stderr(_) => {}
-            Frame::Exit(st) => break st,
-            _ => {}
-        }
-    };
-    if exit.code != Some(0) {
-        let stderr = String::from_utf8_lossy(&err_buf);
-        return Err(VmCliError::layered(
-            ErrorLayer::Keeper,
-            format!("guest tar creation failed ({exit:?}): {stderr}"),
-        ));
-    }
-    extract_safe_ustar_archive(&archive, dest)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2981,11 +2369,62 @@ pub fn explain_vm_why_env(
     }
 }
 
-pub fn explain_vm_why_path(path: &str, op: &str) -> VmWhyVerdict {
+/// The host directories a VM instance of this project shares, without
+/// creating anything: the recorded set for an existing instance, else the
+/// paths `up --vm` would share.
+pub fn expected_share_paths(sandbox_name: &str, project_root: &Path) -> Vec<HelperShare> {
+    if let Ok(Some(inst)) = load_vm_instance(sandbox_name)
+        && !inst.meta.shares.is_empty()
+    {
+        return inst.meta.shares;
+    }
+    let workspace = fs::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+    let home = crate::services::artifact_dir(&workspace, sandbox_name).join("home");
+    let mut shares = vec![
+        HelperShare {
+            role: ShareRole::Workspace,
+            host_path: workspace,
+        },
+        HelperShare {
+            role: ShareRole::Home,
+            host_path: home,
+        },
+    ];
+    if let Ok(paths) = StatePaths::new(sandbox_name) {
+        shares.push(HelperShare {
+            role: ShareRole::Temp,
+            host_path: crate::runtime::local_temp::path(&paths.root),
+        });
+    }
+    shares
+}
+
+pub fn explain_vm_why_path(shares: &[HelperShare], path: &str, op: &str) -> VmWhyVerdict {
+    let asked = Path::new(path);
+    let resolved = fs::canonicalize(asked).unwrap_or_else(|_| asked.to_path_buf());
+    let listed = shares
+        .iter()
+        .map(|s| s.host_path.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    if let Some(share) = shares.iter().find(|s| resolved.starts_with(&s.host_path)) {
+        let role = match share.role {
+            ShareRole::Workspace => "the project",
+            ShareRole::Home => "the sandbox's HOME",
+            ShareRole::Temp => "the sandbox's scratch directory",
+        };
+        return VmWhyVerdict {
+            allowed: true,
+            detail: format!(
+                "allowed ({op}): inside {role}, shared into the guest through virtio-fs at {}, as a native sandbox can {op} it",
+                share.host_path.display()
+            ),
+        };
+    }
     VmWhyVerdict {
         allowed: false,
         detail: format!(
-            "denied ({op}): VM mode mounts no host filesystem paths (`virtio-fs` disabled), so `{path}` is unreachable; only guest /workspace, /home/devcroft, and /tmp are writable (/bin is read-only). Transfer project files with `devcroft runtime sync-in` / `sync-out`"
+            "denied ({op}): VM mode shares only {listed} through virtio-fs; `{path}` is outside them and unreachable from the guest"
         ),
     }
 }
@@ -3125,96 +2564,6 @@ mod tests {
         assert_eq!(reply, format!("SYNCED 7 {nonce}"));
 
         server.join().unwrap();
-        let _ = fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn encode_ustar_archive_skips_symlinks_and_excluded_dirs() {
-        let base = std::env::temp_dir().join(format!("dc-vm-tar-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        fs::create_dir_all(base.join("src")).unwrap();
-        fs::create_dir_all(base.join(".git")).unwrap();
-        fs::create_dir_all(base.join("target")).unwrap();
-        fs::write(base.join("src/main.rs"), b"fn main() {}\n").unwrap();
-        fs::write(base.join(".git/config"), b"ignored\n").unwrap();
-        fs::write(base.join("target/bin"), b"ignored\n").unwrap();
-        std::os::unix::fs::symlink("/etc/hosts", base.join("escape-link")).unwrap();
-
-        let (archive, summary) = encode_ustar_archive(&base).unwrap();
-        assert_eq!(summary.files_synced, 1);
-        assert_eq!(summary.bytes_synced, b"fn main() {}\n".len() as u64);
-        assert_eq!(summary.skipped_entries, 3);
-        let text = String::from_utf8_lossy(&archive);
-        assert!(text.contains("src/main.rs"), "{text}");
-        assert!(!text.contains(".git/config"));
-        assert!(!text.contains("target/bin"));
-        assert!(!text.contains("escape-link"));
-
-        let _ = fs::remove_dir_all(&base);
-    }
-
-    #[test]
-    fn extract_safe_ustar_archive_strips_special_bits_and_rejects_traversal_and_symlinks() {
-        let base = std::env::temp_dir().join(format!("dc-vm-untar-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&base);
-        let src = base.join("src");
-        let dst = base.join("dst");
-        fs::create_dir_all(src.join("nested")).unwrap();
-        fs::write(src.join("nested/run.sh"), b"#!/bin/sh\necho ok\n").unwrap();
-        fs::write(src.join("instance-id"), b"sentinel\n").unwrap();
-        fs::write(src.join("allowed"), b"sentinel\n").unwrap();
-        let (good_archive, _) = encode_ustar_archive(&src).unwrap();
-
-        let extracted = extract_safe_ustar_archive(&good_archive, &dst).unwrap();
-        assert_eq!(extracted.files_synced, 1);
-        assert_eq!(extracted.skipped_entries, 2);
-        assert!(dst.join("nested/run.sh").is_file());
-        assert!(!dst.join("instance-id").exists());
-        assert!(!dst.join("allowed").exists());
-
-        // Host pre-existing symlink refusal.
-        std::os::unix::fs::symlink("/etc", dst.join("host_link")).unwrap();
-        let mut link_target_tar = Vec::new();
-        write_ustar_header(&mut link_target_tar, "host_link/pwn", 0o644, 3, b'0').unwrap();
-        link_target_tar.extend_from_slice(b"abc");
-        link_target_tar.resize(512 + 512 + 1024, 0);
-        let err = extract_safe_ustar_archive(&link_target_tar, &dst).unwrap_err();
-        assert!(err.to_string().contains("host symlink"), "{err}");
-
-        // Rejects `..` traversal and `.git/hooks` even with valid checksums.
-        let mut trav_tar = Vec::new();
-        write_ustar_header(&mut trav_tar, "../escape.txt", 0o644, 3, b'0').unwrap();
-        trav_tar.extend_from_slice(b"bad");
-        trav_tar.resize(512 + 512 + 1024, 0);
-        assert!(extract_safe_ustar_archive(&trav_tar, &dst).is_err());
-
-        let mut git_tar = Vec::new();
-        write_ustar_header(&mut git_tar, ".git/hooks/post-checkout", 0o755, 2, b'0').unwrap();
-        git_tar.extend_from_slice(b"hi");
-        git_tar.resize(512 + 512 + 1024, 0);
-        assert!(extract_safe_ustar_archive(&git_tar, &dst).is_err());
-
-        // Strips setuid/setgid bits (`0o4755` -> `0o755`) and skips guest symlink entries (`typeflag b'2'`).
-        let dst2 = base.join("dst2");
-        let mut mixed_tar = Vec::new();
-        write_ustar_header(&mut mixed_tar, "tool", 0o4755, 4, b'0').unwrap();
-        mixed_tar.extend_from_slice(b"elf!");
-        mixed_tar.resize(512 + 512, 0);
-        write_ustar_header(&mut mixed_tar, "bad_sym", 0o777, 0, b'2').unwrap();
-        mixed_tar.resize(mixed_tar.len() + 1024, 0);
-        let summary2 = extract_safe_ustar_archive(&mixed_tar, &dst2).unwrap();
-        assert_eq!(summary2.files_synced, 1);
-        assert_eq!(summary2.skipped_entries, 1);
-        assert!(!dst2.join("bad_sym").exists());
-        assert_eq!(
-            fs::metadata(dst2.join("tool"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o7777,
-            0o755
-        );
-
         let _ = fs::remove_dir_all(&base);
     }
 }
