@@ -4,7 +4,9 @@ channels = ["conda-forge"]
 platforms = ["osx-arm64", "linux-aarch64"]
 
 # Everything a session uses comes from here: devcroft grants no host
-# userland, so `make`, `git`, `curl`, `jq` and even `grep` are declared.
+# userland, so `make`, `git`, `curl`, `jq`, `grep` and `sed` are declared.
+# Basic utilities (`seq`, `sleep` and the rest of coreutils) come from
+# devcroft's own runtime.
 [dependencies]
 go = "*"
 golangci-lint = "*"
@@ -12,7 +14,6 @@ make = "*"
 git = "*"
 curl = "*"
 jq = "*"
-coreutils = "*"
 grep = "*"
 sed = "*"
 

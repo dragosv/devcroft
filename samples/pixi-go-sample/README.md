@@ -11,8 +11,9 @@ real Go project carries:
   `jq`.
 
 **Every one of those tools comes from conda-forge through pixi.** devcroft
-grants no host userland, so `pixi.toml` also declares `coreutils`, `grep` and
-`sed`, which the Makefile's shell lines use.
+grants no host userland, so `pixi.toml` also declares `grep` and `sed`, which
+the Makefile's shell lines use. Basic utilities such as `seq` and `sleep` come
+from devcroft's own runtime, so `coreutils` isn't declared.
 
 Locked for **macOS ARM64** and **Linux glibc ARM64**. Needs pixi **0.84.2 or
 later** on the host.

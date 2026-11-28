@@ -142,6 +142,7 @@ Measured 2026-11-22 on macOS arm64, by name, in real sandboxes:
 | nix | bash from stdenv | GNU coreutils, grep, sed, gawk, findutils, diffutils, tar, gzip |
 | devbox | bash from stdenv | the same, with or without a toolchain |
 | flox | a bash from the closure's requisites | none |
+| devenv | bash (bash-interactive) from its environment | GNU coreutils, grep, sed, gawk, findutils, measured 2026-11-28 on a project declaring only `ripgrep` and `jq` |
 | mise, pixi | the environment's own `sh` if any, else the runtime's | only what the environment installs |
 | swift | the host's (native mode) | the host's `/usr/bin` (native mode) |
 

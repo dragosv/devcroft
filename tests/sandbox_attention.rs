@@ -58,7 +58,7 @@ impl Sandbox {
         .unwrap();
         std::fs::write(
             root.join("devenv.nix"),
-            "{ pkgs, ... }: { packages = [ pkgs.bash pkgs.coreutils ]; }\n",
+            "{ pkgs, ... }: { packages = [ ]; }\n",
         )
         .unwrap();
         let name = format!("dcattn{tag}{}", std::process::id());

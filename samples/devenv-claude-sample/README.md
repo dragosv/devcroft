@@ -40,10 +40,12 @@ The alternative is the vendor's installer run inside the sandbox
 (`add-agent-workload` design.md, option (e)). This sample is the
 reproducible shape.
 
-The other packages are not decoration. The agent's shell tool runs `ls`,
-`grep`, `git` and the like, no closure provides them unless asked, and the
-host's are denied inside the sandbox, so without them the agent cannot read
-a directory.
+The agent's shell tool runs `ls`, `grep`, `git` and the like, and the
+host's are denied inside the sandbox. devenv's environment already supplies
+bash, coreutils, findutils, grep, sed and awk (measured 2026-11-28, on a
+devenv project that declares none of them), so the sample declares only
+`git` beside the agent. An earlier version declared all of them; that was
+before devenv's own userland was measured.
 
 ## What it reaches
 

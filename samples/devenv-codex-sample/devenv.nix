@@ -1,16 +1,12 @@
 { pkgs, ... }:
 
 {
-  # The agent, from the closure (pinned by devenv.lock), then the tools its
-  # shell runs: no closure provides them unless asked, and the host's are
-  # denied inside the sandbox.
+  # The agent, from the closure (pinned by devenv.lock), and git for its shell
+  # tool. devenv's environment already supplies bash, coreutils, findutils,
+  # grep, sed and awk (measured 2026-11-28), and the host's tools are denied
+  # inside the sandbox.
   packages = [
     pkgs.codex
-    pkgs.bashInteractive
-    pkgs.coreutils
-    pkgs.findutils
-    pkgs.gnugrep
-    pkgs.gnused
     pkgs.git
   ];
 }
