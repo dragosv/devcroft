@@ -206,6 +206,44 @@ fn http_fixture(listener: std::net::TcpListener, id: String) {
     }
 }
 
+/// Mount points of the host directories init shared through virtio-fs. A
+/// native sandbox can write its project, HOME and scratch directory, so the
+/// keeper grants exactly these, read and write, before restricting itself.
+fn shared_mounts() -> io::Result<Vec<std::path::PathBuf>> {
+    let mounts = std::fs::read_to_string("/proc/mounts")?;
+    Ok(mounts
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split(' ');
+            let (_, target, kind) = (fields.next()?, fields.next()?, fields.next()?);
+            (kind == "virtiofs").then(|| unescape_mount_path(target))
+        })
+        .collect())
+}
+
+/// `/proc/mounts` escapes space, tab, newline and backslash as `\ooo`.
+fn unescape_mount_path(field: &str) -> std::path::PathBuf {
+    use std::os::unix::ffi::OsStringExt;
+    let bytes = field.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\'
+            && i + 4 <= bytes.len()
+            && bytes[i + 1..i + 4].iter().all(u8::is_ascii_digit)
+        {
+            let code =
+                (bytes[i + 1] - b'0') * 64 + (bytes[i + 2] - b'0') * 8 + (bytes[i + 3] - b'0');
+            out.push(code);
+            i += 4;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    std::path::PathBuf::from(std::ffi::OsString::from_vec(out))
+}
+
 pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
     let listener = UnixListener::bind(SOCKET)?;
     let transport = vsock_listener(1025)?;
@@ -249,6 +287,13 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
         .allow_file("/dev/null", AccessMode::ReadWrite)?
         .set_signal_mode(SignalMode::AllowSameSandbox)
         .block_network();
+    for share in shared_mounts()? {
+        caps = caps.allow_path(&share, AccessMode::ReadWrite)?;
+        eprintln!(
+            "guest keeper: shared directory granted: {}",
+            share.display()
+        );
+    }
     if std::path::Path::new("/private-base/rootfs/.baseline-ready").is_file() {
         // The base and bound workspace must be disjoint Landlock subtrees.
         caps = caps.allow_path("/private-base/rootfs", AccessMode::Read)?;

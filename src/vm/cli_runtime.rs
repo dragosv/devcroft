@@ -25,7 +25,8 @@ use crate::keeper::protocol::{Frame, SpawnRequest};
 use crate::lifecycle::{StatePaths, acquire_lifecycle_lock};
 
 use super::authority::{
-    ExplorationProfileV1, ProjectAuthorityRequest, UserAuthorityGrants, compile_effective_authority,
+    CompiledVmAuthority, ExplorationProfileV1, ProjectAuthorityRequest, UserAuthorityGrants,
+    compile_effective_authority,
 };
 use super::contract::{
     CONTRACT_SCHEMA_V1, ComponentHealth, DiskAttachment, ErrorLayer, GuestPhase, GuestTarget,
@@ -37,8 +38,9 @@ use super::grants::{
     resolve_runtime,
 };
 use super::launcher::{
-    HelperArtifactInput, HelperLaunchFileV1, MAX_SOCKET_PATH_BYTES, capture_start_time_ns,
-    prepare_instance_layout, spawn_detached_helper, write_private_launch_record,
+    HelperArtifactInput, HelperLaunchFileV1, HelperShare, MAX_SOCKET_PATH_BYTES, ShareRole,
+    capture_start_time_ns, prepare_instance_layout, spawn_detached_helper,
+    write_private_launch_record,
 };
 use super::lifecycle::{
     RemovalReport, ShutdownOutcome, VmInstancePaths, VmLifecycleError, VmRollbackPolicy,
@@ -104,6 +106,43 @@ pub struct VmCliMetadata {
     pub workspace_disk: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workload_image: Option<PathBuf>,
+    /// The host directories shared into this guest at their own paths. Empty
+    /// for an instance created before shares, which uses `/workspace`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shares: Vec<HelperShare>,
+}
+
+/// The directories a native sandbox of this project writes, created as native
+/// `up` creates them: the project root, `<project>/.devcroft/<name>/home`, and
+/// the sandbox's own scratch directory under `/private/tmp/dc-<uid>`.
+pub fn native_share_set(
+    sandbox_name: &str,
+    project_root: &Path,
+    state_root: &Path,
+) -> Result<Vec<HelperShare>, VmCliError> {
+    let workspace =
+        fs::canonicalize(project_root).map_err(|e| VmCliError::StateIo(e.to_string()))?;
+    let home = crate::services::artifact_dir(&workspace, sandbox_name).join("home");
+    fs::create_dir_all(&home)
+        .map_err(|e| VmCliError::StateIo(format!("{}: {e}", home.display())))?;
+    let home = fs::canonicalize(&home).map_err(|e| VmCliError::StateIo(e.to_string()))?;
+    let temp = crate::runtime::local_temp::start(state_root)
+        .map_err(|e| VmCliError::StateIo(format!("sandbox scratch directory: {e}")))?;
+    let temp = fs::canonicalize(&temp).map_err(|e| VmCliError::StateIo(e.to_string()))?;
+    Ok(vec![
+        HelperShare {
+            role: ShareRole::Workspace,
+            host_path: workspace,
+        },
+        HelperShare {
+            role: ShareRole::Home,
+            host_path: home,
+        },
+        HelperShare {
+            role: ShareRole::Temp,
+            host_path: temp,
+        },
+    ])
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -699,8 +738,156 @@ fn check_vm_brokers(opts: &VmUpOptions) -> Result<(), VmCliError> {
     Ok(())
 }
 
+/// The one compiled authority a VM instance gets, and what the project asked
+/// for that no user grant covers. `up --vm`, `policy --render` and `why` all
+/// read this, so what is shown is what is enforced.
+#[derive(Debug, Clone)]
+pub struct VmAuthorityPlan {
+    pub compiled: CompiledVmAuthority,
+    pub definition_sha256: String,
+    pub granted_egress: Vec<String>,
+    pub granted_forward: Vec<String>,
+    pub refused_forward: Vec<String>,
+}
+
+impl VmAuthorityPlan {
+    pub fn refused_egress(&self) -> &[String] {
+        &self.compiled.refused_runtime_egress
+    }
+
+    /// The refusal `up --vm` prints when anything requested is not granted.
+    pub fn refusal(&self) -> Option<String> {
+        if self.refused_egress().is_empty() && self.refused_forward.is_empty() {
+            return None;
+        }
+        let mut parts = Vec::new();
+        if !self.refused_egress().is_empty() {
+            parts.push(format!(
+                "network.allow hosts {}",
+                self.refused_egress().join(", ")
+            ));
+        }
+        if !self.refused_forward.is_empty() {
+            parts.push(format!(
+                "[env] forward names {}",
+                self.refused_forward.join(", ")
+            ));
+        }
+        Some(format!(
+            "this project requests {} that you have not granted for VM mode; review them with `devcroft policy --render --vm` and accept them with `devcroft runtime grant`",
+            parts.join(" and ")
+        ))
+    }
+}
+
+/// SHA-256 of the project's `devcroft.toml`, the revision a VM grant binds to.
+pub fn project_definition_sha256(project_root: &Path) -> Result<String, VmCliError> {
+    let path = crate::config::discover(project_root).map_err(|_| {
+        VmCliError::layered(
+            ErrorLayer::Config,
+            format!("no devcroft.toml found from {}", project_root.display()),
+        )
+    })?;
+    let bytes = fs::read(&path)
+        .map_err(|e| VmCliError::layered(ErrorLayer::Config, format!("{}: {e}", path.display())))?;
+    Ok(super::sha256::sha256_hex(&bytes))
+}
+
+/// Compile the VM authority from the project's requests and the user's grants.
+pub fn plan_vm_authority(
+    project_root: &Path,
+    egress_allow: &[String],
+    env_forward: &[String],
+    direct_credentials: &[String],
+    vcpus: u8,
+    memory_mib: u32,
+) -> Result<VmAuthorityPlan, VmCliError> {
+    let store =
+        RuntimeGrantStore::load().map_err(|e| VmCliError::layered(e.layer(), e.to_string()))?;
+    plan_vm_authority_with(
+        &store,
+        project_root,
+        egress_allow,
+        env_forward,
+        direct_credentials,
+        vcpus,
+        memory_mib,
+    )
+}
+
+fn plan_vm_authority_with(
+    store: &RuntimeGrantStore,
+    project_root: &Path,
+    egress_allow: &[String],
+    env_forward: &[String],
+    direct_credentials: &[String],
+    vcpus: u8,
+    memory_mib: u32,
+) -> Result<VmAuthorityPlan, VmCliError> {
+    let project = ProjectIdentity::from_root(project_root)
+        .map_err(|e| VmCliError::layered(e.layer(), e.to_string()))?;
+    let definition_sha256 = project_definition_sha256(project_root)?;
+    let access = store.vm_access(&project, &definition_sha256);
+    let req = ProjectAuthorityRequest {
+        runtime_egress: egress_allow.to_vec(),
+        requested_credentials: direct_credentials.to_vec(),
+        ..ProjectAuthorityRequest::default()
+    };
+    // `[credentials] env` lives in the user's own configuration, so naming a
+    // variable there is the user's authorization for it.
+    let grants = UserAuthorityGrants {
+        project_root: project.as_path().to_path_buf(),
+        definition_sha256: definition_sha256.clone(),
+        // No preparation or setup phase runs on the `up --vm` path yet
+        // (`align-vm-runtime-with-native` group 4), so none is granted or shown.
+        preparation_egress: Some(Vec::new()),
+        setup_egress: Some(Vec::new()),
+        runtime_egress: Some(access.egress.clone()),
+        authorized_credentials: direct_credentials.to_vec(),
+    };
+    let budgets = ResourceBudgets {
+        vcpus: u32::from(vcpus),
+        guest_memory_mib: memory_mib,
+        writable_disk_mib: 64,
+        log_bytes_cap: 1024 * 1024,
+        readiness_timeout_secs: 30,
+    };
+    let compiled = compile_effective_authority(
+        &req,
+        Some(&grants),
+        &ExplorationProfileV1::default_profile(),
+        &budgets,
+        false,
+        current_host_platform(),
+    )
+    .map_err(|e| VmCliError::layered(e.layer(), e.to_string()))?;
+    // Keep the manifest's spelling and order for the proxy allowlist.
+    let granted_egress = egress_allow
+        .iter()
+        .filter(|h| {
+            compiled
+                .runtime_egress
+                .iter()
+                .any(|g| g.host == h.to_ascii_lowercase())
+        })
+        .cloned()
+        .collect();
+    let (granted_forward, refused_forward) = env_forward
+        .iter()
+        .cloned()
+        .partition(|name| access.forward.contains(name));
+    Ok(VmAuthorityPlan {
+        compiled,
+        definition_sha256,
+        granted_egress,
+        granted_forward,
+        refused_forward,
+    })
+}
+
 fn validate_and_resolve_direct_env(
     opts: &VmUpOptions,
+    granted_forward: &[String],
 ) -> Result<(BTreeMap<String, String>, Vec<String>), VmCliError> {
     for name in &opts.direct_credentials {
         if opts.direct_env_vars.contains_key(name) {
@@ -721,15 +908,18 @@ fn validate_and_resolve_direct_env(
         }
     }
     let mut resolved = opts.direct_env_vars.clone();
-    for name in &opts.env_forward {
+    let mut disclosed = Vec::new();
+    for name in granted_forward {
         if let Ok(val) = env::var(name) {
             resolved.insert(name.clone(), val);
+            disclosed.push(name.clone());
         }
     }
     for name in &opts.direct_credentials {
         resolved.insert(name.clone(), env::var(name).unwrap_or_default());
+        disclosed.push(name.clone());
     }
-    Ok((resolved, opts.direct_credentials.clone()))
+    Ok((resolved, disclosed))
 }
 
 fn brokers_match_session(recorded: &[VmBrokerSessionEntry], configured: &[BrokerDecl]) -> bool {
@@ -783,7 +973,25 @@ pub fn up_vm_instance(
         ));
     }
     validate_vm_egress_allow(&opts.egress_allow)?;
-    let (resolved_direct_env, disclosed_credentials) = validate_and_resolve_direct_env(opts)?;
+    let plan = plan_vm_authority(
+        project_root,
+        &opts.egress_allow,
+        &opts.env_forward,
+        &opts.direct_credentials,
+        opts.vcpus,
+        opts.memory_mib,
+    )?;
+    if let Some(refusal) = plan.refusal() {
+        return Err(VmCliError::layered(ErrorLayer::Config, refusal));
+    }
+    // From here the proxy, brokers and session environment use the compiled
+    // authority, never the manifest's lists directly.
+    let opts = &VmUpOptions {
+        egress_allow: plan.granted_egress.clone(),
+        ..opts.clone()
+    };
+    let (resolved_direct_env, disclosed_credentials) =
+        validate_and_resolve_direct_env(opts, &plan.granted_forward)?;
     check_vm_brokers(opts)?;
 
     let state_paths = StatePaths::new(sandbox_name)
@@ -1155,6 +1363,7 @@ pub fn up_vm_instance(
             )
         };
 
+    let shares = native_share_set(sandbox_name, project_root, &state_paths.root)?;
     let launch = HelperLaunchFileV1 {
         schema: 1,
         kernel: HelperArtifactInput {
@@ -1180,6 +1389,7 @@ pub fn up_vm_instance(
         state: private_disk.clone(),
         instance_dir: endpoints.instance_dir.clone(),
         proxy_socket: launch_proxy_socket,
+        shares: shares.clone(),
         vcpus: opts.vcpus,
         memory_mib: opts.memory_mib,
     };
@@ -1304,6 +1514,7 @@ pub fn up_vm_instance(
         disclosed_credentials,
         workspace_disk,
         workload_image: workload_path,
+        shares,
     };
 
     save_vm_state(&vm_state_path(&endpoints.controller_dir), &state)?;
@@ -1619,8 +1830,22 @@ pub fn write_vm_ssh_config_section(
 }
 
 /// Maps a host working directory into the canonical guest workspace (`/workspace`).
-pub fn map_guest_cwd(_project_root: &Path, _host_cwd: &Path) -> String {
-    CANONICAL_GUEST_WORKSPACE.to_string()
+/// The guest directory a session starts in. With shares, a directory inside one
+/// of them is the same path in the guest, as native starts in the host working
+/// directory; anything else starts at the project root.
+pub fn map_guest_cwd(meta: &VmCliMetadata, host_cwd: &Path) -> String {
+    if meta.shares.is_empty() {
+        return CANONICAL_GUEST_WORKSPACE.to_string();
+    }
+    let cwd = fs::canonicalize(host_cwd).unwrap_or_else(|_| host_cwd.to_path_buf());
+    if meta.shares.iter().any(|s| cwd.starts_with(&s.host_path)) {
+        return cwd.to_string_lossy().into_owned();
+    }
+    meta.shares
+        .iter()
+        .find(|s| s.role == ShareRole::Workspace)
+        .map(|s| s.host_path.to_string_lossy().into_owned())
+        .unwrap_or_else(|| CANONICAL_GUEST_WORKSPACE.to_string())
 }
 
 /// Formats current UNIX epoch seconds as a deterministic timestamp string for grants.
@@ -2117,7 +2342,7 @@ pub fn render_vm_policy_plan(
     project_root: &Path,
     network_default_allow: bool,
     egress_allow: &[String],
-    provisioning_allow: &[String],
+    env_forward: &[String],
     brokers: &[BrokerDecl],
     direct_credentials: &[String],
     vcpus: u8,
@@ -2130,43 +2355,17 @@ pub fn render_vm_policy_plan(
         ));
     }
     validate_vm_egress_allow(egress_allow)?;
-
-    let host = current_host_platform();
-    let req = ProjectAuthorityRequest {
-        preparation_egress: provisioning_allow.to_vec(),
-        setup_egress: Vec::new(),
-        runtime_egress: egress_allow.to_vec(),
-        requested_credentials: direct_credentials.to_vec(),
-        requested_host_mounts: Vec::new(),
-        requested_daemon_sockets: Vec::new(),
-        requested_ssh_agent: false,
-        requested_device_passthrough: Vec::new(),
-        requested_guest_grants: Vec::new(),
-    };
-    let grants = UserAuthorityGrants {
-        project_root: project_root.to_path_buf(),
-        definition_sha256: "policy-preview".to_owned(),
-        preparation_egress: Some(provisioning_allow.to_vec()),
-        setup_egress: None,
-        runtime_egress: Some(egress_allow.to_vec()),
-        authorized_credentials: direct_credentials.to_vec(),
-    };
-    let budgets = ResourceBudgets {
-        vcpus: u32::from(vcpus),
-        guest_memory_mib: memory_mib,
-        writable_disk_mib: 64,
-        log_bytes_cap: 1024 * 1024,
-        readiness_timeout_secs: 30,
-    };
-    let compiled = compile_effective_authority(
-        &req,
-        Some(&grants),
-        &ExplorationProfileV1::default_profile(),
-        &budgets,
-        false,
-        host,
-    )
-    .map_err(|e| VmCliError::layered(e.layer(), e.to_string()))?;
+    let plan = plan_vm_authority(
+        project_root,
+        egress_allow,
+        env_forward,
+        direct_credentials,
+        vcpus,
+        memory_mib,
+    )?;
+    let compiled = &plan.compiled;
+    let budgets = compiled.budgets.clone();
+    let egress_allow = &plan.granted_egress[..];
 
     let existing = load_vm_instance(sandbox_name)?;
     let generation = existing
@@ -2230,6 +2429,23 @@ pub fn render_vm_policy_plan(
     };
 
     let mut out = compiled.render_plan(&launch_preview);
+    let _ = writeln!(
+        out,
+        "  definition: devcroft.toml sha256={}",
+        plan.definition_sha256
+    );
+    for name in &plan.granted_forward {
+        let _ = writeln!(out, "  env-forward: {name} (origin: user:grant)");
+    }
+    for name in &plan.refused_forward {
+        let _ = writeln!(
+            out,
+            "  env-forward: {name} (origin: project:request, not granted; refused)"
+        );
+    }
+    if let Some(refusal) = plan.refusal() {
+        let _ = writeln!(out, "  refused: {refusal}");
+    }
     if egress_allow.is_empty() {
         let _ = writeln!(out, "  egress-proxy: offline (network.allow is empty)");
     } else {
@@ -2622,12 +2838,13 @@ pub struct VmWhyVerdict {
 
 pub fn explain_vm_why_host(
     network_default_allow: bool,
-    egress_allow: &[String],
-    provisioning_allow: &[String],
+    plan: &VmAuthorityPlan,
+    requested_egress: &[String],
     brokers: &[BrokerDecl],
     host: &str,
     provisioning: bool,
 ) -> VmWhyVerdict {
+    let egress_allow = &plan.granted_egress[..];
     if network_default_allow {
         return VmWhyVerdict {
             allowed: false,
@@ -2651,17 +2868,21 @@ pub fn explain_vm_why_host(
             detail: format!("denied: private or local IP `{ip}` is refused by VM egress policy"),
         };
     }
-    let active_allow = if provisioning {
-        provisioning_allow
-    } else {
-        egress_allow
-    };
-    let filter = nono::HostFilter::new_strict(active_allow);
-    if !filter.check_host(host, &[]).is_allowed() {
+    if provisioning {
         return VmWhyVerdict {
             allowed: false,
-            detail: if provisioning {
-                "denied: not in [provisioning.network].allow".to_owned()
+            detail: "denied: VM mode runs no provisioning phase yet, so [provisioning.network].allow grants nothing".to_owned(),
+        };
+    }
+    let filter = nono::HostFilter::new_strict(egress_allow);
+    if !filter.check_host(host, &[]).is_allowed() {
+        let requested = nono::HostFilter::new_strict(requested_egress)
+            .check_host(host, &[])
+            .is_allowed();
+        return VmWhyVerdict {
+            allowed: false,
+            detail: if requested {
+                "denied: requested by this project's [network].allow but not granted for VM mode; accept it with `devcroft runtime grant`".to_owned()
             } else {
                 "denied: not in VM [network].allow".to_owned()
             },
@@ -2691,13 +2912,13 @@ pub fn explain_vm_why_host(
 }
 
 pub fn explain_vm_why_env(
-    egress_allow: &[String],
+    plan: &VmAuthorityPlan,
     env_vars: &BTreeMap<String, String>,
-    env_forward: &[String],
     brokers: &[BrokerDecl],
     direct_credentials: &[String],
     name: &str,
 ) -> VmWhyVerdict {
+    let egress_allow = &plan.granted_egress[..];
     for (idx, b) in brokers.iter().enumerate() {
         if b.env == name {
             return VmWhyVerdict {
@@ -2736,10 +2957,16 @@ pub fn explain_vm_why_env(
             detail: "delivered in clear per session from user `[credentials] env`".to_owned(),
         };
     }
-    if env_forward.iter().any(|f| f == name) {
+    if plan.granted_forward.iter().any(|f| f == name) {
         return VmWhyVerdict {
             allowed: true,
-            detail: "forwarded per session from host shell via manifest `[env] forward`".to_owned(),
+            detail: "forwarded per session from the host shell: requested by `[env] forward`, granted by you for VM mode".to_owned(),
+        };
+    }
+    if plan.refused_forward.iter().any(|f| f == name) {
+        return VmWhyVerdict {
+            allowed: false,
+            detail: "denied: requested by this project's `[env] forward` but not granted for VM mode; accept it with `devcroft runtime grant`".to_owned(),
         };
     }
     if env_vars.contains_key(name) {
@@ -2765,6 +2992,102 @@ pub fn explain_vm_why_path(path: &str, op: &str) -> VmWhyVerdict {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sessions_start_in_the_host_directory_when_the_project_is_shared() {
+        let root = manifest_project("cwd", "[sandbox]\nname = \"t\"\n");
+        fs::create_dir_all(root.join("crates/core")).unwrap();
+        let outside = std::env::temp_dir().join(format!("dvc-cwd-out-{}", std::process::id()));
+        fs::create_dir_all(&outside).unwrap();
+        let outside = fs::canonicalize(&outside).unwrap();
+        let mut meta: VmCliMetadata = serde_json::from_value(serde_json::json!({
+            "schema": 1, "sandbox_name": "t", "project_root": root,
+            "controller_dir": "/c", "instance_dir": "/i", "private_disk": "/i/state.img",
+            "helper_log": "/c/helper.log", "ssh_identity_file": "/c/id",
+            "ssh_known_hosts": "/c/known_hosts", "guest_boot_state": 0,
+            "manifest_path": "/m", "vcpus": 2, "memory_mib": 512
+        }))
+        .unwrap();
+        // An instance without shares keeps the copied workspace.
+        assert_eq!(
+            map_guest_cwd(&meta, &root.join("crates/core")),
+            "/workspace"
+        );
+        meta.shares = vec![HelperShare {
+            role: ShareRole::Workspace,
+            host_path: root.clone(),
+        }];
+        let sub = root.join("crates/core");
+        assert_eq!(map_guest_cwd(&meta, &sub), sub.to_string_lossy());
+        assert_eq!(map_guest_cwd(&meta, &outside), root.to_string_lossy());
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_dir_all(&outside);
+    }
+
+    fn manifest_project(tag: &str, body: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("dvc-plan-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("devcroft.toml"), body).unwrap();
+        fs::canonicalize(&dir).unwrap()
+    }
+
+    #[test]
+    fn vm_authority_refuses_what_the_user_has_not_granted() {
+        let root = manifest_project("refuse", "[sandbox]\nname = \"t\"\n");
+        let egress = vec!["api.example.com".to_owned(), "cdn.example.com".to_owned()];
+        let forward = vec!["AWS_SECRET_ACCESS_KEY".to_owned()];
+        let store = RuntimeGrantStore::default();
+        let plan = plan_vm_authority_with(&store, &root, &egress, &forward, &[], 2, 512).unwrap();
+        assert!(plan.granted_egress.is_empty());
+        assert_eq!(plan.refused_egress(), egress.as_slice());
+        assert!(plan.granted_forward.is_empty());
+        assert_eq!(plan.refused_forward, forward);
+        let refusal = plan.refusal().unwrap();
+        assert!(refusal.contains("AWS_SECRET_ACCESS_KEY"), "{refusal}");
+        assert!(refusal.contains("devcroft runtime grant"), "{refusal}");
+        // Nothing that was refused renders as granted.
+        assert!(plan.compiled.runtime_egress.is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn granted_vm_authority_is_what_the_proxy_gets_until_the_manifest_changes() {
+        let root = manifest_project("grant", "[sandbox]\nname = \"t\"\n");
+        let egress = vec!["API.example.com".to_owned()];
+        let forward = vec!["GITHUB_TOKEN".to_owned()];
+        let project = ProjectIdentity::from_root(&root).unwrap();
+        let definition = project_definition_sha256(&root).unwrap();
+        let mut store = RuntimeGrantStore::default();
+        store.grant_vm_access(
+            &project,
+            &definition,
+            egress.clone(),
+            forward.clone(),
+            "unix:1",
+        );
+        let plan = plan_vm_authority_with(&store, &root, &egress, &forward, &[], 2, 512).unwrap();
+        assert!(plan.refusal().is_none());
+        // The proxy allowlist is derived from the same compiled value render shows.
+        assert_eq!(plan.granted_egress, egress);
+        assert_eq!(
+            plan.compiled
+                .runtime_egress
+                .iter()
+                .map(|g| g.host.as_str())
+                .collect::<Vec<_>>(),
+            ["api.example.com"]
+        );
+        assert_eq!(plan.granted_forward, forward);
+        // Neither preparation nor setup egress is shown while no such phase runs.
+        assert!(plan.compiled.preparation_egress.is_empty());
+        assert!(plan.compiled.setup_egress.is_empty());
+        // A changed manifest is asked again.
+        fs::write(root.join("devcroft.toml"), "[sandbox]\nname = \"t2\"\n").unwrap();
+        let plan = plan_vm_authority_with(&store, &root, &egress, &forward, &[], 2, 512).unwrap();
+        assert!(plan.refusal().is_some());
+        let _ = fs::remove_dir_all(&root);
+    }
+
     use super::*;
     use std::os::unix::net::UnixListener;
 

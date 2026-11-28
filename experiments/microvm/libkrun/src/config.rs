@@ -18,6 +18,40 @@ pub struct Artifact {
     pub sha256: String,
 }
 
+/// What a shared host directory is for in the guest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ShareRole {
+    Workspace,
+    Home,
+    Temp,
+}
+
+impl ShareRole {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ShareRole::Workspace => "workspace",
+            ShareRole::Home => "home",
+            ShareRole::Temp => "temp",
+        }
+    }
+}
+
+/// A host directory served to the guest through virtio-fs, mounted in the
+/// guest at the same absolute path (`align-vm-runtime-with-native` D6).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Share {
+    pub role: ShareRole,
+    pub host_path: PathBuf,
+}
+
+impl Share {
+    pub fn tag(&self) -> String {
+        format!("dc-{}", self.role.as_str())
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Launch {
@@ -31,6 +65,8 @@ pub struct Launch {
     pub instance_dir: PathBuf,
     #[serde(default)]
     pub proxy_socket: Option<PathBuf>,
+    #[serde(default)]
+    pub shares: Vec<Share>,
     pub vcpus: u8,
     pub memory_mib: u32,
 }
@@ -168,6 +204,7 @@ impl Launch {
             }
             cfg.proxy_socket = Some(canon);
         }
+        validate_shares(&mut cfg)?;
         Ok(cfg)
     }
 
@@ -188,6 +225,58 @@ impl Launch {
     pub fn ssh_socket(&self) -> PathBuf {
         self.instance_dir.join("ssh.sock")
     }
+}
+
+/// At most one share per role. Each is a canonical, user-owned directory that
+/// contains no immutable input, private disk, socket or the instance directory,
+/// and lies inside none of them, so a share cannot reach the VM's own state.
+fn validate_shares(cfg: &mut Launch) -> Result<(), String> {
+    if cfg.shares.len() > 3 {
+        return Err("config: at most three shares (workspace, home, temp)".into());
+    }
+    let uid = unsafe { libc::geteuid() };
+    let mut protected: Vec<PathBuf> = cfg.artifacts().map(|a| a.path.clone()).collect();
+    protected.push(cfg.instance_dir.clone());
+    protected.push(cfg.state.clone());
+    protected.extend(cfg.data.iter().cloned());
+    for i in 0..cfg.shares.len() {
+        let role = cfg.shares[i].role;
+        if cfg.shares[..i].iter().any(|s| s.role == role) {
+            return Err(format!("config: duplicate {} share", role.as_str()));
+        }
+        let raw = cfg.shares[i].host_path.clone();
+        if !raw.is_absolute() {
+            return Err(format!(
+                "config: {} share must be an absolute path",
+                role.as_str()
+            ));
+        }
+        let canon = fs::canonicalize(&raw)
+            .map_err(|e| format!("config: {} share {}: {e}", role.as_str(), raw.display()))?;
+        let meta = fs::metadata(&canon).map_err(|e| e.to_string())?;
+        if !meta.is_dir() || meta.uid() != uid {
+            return Err(format!(
+                "config: {} share must be a directory owned by this user",
+                role.as_str()
+            ));
+        }
+        if canon == Path::new("/") || canon.as_os_str().len() > 512 {
+            return Err(format!(
+                "config: {} share path is not allowed",
+                role.as_str()
+            ));
+        }
+        for p in &protected {
+            if p.starts_with(&canon) || canon.starts_with(p) {
+                return Err(format!(
+                    "config: {} share overlaps VM state or an immutable input",
+                    role.as_str()
+                ));
+            }
+        }
+        cfg.shares[i].host_path = canon;
+    }
+    Ok(())
 }
 
 fn regular_file(path: &Path) -> Result<PathBuf, String> {

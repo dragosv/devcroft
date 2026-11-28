@@ -1520,6 +1520,38 @@ owner closed `evaluate-microvm-runtimes` task 4.5 with four explicit decisions:
 upgrades, pre-vCPU host confinement fails on a target platform, a measured
 sample breaches the accepted E5 thresholds, or use case B becomes a product goal.
 
+#### Owner decisions for `align-vm-runtime-with-native` (2026-11-28)
+
+The `microvm` branch does not merge into `dev` until VM mode offers what the
+native process tier offers for the same `devcroft.toml`: the provider's
+environment, shell and base userland, with the same provenance record.
+
+- **Egress needs a grant from the first run.** A host in a project's
+  `network.allow` reaches a VM only when a user-owned grant bound to that
+  project and definition covers it. `up --vm` refuses an ungranted host and
+  names the command that grants it. There is no warning-only period, so what
+  `policy --render` shows is what the host proxy enforces.
+- **nix is the first provider requalified for the Linux guest.** The experiment
+  already materialized and verified an ARM64 Nix closure offline. flox, devbox,
+  devenv, mise and pixi follow; swift stays native-only.
+- **The workspace is shared through `virtio-fs`, and so are HOME and TEMP.** The
+  guest sees the project directory live, read-write, at the path it has on the
+  host. The sandbox's HOME (`<project>/.devcroft/<name>/home`) and its own
+  scratch directory (the 0700 directory under `/private/tmp/dc-<uid>`, named by
+  `TMPDIR`, `TMP` and `TEMP`) are shared the same way, so a session finds its
+  files where a native session would. `runtime sync-in`, `sync-out` and
+  `up --sync` go away.
+
+  This **reverses** the 2026-11-26 premise "private ext4 disks plus SSH/SFTP
+  rather than `virtio-fs`" for these three directories; the guest's own system
+  state stays on its private disk. The trade accepted: guest root can write
+  anything in those three directories, which is the exposure a native sandbox
+  already has to the project root, its home and its scratch, and no more. The
+  helper's Seatbelt profile grants those three directories and nothing else of
+  the host filesystem. `virtio-fs` is served by the VMM in userspace, so it is
+  new attack surface and needs its own qualification (performance on small
+  files, macOS–Linux semantics, crash behavior) before the merge gate passes.
+
 ### No resource limits (yet)
 
 Landlock and Seatbelt constrain access, not consumption. A session can

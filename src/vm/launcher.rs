@@ -44,8 +44,29 @@ pub struct HelperLaunchFileV1 {
     pub instance_dir: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy_socket: Option<PathBuf>,
+    /// Host directories served through virtio-fs and mounted in the guest at
+    /// the same path (`align-vm-runtime-with-native` D6).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shares: Vec<HelperShare>,
     pub vcpus: u8,
     pub memory_mib: u32,
+}
+
+/// What a shared host directory is for: the project, the sandbox's HOME, or
+/// its scratch directory, the three a native sandbox writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ShareRole {
+    Workspace,
+    Home,
+    Temp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HelperShare {
+    pub role: ShareRole,
+    pub host_path: PathBuf,
 }
 
 /// Bounded per-instance socket paths directly inside `instance_dir`.
@@ -682,6 +703,7 @@ mod tests {
             state: inst.join("state.img"),
             instance_dir: inst.clone(),
             proxy_socket: None,
+            shares: Vec::new(),
             vcpus: 2,
             memory_mib: 512,
         };

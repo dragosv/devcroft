@@ -51,7 +51,24 @@ pub struct RuntimeGrant {
     pub runtime: Option<GrantedRuntime>,
     #[serde(default)]
     pub trusted_editor: bool,
+    /// SHA-256 of the `devcroft.toml` the VM access below was accepted for.
+    /// A changed manifest no longer matches, so its requests are asked again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub definition_sha256: Option<String>,
+    /// `network.allow` entries accepted for VM runtime egress.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub egress: Vec<String>,
+    /// `[env] forward` names accepted for delivery into the VM.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forward: Vec<String>,
     pub granted_at: String,
+}
+
+/// VM access a user accepted for one project and one manifest revision.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct VmAccessGrant {
+    pub egress: Vec<String>,
+    pub forward: Vec<String>,
 }
 
 /// Persistent user-owned runtime grants (`~/.config/devcroft/runtime-grants.toml`).
@@ -187,6 +204,9 @@ impl RuntimeGrantStore {
             project_root: project.as_path().to_path_buf(),
             runtime: Some(GrantedRuntime::Native),
             trusted_editor: false,
+            definition_sha256: None,
+            egress: Vec::new(),
+            forward: Vec::new(),
             granted_at: granted_at.into(),
         });
     }
@@ -211,7 +231,59 @@ impl RuntimeGrantStore {
             project_root: project.as_path().to_path_buf(),
             runtime: None,
             trusted_editor: true,
+            definition_sha256: None,
+            egress: Vec::new(),
+            forward: Vec::new(),
             granted_at: granted_at.into(),
+        });
+    }
+
+    /// VM egress and forwarded names granted for `project`, only while the
+    /// manifest is the revision they were accepted for.
+    pub fn vm_access(&self, project: &ProjectIdentity, definition_sha256: &str) -> VmAccessGrant {
+        self.grants
+            .iter()
+            .find(|g| {
+                g.definition_sha256.as_deref() == Some(definition_sha256)
+                    && ProjectIdentity::from_root(&g.project_root).is_ok_and(|id| id == *project)
+            })
+            .map(|g| VmAccessGrant {
+                egress: g.egress.clone(),
+                forward: g.forward.clone(),
+            })
+            .unwrap_or_default()
+    }
+
+    /// Accept `egress` and `forward` for `project` at this manifest revision,
+    /// replacing what an earlier revision was granted.
+    pub fn grant_vm_access(
+        &mut self,
+        project: &ProjectIdentity,
+        definition_sha256: &str,
+        egress: Vec<String>,
+        forward: Vec<String>,
+        granted_at: impl Into<String>,
+    ) {
+        let granted_at = granted_at.into();
+        if let Some(existing) = self
+            .grants
+            .iter_mut()
+            .find(|g| ProjectIdentity::from_root(&g.project_root).is_ok_and(|id| id == *project))
+        {
+            existing.definition_sha256 = Some(definition_sha256.to_owned());
+            existing.egress = egress;
+            existing.forward = forward;
+            existing.granted_at = granted_at;
+            return;
+        }
+        self.grants.push(RuntimeGrant {
+            project_root: project.as_path().to_path_buf(),
+            runtime: None,
+            trusted_editor: false,
+            definition_sha256: Some(definition_sha256.to_owned()),
+            egress,
+            forward,
+            granted_at,
         });
     }
 }
@@ -435,6 +507,33 @@ pub fn resolve_runtime(req: &RuntimeRequest<'_>) -> Result<RuntimeDecision, Runt
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn vm_access_is_bound_to_the_manifest_revision() {
+        let project = pid("/nonexistent/devcroft-vm-access-test");
+        let mut store = RuntimeGrantStore::default();
+        assert_eq!(store.vm_access(&project, "rev-1"), VmAccessGrant::default());
+        store.grant_vm_access(
+            &project,
+            "rev-1",
+            vec!["api.example.com".into()],
+            vec!["GITHUB_TOKEN".into()],
+            "unix:1",
+        );
+        let granted = store.vm_access(&project, "rev-1");
+        assert_eq!(granted.egress, ["api.example.com"]);
+        assert_eq!(granted.forward, ["GITHUB_TOKEN"]);
+        // A changed manifest asks again.
+        assert_eq!(store.vm_access(&project, "rev-2"), VmAccessGrant::default());
+        // Round trip through the file format, and other grants survive.
+        store.grant_trusted_editor(&project, "unix:2");
+        let reread = RuntimeGrantStore::parse_toml(&store.to_toml().unwrap()).unwrap();
+        assert_eq!(
+            reread.vm_access(&project, "rev-1").egress,
+            ["api.example.com"]
+        );
+        assert!(reread.has_trusted_editor_grant(&project));
+    }
+
     use super::*;
 
     fn pid(path: &str) -> ProjectIdentity {

@@ -130,6 +130,9 @@ pub struct CompiledVmAuthority {
     pub preparation_egress: Vec<EffectiveEgressGrant>,
     pub setup_egress: Vec<EffectiveEgressGrant>,
     pub runtime_egress: Vec<EffectiveEgressGrant>,
+    /// Runtime hosts the project requested that no user grant covers. Never
+    /// enforced as allowed; rendered so the user sees what was asked.
+    pub refused_runtime_egress: Vec<String>,
     pub authorized_credential_names: Vec<String>,
     pub guest_grants: Vec<String>,
     pub budgets: ResourceBudgets,
@@ -399,10 +402,23 @@ pub fn compile_effective_authority(
         None,
     );
 
+    let refused_runtime_egress = req
+        .runtime_egress
+        .iter()
+        .map(|h| h.to_ascii_lowercase())
+        .filter(|h| !runtime_egress.iter().any(|g| g.host == *h))
+        .fold(Vec::new(), |mut acc, h| {
+            if !acc.contains(&h) {
+                acc.push(h);
+            }
+            acc
+        });
+
     Ok(CompiledVmAuthority {
         preparation_egress,
         setup_egress,
         runtime_egress,
+        refused_runtime_egress,
         authorized_credential_names: req.requested_credentials.clone(),
         guest_grants: req.requested_guest_grants.clone(),
         budgets: budgets.clone(),
@@ -452,6 +468,13 @@ impl CompiledVmAuthority {
                     e.origin.as_str()
                 );
             }
+        }
+        for host in &self.refused_runtime_egress {
+            let _ = writeln!(
+                out,
+                "  egress[runtime]: {host} (origin: {}, not granted; refused)",
+                AuthorityOrigin::ProjectRequest.as_str()
+            );
         }
         for cred in &self.authorized_credential_names {
             let _ = writeln!(out, "  credential-ref: {cred}");

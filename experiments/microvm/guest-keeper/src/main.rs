@@ -28,12 +28,14 @@ mod runtime {
             Vec::new()
         }
 
-        pub fn rewrite(
-            _cmd: &str,
-            _cwd: &std::path::Path,
-            _path: Option<&str>,
-        ) -> Option<Rewrite> {
+        pub fn rewrite(_cmd: &str, _cwd: &std::path::Path, _path: Option<&str>) -> Option<Rewrite> {
             None
+        }
+
+        /// The guest has no redirect library: the sandbox's scratch directory
+        /// is shared at its own path, so a path maps to itself.
+        pub fn temp_path(path: &std::path::Path) -> std::path::PathBuf {
+            path.to_owned()
         }
     }
 }

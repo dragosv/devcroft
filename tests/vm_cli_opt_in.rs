@@ -58,6 +58,17 @@ impl TempHarness {
         }
         cmd.output().expect("execute devcroft binary")
     }
+
+    /// Accept the project's VM egress hosts and forwarded names, as a user
+    /// does with `devcroft runtime grant` before `up --vm`.
+    fn grant(&self, proj: &Path) {
+        let out = self.run_in(proj, &["runtime", "grant", "--yes"], &[]);
+        assert!(
+            out.status.success(),
+            "runtime grant failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }
 
 impl Drop for TempHarness {
@@ -315,6 +326,7 @@ fn vm_ssh_config_gates_on_trusted_editor_grant_and_preserves_native_default() {
         disclosed_credentials: Vec::new(),
         workspace_disk: None,
         workload_image: None,
+        shares: Vec::new(),
     };
     fs::write(
         ctrl.join("vm-cli.json"),
@@ -369,11 +381,10 @@ fn vm_ssh_config_gates_on_trusted_editor_grant_and_preserves_native_default() {
 fn real_libkrun_vm_cli_end_to_end_smoke() {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let helper_src = repo_root.join("experiments/microvm/libkrun/target/debug/devcroft-krun-spike");
-    let kernel_src = repo_root.join("experiments/microvm/artifacts/kernel-landlock/Image");
-    let initramfs_src = repo_root
-        .join("experiments/microvm/artifacts/stage-b-protocol-backpressure/initramfs.cpio");
-    let runtime_src =
-        repo_root.join("experiments/microvm/artifacts/stage-b-protocol-backpressure/runtime.img");
+    let kernel_src = repo_root.join("experiments/microvm/artifacts/kernel-virtiofs/Image");
+    let initramfs_src =
+        repo_root.join("experiments/microvm/artifacts/stage-b-shares/initramfs.cpio");
+    let runtime_src = repo_root.join("experiments/microvm/artifacts/stage-b-shares/runtime.img");
     if !helper_src.is_file()
         || !kernel_src.is_file()
         || !initramfs_src.is_file()
@@ -609,11 +620,10 @@ fn up_vm_refuses_unrestricted_network_default_allow() {
 fn real_libkrun_vm_egress_proxy_and_brokered_credentials_e2e() {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let helper_src = repo_root.join("experiments/microvm/libkrun/target/debug/devcroft-krun-spike");
-    let kernel_src = repo_root.join("experiments/microvm/artifacts/kernel-landlock/Image");
+    let kernel_src = repo_root.join("experiments/microvm/artifacts/kernel-virtiofs/Image");
     let initramfs_src =
-        repo_root.join("experiments/microvm/artifacts/stage-b-egress-proxy/initramfs.cpio");
-    let runtime_src =
-        repo_root.join("experiments/microvm/artifacts/stage-b-egress-proxy/runtime.img");
+        repo_root.join("experiments/microvm/artifacts/stage-b-shares/initramfs.cpio");
+    let runtime_src = repo_root.join("experiments/microvm/artifacts/stage-b-shares/runtime.img");
     if !helper_src.is_file()
         || !kernel_src.is_file()
         || !initramfs_src.is_file()
@@ -680,6 +690,7 @@ fn real_libkrun_vm_egress_proxy_and_brokered_credentials_e2e() {
         "[sandbox]\nname = \"vmegressproj\"\n\n[env]\nprovider = \"flox\"\n\n[env.vars]\nAPP_MODE = \"vm-e2e\"\n\n[network]\ndefault = \"deny\"\nallow = [\"api.openai.com\", \"api.anthropic.com\"]\n",
     )
     .unwrap();
+    h.grant(&proj);
 
     let real_secret = "sk-ant-real-host-secret-9999";
     let user_cfg_dir = h.xdg_config.join("devcroft");
@@ -970,6 +981,7 @@ fn vm_policy_render_and_doctor_surface_vm_authority_without_secrets() {
         "[sandbox]\nname = \"vmpolproj\"\n\n[env]\nprovider = \"flox\"\n\n[network]\ndefault = \"deny\"\nallow = [\"api.anthropic.com\"]\n",
     )
     .unwrap();
+    h.grant(&proj);
 
     let real_secret = "sk-ant-policy-secret-never-render";
     let user_cfg_dir = h.xdg_config.join("devcroft");
@@ -1025,11 +1037,10 @@ fn vm_policy_render_and_doctor_surface_vm_authority_without_secrets() {
 fn real_libkrun_vm_install_local_sync_and_ssh_e2e() {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let helper_src = repo_root.join("experiments/microvm/libkrun/target/debug/devcroft-krun-spike");
-    let kernel_src = repo_root.join("experiments/microvm/artifacts/kernel-landlock/Image");
+    let kernel_src = repo_root.join("experiments/microvm/artifacts/kernel-virtiofs/Image");
     let initramfs_src =
-        repo_root.join("experiments/microvm/artifacts/stage-b-egress-proxy/initramfs.cpio");
-    let runtime_src =
-        repo_root.join("experiments/microvm/artifacts/stage-b-egress-proxy/runtime.img");
+        repo_root.join("experiments/microvm/artifacts/stage-b-shares/initramfs.cpio");
+    let runtime_src = repo_root.join("experiments/microvm/artifacts/stage-b-shares/runtime.img");
     if !helper_src.is_file()
         || !kernel_src.is_file()
         || !initramfs_src.is_file()
@@ -1261,6 +1272,7 @@ fn vm_why_explains_egress_broker_env_and_no_host_mounts() {
         "[sandbox]\nname = \"vmwhyproj\"\n\n[env]\nprovider = \"flox\"\n\n[env.vars]\nPUBLIC_VAR = \"dev\"\n\n[network]\ndefault = \"deny\"\nallow = [\"api.anthropic.com\"]\n",
     )
     .unwrap();
+    h.grant(&proj);
 
     let real_secret = "sk-ant-why-secret-value";
     let user_cfg_dir = h.xdg_config.join("devcroft");
@@ -1319,11 +1331,11 @@ fn vm_why_explains_egress_broker_env_and_no_host_mounts() {
 fn real_libkrun_vm_workload_toolchain_and_persistent_workspace_e2e() {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let helper_src = repo_root.join("experiments/microvm/libkrun/target/debug/devcroft-krun-spike");
-    let kernel_src = repo_root.join("experiments/microvm/artifacts/kernel-landlock/Image");
+    let kernel_src = repo_root.join("experiments/microvm/artifacts/kernel-virtiofs/Image");
     let initramfs_src =
-        repo_root.join("experiments/microvm/artifacts/stage-b-workload-egress/initramfs.cpio");
+        repo_root.join("experiments/microvm/artifacts/stage-b-workload-shares/initramfs.cpio");
     let runtime_src =
-        repo_root.join("experiments/microvm/artifacts/stage-b-workload-egress/runtime.img");
+        repo_root.join("experiments/microvm/artifacts/stage-b-workload-shares/runtime.img");
     let workload_src = repo_root.join("experiments/microvm/artifacts/workload/toolchain.img");
     let data_seed_src = repo_root.join("experiments/microvm/artifacts/workload/data.seed.img");
     if !helper_src.is_file()
@@ -1491,11 +1503,11 @@ fn real_libkrun_vm_workload_toolchain_and_persistent_workspace_e2e() {
 fn real_libkrun_vm_coding_agents_tls_and_broker_e2e() {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let helper_src = repo_root.join("experiments/microvm/libkrun/target/debug/devcroft-krun-spike");
-    let kernel_src = repo_root.join("experiments/microvm/artifacts/kernel-landlock/Image");
+    let kernel_src = repo_root.join("experiments/microvm/artifacts/kernel-virtiofs/Image");
     let initramfs_src =
-        repo_root.join("experiments/microvm/artifacts/stage-b-nix-egress/initramfs.cpio");
+        repo_root.join("experiments/microvm/artifacts/stage-b-nix-shares/initramfs.cpio");
     let runtime_src =
-        repo_root.join("experiments/microvm/artifacts/stage-b-nix-egress/runtime.img");
+        repo_root.join("experiments/microvm/artifacts/stage-b-nix-shares/runtime.img");
     let workload_src = repo_root.join("experiments/microvm/artifacts/agents/toolchain.img");
     let data_seed_src = repo_root.join("experiments/microvm/artifacts/agents/data.seed.img");
     if !helper_src.is_file()
@@ -1521,6 +1533,7 @@ fn real_libkrun_vm_coding_agents_tls_and_broker_e2e() {
         "[sandbox]\nname = \"vmagentproj\"\n\n[env]\nprovider = \"flox\"\n\n[env.vars]\nCLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = \"1\"\nCLAUDE_CODE_MAX_RETRIES = \"0\"\n\n[network]\ndefault = \"deny\"\nallow = [\"api.anthropic.com\", \"api.openai.com\"]\n",
     )
     .unwrap();
+    h.grant(&proj);
 
     let real_secret = "sk-ant-real-host-agent-secret-4242";
     let user_cfg_dir = h.xdg_config.join("devcroft");
@@ -1728,4 +1741,214 @@ fn real_libkrun_vm_coding_agents_tls_and_broker_e2e() {
     assert_eq!(rm.status.code(), Some(0));
     assert!(!h.home.join(".local/share/devcroft/vmagentproj").exists());
     h.sandbox_to_cleanup = None;
+}
+
+#[test]
+fn up_vm_refuses_ungranted_egress_and_forward_and_why_explains() {
+    let h = TempHarness::new("ungranted");
+    let proj = h.root.join("vmungranted");
+    fs::create_dir_all(&proj).unwrap();
+    fs::write(
+        proj.join("devcroft.toml"),
+        "[sandbox]\nname = \"vmungranted\"\n\n[env]\nprovider = \"nix\"\nforward = [\"AWS_SECRET_ACCESS_KEY\"]\n\n[network]\ndefault = \"deny\"\nallow = [\"api.example.com\"]\n",
+    )
+    .unwrap();
+    let up = h.run_in(
+        &proj,
+        &["up", "--vm"],
+        &[("AWS_SECRET_ACCESS_KEY", "s3cr3t")],
+    );
+    let stderr = String::from_utf8_lossy(&up.stderr);
+    assert_eq!(up.status.code(), Some(2), "stderr: {stderr}");
+    assert!(stderr.contains("api.example.com"), "{stderr}");
+    assert!(stderr.contains("AWS_SECRET_ACCESS_KEY"), "{stderr}");
+    assert!(stderr.contains("devcroft runtime grant"), "{stderr}");
+    assert!(!stderr.contains("s3cr3t"));
+
+    let why = h.run_in(&proj, &["why", "--vm", "--host", "api.example.com"], &[]);
+    let out = String::from_utf8_lossy(&why.stdout);
+    assert!(out.starts_with("DENIED"), "{out}");
+    assert!(out.contains("not granted"), "{out}");
+
+    let render = h.run_in(&proj, &["policy", "--render", "--vm"], &[]);
+    let plan = String::from_utf8_lossy(&render.stdout);
+    assert!(
+        plan.contains("api.example.com (origin: project:request, not granted; refused)"),
+        "{plan}"
+    );
+    assert!(!plan.contains("origin: user:grant"), "{plan}");
+}
+
+/// Boot a trusted bundle from `kernel` and `guest_dir` and return the manifest
+/// path; `None` when the local artifacts are absent.
+fn local_bundle(h: &TempHarness, kernel: &str, guest_dir: &str) -> Option<PathBuf> {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let helper_src = repo_root.join("experiments/microvm/libkrun/target/debug/devcroft-krun-spike");
+    let kernel_src = repo_root.join(format!("experiments/microvm/artifacts/{kernel}/Image"));
+    let initramfs_src = repo_root.join(format!(
+        "experiments/microvm/artifacts/{guest_dir}/initramfs.cpio"
+    ));
+    let runtime_src = repo_root.join(format!(
+        "experiments/microvm/artifacts/{guest_dir}/runtime.img"
+    ));
+    if ![&helper_src, &kernel_src, &initramfs_src, &runtime_src]
+        .iter()
+        .all(|p| p.is_file())
+    {
+        return None;
+    }
+    let bundle_root = h.root.join("trusted-bundle");
+    let ver_dir = bundle_root.join("2026.11.1");
+    fs::create_dir_all(&ver_dir).unwrap();
+    std::os::unix::fs::symlink(&helper_src, ver_dir.join("devcroft-vm-helper")).unwrap();
+    std::os::unix::fs::symlink(&kernel_src, ver_dir.join("Image")).unwrap();
+    std::os::unix::fs::symlink(&initramfs_src, ver_dir.join("initramfs.cpio")).unwrap();
+    std::os::unix::fs::symlink(&runtime_src, ver_dir.join("runtime.img")).unwrap();
+    let prep_dummy = ver_dir.join("prep.img");
+    let lic_dummy = ver_dir.join("LICENSES.txt");
+    fs::write(&prep_dummy, b"prep-placeholder").unwrap();
+    fs::write(&lic_dummy, b"Apache-2.0 GPL-2.0-only\n").unwrap();
+    let mk_entry = |rel: &str, src: &Path| ArtifactEntry {
+        relative_path: rel.into(),
+        sha256: sha256_file_hex(src).unwrap(),
+        size_bytes: fs::metadata(src).unwrap().len(),
+        license_id: "Apache-2.0".into(),
+        source_url: "https://releases.devcroft.invalid/local".into(),
+    };
+    let manifest = TrustedArtifactManifestV1 {
+        schema: CONTRACT_SCHEMA_V1,
+        manifest_version: "2026.11.1".into(),
+        min_compatible_controller: "0.0.1".into(),
+        max_compatible_controller: "9.9.9".into(),
+        publisher_key_id: "local-dev".into(),
+        signature_ed25519: "a".repeat(128),
+        target: GuestTarget::LinuxArm64,
+        artifacts: TrustedArtifactsV1 {
+            helper: mk_entry("devcroft-vm-helper", &helper_src),
+            kernel: mk_entry("Image", &kernel_src),
+            initramfs: mk_entry("initramfs.cpio", &initramfs_src),
+            runtime_image: mk_entry("runtime.img", &runtime_src),
+            preparation_image: mk_entry("prep.img", &prep_dummy),
+            license_inventory: mk_entry("LICENSES.txt", &lic_dummy),
+            workload: None,
+            data_seed: None,
+        },
+    };
+    let manifest_path = bundle_root.join("manifest.json");
+    fs::write(
+        &manifest_path,
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    Some(manifest_path)
+}
+
+fn exec_sh(h: &TempHarness, cwd: &Path, script: &str) -> (i32, String, String) {
+    let out = h.run_in(cwd, &["exec", "--", "/bin/sh", "-c", script], &[]);
+    (
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+/// `align-vm-runtime-with-native` D6: the project, the sandbox HOME and its
+/// scratch directory are the native ones, shared live at their host paths,
+/// and guest root reaches no other host path.
+#[test]
+fn real_libkrun_vm_shared_workspace_home_and_temp_e2e() {
+    let mut h = TempHarness::new("shares");
+    let Some(manifest_path) = local_bundle(&h, "kernel-virtiofs", "stage-b-shares") else {
+        eprintln!(
+            "skipping real_libkrun_vm_shared_workspace_home_and_temp_e2e: virtio-fs artifacts absent"
+        );
+        return;
+    };
+    h.sandbox_to_cleanup = Some("vmshareproj".into());
+    let proj = h.root.join("vmshareproj");
+    write_project_manifest(&proj, "vmshareproj", "nix");
+    fs::create_dir_all(proj.join("crates/core")).unwrap();
+    fs::write(proj.join("hello.txt"), "from-host\n").unwrap();
+    let proj = fs::canonicalize(&proj).unwrap();
+    // A host file outside every share, and a link to it from inside one.
+    let outside = h.root.join("outside-sentinel");
+    fs::write(&outside, "HOST-SECRET-SENTINEL\n").unwrap();
+    std::os::unix::fs::symlink(fs::canonicalize(&outside).unwrap(), proj.join("escape")).unwrap();
+
+    let up = h.run_in(
+        &proj,
+        &[
+            "up",
+            "--vm",
+            "--vm-manifest",
+            manifest_path.to_str().unwrap(),
+        ],
+        &[],
+    );
+    assert_eq!(
+        up.status.code(),
+        Some(0),
+        "up --vm failed\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&up.stdout),
+        String::from_utf8_lossy(&up.stderr)
+    );
+
+    // Sessions start in the host working directory's path.
+    let sub = proj.join("crates/core");
+    let (code, out, err) = exec_sh(&h, &sub, "pwd");
+    assert_eq!(code, 0, "{err}");
+    assert_eq!(out.trim(), sub.to_string_lossy(), "{err}");
+
+    // Host edits are visible in the guest, and guest writes on the host.
+    let (code, out, err) = exec_sh(
+        &h,
+        &proj,
+        "cat hello.txt && echo from-guest > made-in-guest",
+    );
+    assert_eq!((code, out.trim()), (0, "from-host"), "{err}");
+    assert_eq!(
+        fs::read_to_string(proj.join("made-in-guest")).unwrap(),
+        "from-guest\n"
+    );
+    fs::write(proj.join("hello.txt"), "edited-on-host\n").unwrap();
+    fs::remove_file(proj.join("made-in-guest")).unwrap();
+    let (code, out, err) = exec_sh(
+        &h,
+        &proj,
+        "cat hello.txt; test ! -e made-in-guest && echo gone",
+    );
+    assert_eq!((code, out.trim()), (0, "edited-on-host\ngone"), "{err}");
+
+    // HOME and TMPDIR are the native sandbox's.
+    let home = fs::canonicalize(proj.join(".devcroft/vmshareproj/home")).unwrap();
+    let (code, out, err) = exec_sh(
+        &h,
+        &proj,
+        "printf '%s\\n%s\\n' \"$HOME\" \"$TMPDIR\"; echo h > \"$HOME/home-file\"; echo t > \"$TMPDIR/temp-file\"",
+    );
+    assert_eq!(code, 0, "{err}");
+    let mut lines = out.lines();
+    assert_eq!(lines.next(), Some(home.to_str().unwrap()));
+    let tmpdir = PathBuf::from(lines.next().unwrap());
+    assert!(tmpdir.starts_with("/private/tmp"), "{}", tmpdir.display());
+    assert_eq!(fs::read_to_string(home.join("home-file")).unwrap(), "h\n");
+    assert_eq!(fs::read_to_string(tmpdir.join("temp-file")).unwrap(), "t\n");
+
+    // Guest root follows the link in the guest, never to the host file.
+    let (_, out, _) = exec_sh(
+        &h,
+        &proj,
+        "cat escape 2>&1; cat /private/tmp/../../$(echo x) 2>&1",
+    );
+    assert!(!out.contains("HOST-SECRET-SENTINEL"), "{out}");
+    let (_, out, _) = exec_sh(&h, &proj, &format!("cat {} 2>&1", outside.display()));
+    assert!(!out.contains("HOST-SECRET-SENTINEL"), "{out}");
+
+    let down = h.run_in(&proj, &["down"], &[]);
+    assert_eq!(
+        down.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&down.stderr)
+    );
 }
