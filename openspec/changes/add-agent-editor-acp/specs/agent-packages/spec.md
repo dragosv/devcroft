@@ -67,8 +67,12 @@ sequences on `stdout`.
 When the ACP client closes `stdin`, devcroft SHALL forward it and give the agent
 a grace period to exit. After that period, or when the client process dies, the
 session's process group SHALL be ended. A descendant that left that process
-group is outside this guarantee and SHALL be ended by `down`; the published
-qualification SHALL say whether the qualified harness leaves any. The sandbox,
+group is outside this guarantee. Whether `down` ends such a descendant depends
+on the backend: on Linux with the sandbox's own PID namespace, `down` SHALL end
+it; on any other backend, the claim SHALL be published only for a platform
+where the scenario below was run and passed, and otherwise the docs SHALL say
+that such a descendant can outlive `down`. The published qualification SHALL
+also say whether the qualified harness leaves any. The sandbox,
 its services and every other session SHALL stay up. devcroft SHALL NOT
 interpret ACP cancellation.
 
@@ -77,8 +81,8 @@ interpret ACP cancellation.
 - **THEN** after the grace period no process remains in that session's process group, and the sandbox and its services are still up
 
 #### Scenario: Descendant that left the group
-- **WHEN** a fixture agent starts a child with `setsid` and the editor exits
-- **THEN** the child is not reported as cleaned up, and `down` ends it
+- **WHEN** a fixture agent starts a child with `setsid`, the editor exits, and the user runs `down`, on each backend declared supported
+- **THEN** the child is not reported as cleaned up when the editor exits, and the result of `down` on that backend (ended or still running) is what the docs publish for it
 
 #### Scenario: Two editors
 - **WHEN** two clients run `agent acp` on one sandbox and one disconnects

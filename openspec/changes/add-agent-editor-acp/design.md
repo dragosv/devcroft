@@ -12,7 +12,7 @@ Share target discovery, recorded selection, `recipe_digest` staleness, keeper-ve
 
 For GUI launch, print an absolute executable path and one measured editor configuration. Because `agent acp` never runs `up`, the editor needs no credential in its environment: the key reached the broker when the user ran `up`. The credential command `up` can use instead of an exported key is specified in `add-agent-packages`, and `agent acp` never runs it.
 
-Spawn with `pty: None` and apply the recipe’s launch restrictions. Relay requests and replies as bytes. Send diagnostics to `stderr`. Forward EOF, allow a grace period and then end the session’s process group. A descendant that left the group (`setsid`, double fork) is not covered and lives until `down`. The qualification records whether the qualified harness does that. Request cancellation travels to the agent as an ordinary protocol message.
+Spawn with `pty: None` and apply the recipe’s launch restrictions. Relay requests and replies as bytes. Send diagnostics to `stderr`. Forward EOF, allow a grace period and then end the session’s process group. A descendant that left the group (`setsid`, double fork) is not covered. On Linux the sandbox’s PID namespace ends it at `down`; elsewhere, whether `down` ends it is measured per backend and published, never assumed. The qualification records whether the qualified harness does that. Request cancellation travels to the agent as an ordinary protocol message.
 
 ## Evidence
 

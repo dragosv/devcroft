@@ -81,7 +81,7 @@ Extraction SHALL refuse absolute paths, parent-directory traversals, special
 files, and symlinks or hardlinks that resolve outside the staging object. Every
 fetch SHALL be bounded by a connect timeout, a stall timeout, a total timeout,
 a maximum size and a maximum number of redirects, each of which SHALL stay on
-HTTPS, and every extraction by a maximum entry count and expanded size.
+HTTPS, and every extraction by a maximum entry count, a maximum expanded size and a maximum ratio of expanded to compressed size, per entry and in total.
 Exceeding a limit SHALL fail at layer `provider` naming it, publish nothing,
 remove staging and release the lifecycle lock.
 
@@ -106,7 +106,7 @@ remove staging and release the lifecycle lock.
 - **THEN** the install fails at layer `provider` naming the redirect, and nothing is published
 
 #### Scenario: Expansion bomb
-- **WHEN** an archive with a matching checksum expands beyond the expanded-size limit
+- **WHEN** an archive with a matching checksum expands beyond the expanded-size limit, or one entry expands beyond the ratio limit while staying under the size limit
 - **THEN** the install fails at layer `provider` naming the limit and nothing is published
 
 ### Requirement: Agent objects are immutable, shared, leased and pinned on explicit install
@@ -282,7 +282,7 @@ In every mode, `up` SHALL refuse at layer `config` a `manifest.env.vars`,
 credential variables, and a user `[[credentials.broker]]` entry whose host is
 one of the recipe's active hosts or whose variables are the recipe's, naming
 both declarations. Under `api-key`, an entry identical to the recipe's broker
-(same host, variables, endpoint variable and placeholder) SHALL be used once,
+(same host, header, variables, endpoint variable and placeholder) SHALL be used once,
 and `up` SHALL say so; one differing in any of these SHALL be refused. The
 recipe's credential variables SHALL be removed from everything the agent
 inherits (the provider's environment and the activation overlay) and the
@@ -299,6 +299,10 @@ it). Its value SHALL stay out of logs and metadata.
 #### Scenario: Provider exports the key variable
 - **WHEN** the project's provider environment sets the recipe's key variable to a value and the mode is `api-key`
 - **THEN** the agent receives only the placeholder and the broker endpoint, and `up` names the variable it removed
+
+#### Scenario: Broker entry differing only in header
+- **WHEN** a user broker entry matches the recipe's host, variables, endpoint variable and placeholder but names another header
+- **THEN** `up` fails at layer `config` naming both declarations
 
 #### Scenario: Broker entry differing only in placeholder
 - **WHEN** a user broker entry matches the recipe's host, variables and endpoint variable but names another placeholder
@@ -364,7 +368,7 @@ refused at layer `config` unless the project manifest sets
 
 ### Requirement: Advertised support comes from a complete qualification record
 Each recipe version SHALL ship with a versioned qualification record. The
-record SHALL have one row per artifact digest, devcroft version, platform,
+record SHALL have one row per artifact digest, devcroft version, backend and its version (Landlock with its ABI, or Seatbelt with the macOS version), platform,
 launch path (`agent run`, `agent acp`) and auth mode. For every mandatory
 probe, a row SHALL record what the recipe declares and what the probe
 observed, as `pass`, `fail`, `drift` (declared and observed disagree),
