@@ -315,6 +315,13 @@ fn capture_activated_env(
 /// exported keys against 74 captured, differing only in shell
 /// bookkeeping the old one picked up as noise (`PWD`, `SHLVL`, `_`,
 /// `OLDPWD`).
+/// The `exported` variables of a `nix print-dev-env --json` document produced
+/// elsewhere, such as in a VM-mode preparation VM, read by the same rules as a
+/// native capture.
+pub fn exported_dev_env(raw: &[u8]) -> Result<BTreeMap<String, String>, ProviderError> {
+    parse_dev_env_json(raw)
+}
+
 fn parse_dev_env_json(raw: &[u8]) -> Result<BTreeMap<String, String>, ProviderError> {
     #[derive(serde::Deserialize)]
     struct DevEnv {

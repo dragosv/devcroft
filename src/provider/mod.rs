@@ -15,7 +15,7 @@ mod devbox;
 mod devenv;
 pub(crate) mod flox;
 pub(crate) mod mise;
-mod nix;
+pub(crate) mod nix;
 mod pixi;
 /// The native macOS Swift provider: outside the standard build
 /// (`exclude-swift-from-standard-build`), kept for research only.

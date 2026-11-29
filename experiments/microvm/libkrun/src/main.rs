@@ -168,6 +168,9 @@ fn boot(cfg: &Launch) -> Result<(), String> {
             share.role.as_str()
         ));
     }
+    if let Some(store) = cfg.store {
+        cmdline.push_str(&format!(" dcstore={}", store.as_str()));
+    }
     let payload = Payload::load_external(
         text_path(&cfg.kernel.path)?,
         format,

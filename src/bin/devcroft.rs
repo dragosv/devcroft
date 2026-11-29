@@ -5191,13 +5191,15 @@ fn cli_runtime(args: &[String]) -> i32 {
             0
         }
         "install-local" => {
-            const SUB_USAGE: &str = "devcroft runtime install-local: usage: devcroft runtime install-local --helper <path> --kernel <path> --initramfs <path> --runtime <path> [--workload <path> --data-seed <path>] [--version <ver>] [--out <dir>]";
+            const SUB_USAGE: &str = "devcroft runtime install-local: usage: devcroft runtime install-local --helper <path> --kernel <path> --initramfs <path> --runtime <path> [--workload <path>] [--prep-image <path> --store-seed <path>] [--version <ver>] [--out <dir>]";
             let mut helper: Option<std::path::PathBuf> = None;
             let mut kernel: Option<std::path::PathBuf> = None;
             let mut initramfs: Option<std::path::PathBuf> = None;
             let mut runtime_image: Option<std::path::PathBuf> = None;
             let mut workload: Option<std::path::PathBuf> = None;
             let mut data_seed: Option<std::path::PathBuf> = None;
+            let mut preparation_image: Option<std::path::PathBuf> = None;
+            let mut store_seed: Option<std::path::PathBuf> = None;
             let mut version = "local-1".to_string();
             let mut out_dir: Option<std::path::PathBuf> = None;
             let mut it = rest.iter();
@@ -5245,6 +5247,20 @@ fn cli_runtime(args: &[String]) -> i32 {
                         };
                         data_seed = Some(std::path::PathBuf::from(v));
                     }
+                    "--prep-image" => {
+                        let Some(v) = it.next() else {
+                            eprintln!("{SUB_USAGE}");
+                            return 2;
+                        };
+                        preparation_image = Some(std::path::PathBuf::from(v));
+                    }
+                    "--store-seed" => {
+                        let Some(v) = it.next() else {
+                            eprintln!("{SUB_USAGE}");
+                            return 2;
+                        };
+                        store_seed = Some(std::path::PathBuf::from(v));
+                    }
                     "--version" => {
                         let Some(v) = it.next() else {
                             eprintln!("{SUB_USAGE}");
@@ -5278,6 +5294,8 @@ fn cli_runtime(args: &[String]) -> i32 {
                 runtime_image,
                 workload,
                 data_seed,
+                preparation_image,
+                store_seed,
                 version,
                 out_dir,
             };

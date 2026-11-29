@@ -52,12 +52,14 @@ pub struct ExplorationProfileV1 {
 impl ExplorationProfileV1 {
     pub fn default_profile() -> Self {
         Self {
-            version: "2026.11.1".into(),
+            version: "2026.11.2".into(),
+            // Package registries a preparation may reach: the Nix binary cache
+            // and GitHub, where flake inputs are fetched as tarballs.
             allowed_registries: vec![
                 "cache.nixos.org".into(),
-                "dl-cdn.alpinelinux.org".into(),
-                "registry.npmjs.org".into(),
-                "index.crates.io".into(),
+                "github.com".into(),
+                "api.github.com".into(),
+                "codeload.github.com".into(),
             ],
         }
     }
