@@ -48,8 +48,19 @@ pub struct HelperLaunchFileV1 {
     /// the same path (`align-vm-runtime-with-native` D6).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shares: Vec<HelperShare>,
+    /// How the guest mounts a project's Nix store: filled in a preparation
+    /// VM (`prep`), or read-only in the runtime VM (`run`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store: Option<StoreMode>,
     pub vcpus: u8,
     pub memory_mib: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StoreMode {
+    Prep,
+    Run,
 }
 
 /// What a shared host directory is for: the project, the sandbox's HOME, or
@@ -704,6 +715,7 @@ mod tests {
             instance_dir: inst.clone(),
             proxy_socket: None,
             shares: Vec::new(),
+            store: None,
             vcpus: 2,
             memory_mib: 512,
         };

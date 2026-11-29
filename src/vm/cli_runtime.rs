@@ -38,7 +38,7 @@ use super::grants::{
 };
 use super::launcher::{
     HelperArtifactInput, HelperLaunchFileV1, HelperShare, MAX_SOCKET_PATH_BYTES, ShareRole,
-    capture_start_time_ns, prepare_instance_layout, spawn_detached_helper,
+    StoreMode, capture_start_time_ns, prepare_instance_layout, spawn_detached_helper,
     write_private_launch_record,
 };
 use super::lifecycle::{
@@ -109,6 +109,13 @@ pub struct VmCliMetadata {
     /// for an instance created before shares, which uses `/workspace`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shares: Vec<HelperShare>,
+    /// The provider's environment captured in the preparation VM, as sessions
+    /// receive it (HOME and scratch stay the sandbox's own).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub provider_env: BTreeMap<String, String>,
+    /// The project's prepared Nix store, mounted read-only at `/nix`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_disk: Option<PathBuf>,
 }
 
 /// The directories a native sandbox of this project writes, created as native
@@ -188,7 +195,8 @@ impl VmCliInstance {
 /// the loopback proxy URLs and brokered credential placeholders/endpoints when
 /// the host egress proxy is active).
 pub fn vm_session_env(instance: &VmCliInstance) -> BTreeMap<String, String> {
-    let mut env = instance.meta.direct_env.clone();
+    let mut env = instance.meta.provider_env.clone();
+    env.extend(instance.meta.direct_env.clone());
     if !instance.meta.egress_allow.is_empty() && instance.meta.proxy_process.is_some() {
         for (k, v) in crate::proxy::client_env(VM_GUEST_EGRESS_PROXY_PORT, "") {
             env.insert(k, v);
@@ -271,7 +279,7 @@ impl VmCliError {
         }
     }
 
-    fn layered(layer: ErrorLayer, message: impl Into<String>) -> Self {
+    pub(crate) fn layered(layer: ErrorLayer, message: impl Into<String>) -> Self {
         Self::Layered {
             layer,
             message: message.into(),
@@ -481,7 +489,7 @@ fn choose_instance_dir(controller_dir: &Path) -> Result<PathBuf, VmCliError> {
     Ok(fallback)
 }
 
-fn random_hex(bytes: usize) -> String {
+pub(crate) fn random_hex(bytes: usize) -> String {
     let mut raw = vec![0u8; bytes];
     rand::rng().fill_bytes(&mut raw);
     let mut out = String::with_capacity(bytes * 2);
@@ -602,7 +610,7 @@ pub fn send_live_shutdown(
     Ok((guest_state, reply_trimmed))
 }
 
-fn log_tail(path: &Path, max_lines: usize) -> String {
+pub(crate) fn log_tail(path: &Path, max_lines: usize) -> String {
     let Ok(text) = fs::read_to_string(path) else {
         return String::new();
     };
@@ -611,7 +619,7 @@ fn log_tail(path: &Path, max_lines: usize) -> String {
     lines[start..].join("\n")
 }
 
-fn verify_artifact_file(
+pub(crate) fn verify_artifact_file(
     label: &str,
     path: &Path,
     expected_sha256: &str,
@@ -641,7 +649,7 @@ fn verify_artifact_file(
     Ok((canonical, actual))
 }
 
-fn create_zeroed_private_disk(path: &Path, size_bytes: u64) -> Result<(), VmCliError> {
+pub(crate) fn create_zeroed_private_disk(path: &Path, size_bytes: u64) -> Result<(), VmCliError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| VmCliError::StateIo(e.to_string()))?;
         fs::set_permissions(parent, fs::Permissions::from_mode(0o700))
@@ -663,7 +671,7 @@ fn create_zeroed_private_disk(path: &Path, size_bytes: u64) -> Result<(), VmCliE
     Ok(())
 }
 
-fn cleanup_stale_sockets(instance_dir: &Path) {
+pub(crate) fn cleanup_stale_sockets(instance_dir: &Path) {
     for sock in ["control.sock", "keeper.sock", "ssh.sock", "proxy.sock"] {
         let p = instance_dir.join(sock);
         if p.symlink_metadata().is_ok() {
@@ -837,9 +845,9 @@ fn plan_vm_authority_with(
     let grants = UserAuthorityGrants {
         project_root: project.as_path().to_path_buf(),
         definition_sha256: definition_sha256.clone(),
-        // No preparation or setup phase runs on the `up --vm` path yet
-        // (`align-vm-runtime-with-native` group 4), so none is granted or shown.
-        preparation_egress: Some(Vec::new()),
+        // Preparation reaches the exploration profile's registries (a nix
+        // project's preparation VM uses exactly these); no setup phase runs.
+        preparation_egress: None,
         setup_egress: Some(Vec::new()),
         runtime_egress: Some(access.egress.clone()),
         authorized_credentials: direct_credentials.to_vec(),
@@ -929,7 +937,7 @@ fn brokers_match_session(recorded: &[VmBrokerSessionEntry], configured: &[Broker
             .all(|(r, c)| r.host == c.host && r.env == c.env && r.endpoint_env == c.endpoint_env)
 }
 
-fn terminate_owned_helper_group(id: &HostProcessIdentity, grace: Duration) {
+pub(crate) fn terminate_owned_helper_group(id: &HostProcessIdentity, grace: Duration) {
     if !is_owned_helper_alive(id) {
         return;
     }
@@ -1136,16 +1144,74 @@ pub fn up_vm_instance(
         &packaged.runtime_image,
         &artifact_manifest.artifacts.runtime_image.sha256,
     )?;
+    // A nix project's environment is prepared from its own flake in a
+    // preparation VM; the bundle's workload image is not its toolchain.
+    let prepared = if provider == "nix" {
+        let (Some(seed_entry), Some(seed_path)) = (
+            &artifact_manifest.artifacts.store_seed,
+            &packaged.store_seed,
+        ) else {
+            return Err(VmCliError::layered(
+                ErrorLayer::Provider,
+                "this VM bundle has no store seed, so a nix environment cannot be prepared; install one with `devcroft runtime install-local --prep-image <path> --store-seed <path>`",
+            ));
+        };
+        let (seed, _) = verify_artifact_file("store_seed", seed_path, &seed_entry.sha256)?;
+        let (prep_image, prep_sha) = verify_artifact_file(
+            "preparation_image",
+            &packaged.preparation_image,
+            &artifact_manifest.artifacts.preparation_image.sha256,
+        )?;
+        println!(
+            "devcroft: preparing the nix environment for aarch64-linux in a preparation VM..."
+        );
+        let prep_started = Instant::now();
+        let store = super::prepare_vm::prepare_nix_store(&super::prepare_vm::NixPreparation {
+            sandbox_name,
+            project_root: &fs::canonicalize(project_root)
+                .map_err(|e| VmCliError::StateIo(e.to_string()))?,
+            controller_dir: &ctrl_dir,
+            helper: &helper_path,
+            kernel: HelperArtifactInput {
+                path: kernel_path.clone(),
+                sha256: kernel_sha.clone(),
+            },
+            initramfs: HelperArtifactInput {
+                path: initramfs_path.clone(),
+                sha256: initramfs_sha.clone(),
+            },
+            runtime: HelperArtifactInput {
+                path: runtime_path.clone(),
+                sha256: runtime_sha.clone(),
+            },
+            preparation_image: HelperArtifactInput {
+                path: prep_image,
+                sha256: prep_sha,
+            },
+            store_seed: &seed,
+        })?;
+        println!(
+            "devcroft: environment: nix flake, store {} ({} in {:.1}s)",
+            &store.recipe[..16],
+            if store.reused { "reused" } else { "prepared" },
+            prep_started.elapsed().as_secs_f64()
+        );
+        Some(store)
+    } else {
+        None
+    };
     // The project is shared into the guest, so a bundle's `data_seed` (the
     // private workspace disk the copy model used) is no longer attached.
-    let (workload_path, workload_sha) =
-        match (&artifact_manifest.artifacts.workload, &packaged.workload) {
+    let (workload_path, workload_sha) = match &prepared {
+        Some(store) => (Some(store.disk.clone()), Some(store.sha256.clone())),
+        None => match (&artifact_manifest.artifacts.workload, &packaged.workload) {
             (Some(w_entry), Some(w_path)) => {
                 let (w_canon, w_sha) = verify_artifact_file("workload", w_path, &w_entry.sha256)?;
                 (Some(w_canon), Some(w_sha))
             }
             _ => (None, None),
-        };
+        },
+    };
 
     let boot_sha_input = match &workload_sha {
         Some(w_sha) => format!("{kernel_sha}:{initramfs_sha}:{runtime_sha}:{w_sha}"),
@@ -1372,6 +1438,7 @@ pub fn up_vm_instance(
         instance_dir: endpoints.instance_dir.clone(),
         proxy_socket: launch_proxy_socket,
         shares: shares.clone(),
+        store: prepared.as_ref().map(|_| StoreMode::Run),
         vcpus: opts.vcpus,
         memory_mib: opts.memory_mib,
     };
@@ -1497,6 +1564,11 @@ pub fn up_vm_instance(
         workspace_disk,
         workload_image: workload_path,
         shares,
+        provider_env: prepared
+            .as_ref()
+            .map(|s| super::prepare_vm::session_provider_env(&s.env))
+            .unwrap_or_default(),
+        store_disk: prepared.as_ref().map(|s| s.disk.clone()),
     };
 
     save_vm_state(&vm_state_path(&endpoints.controller_dir), &state)?;
@@ -1868,6 +1940,11 @@ pub struct InstallLocalVmBundleRequest {
     pub runtime_image: PathBuf,
     pub workload: Option<PathBuf>,
     pub data_seed: Option<PathBuf>,
+    /// The preparation image (pinned Nix bootstrap and CA bundle); a
+    /// placeholder when absent, which leaves VM preparation unavailable.
+    pub preparation_image: Option<PathBuf>,
+    /// The empty ext4 filesystem a project's Nix store is prepared into.
+    pub store_seed: Option<PathBuf>,
     pub version: String,
     pub out_dir: Option<PathBuf>,
 }
@@ -1900,7 +1977,7 @@ fn validate_bundle_version(version: &str) -> Result<(), VmCliError> {
     Ok(())
 }
 
-fn copy_regular_artifact(
+pub(crate) fn copy_regular_artifact(
     label: &str,
     src: &Path,
     dest: &Path,
@@ -2002,8 +2079,19 @@ pub fn install_local_vm_bundle(
         }
         None => None,
     };
-    fs::write(&prep_dest, b"devcroft-local-prep-placeholder\n")
-        .map_err(|e| VmCliError::StateIo(format!("{}: {e}", prep_dest.display())))?;
+    match &req.preparation_image {
+        Some(src) => copy_regular_artifact("preparation_image", src, &prep_dest, 0o644)?,
+        None => fs::write(&prep_dest, b"devcroft-local-prep-placeholder\n")
+            .map_err(|e| VmCliError::StateIo(format!("{}: {e}", prep_dest.display())))?,
+    }
+    let store_seed_entry = match &req.store_seed {
+        Some(src) => {
+            let dest = bundle_dir.join("store.seed.img");
+            copy_regular_artifact("store_seed", src, &dest, 0o644)?;
+            Some(artifact_entry_for_file("store.seed.img", &dest)?)
+        }
+        None => None,
+    };
     fs::write(&licenses_dest, b"Apache-2.0 GPL-2.0-only\n")
         .map_err(|e| VmCliError::StateIo(format!("{}: {e}", licenses_dest.display())))?;
 
@@ -2024,6 +2112,7 @@ pub fn install_local_vm_bundle(
             license_inventory: artifact_entry_for_file("LICENSES.txt", &licenses_dest)?,
             workload: workload_entry,
             data_seed: data_seed_entry,
+            store_seed: store_seed_entry,
         },
     };
 
@@ -2517,8 +2606,28 @@ mod tests {
             ["api.example.com"]
         );
         assert_eq!(plan.granted_forward, forward);
-        // Neither preparation nor setup egress is shown while no such phase runs.
-        assert!(plan.compiled.preparation_egress.is_empty());
+        // Preparation reaches the exploration profile, the same list the
+        // preparation VM's proxy is started with; no setup phase runs.
+        let prep: Vec<&str> = plan
+            .compiled
+            .preparation_egress
+            .iter()
+            .map(|g| g.host.as_str())
+            .collect();
+        assert_eq!(
+            prep,
+            ExplorationProfileV1::default_profile()
+                .allowed_registries
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            plan.compiled
+                .preparation_egress
+                .iter()
+                .all(|g| g.origin == crate::vm::authority::AuthorityOrigin::ProfileExploration)
+        );
         assert!(plan.compiled.setup_egress.is_empty());
         // A changed manifest is asked again.
         fs::write(root.join("devcroft.toml"), "[sandbox]\nname = \"t2\"\n").unwrap();

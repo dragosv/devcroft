@@ -52,6 +52,25 @@ impl Share {
     }
 }
 
+/// How the guest mounts a project's Nix store. `Prep`: the workload is the
+/// bundle's preparation image and the data disk is the store being filled.
+/// `Run`: the workload is the finished store, mounted read-only at `/nix`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum StoreMode {
+    Prep,
+    Run,
+}
+
+impl StoreMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            StoreMode::Prep => "prep",
+            StoreMode::Run => "run",
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Launch {
@@ -67,6 +86,8 @@ pub struct Launch {
     pub proxy_socket: Option<PathBuf>,
     #[serde(default)]
     pub shares: Vec<Share>,
+    #[serde(default)]
+    pub store: Option<StoreMode>,
     pub vcpus: u8,
     pub memory_mib: u32,
 }
@@ -205,6 +226,19 @@ impl Launch {
             cfg.proxy_socket = Some(canon);
         }
         validate_shares(&mut cfg)?;
+        match cfg.store {
+            Some(StoreMode::Prep) if cfg.workload.is_none() || cfg.data.is_none() => {
+                return Err(
+                    "config: store prep needs the preparation image and a store disk".into(),
+                );
+            }
+            Some(StoreMode::Run) if cfg.workload.is_none() || cfg.data.is_some() => {
+                return Err(
+                    "config: store run needs the store as workload and no data disk".into(),
+                );
+            }
+            _ => {}
+        }
         Ok(cfg)
     }
 

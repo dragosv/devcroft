@@ -221,6 +221,35 @@ fn shared_mounts() -> io::Result<Vec<std::path::PathBuf>> {
         .collect())
 }
 
+/// The project's Nix store (`/nix`) and the preparation image (`/prep`) init
+/// mounted from `dcstore=`, each with the access its mount allows: the store
+/// is writable only while a preparation VM fills it.
+fn store_mounts() -> io::Result<Vec<(std::path::PathBuf, AccessMode)>> {
+    let mounts = std::fs::read_to_string("/proc/mounts")?;
+    Ok(mounts
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split(' ');
+            let (_, target, _, options) = (
+                fields.next()?,
+                fields.next()?,
+                fields.next()?,
+                fields.next()?,
+            );
+            if target != "/nix" && target != "/prep" {
+                return None;
+            }
+            let read_only = options.split(',').any(|o| o == "ro");
+            let mode = if read_only {
+                AccessMode::Read
+            } else {
+                AccessMode::ReadWrite
+            };
+            Some((std::path::PathBuf::from(target), mode))
+        })
+        .collect())
+}
+
 /// `/proc/mounts` escapes space, tab, newline and backslash as `\ooo`.
 fn unescape_mount_path(field: &str) -> std::path::PathBuf {
     use std::os::unix::ffi::OsStringExt;
@@ -285,8 +314,19 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
         .allow_path("/dev/pts", AccessMode::ReadWrite)?
         .allow_file("/dev/ptmx", AccessMode::ReadWrite)?
         .allow_file("/dev/null", AccessMode::ReadWrite)?
+        // This procfs belongs to this VM alone, as a native sandbox with its
+        // own PID namespace gets its own (origin `pid-namespace`). `/dev/fd`
+        // resolves through it, and bash process substitution needs that.
+        .allow_path("/proc", AccessMode::Read)?
         .set_signal_mode(SignalMode::AllowSameSandbox)
         .block_network();
+    for (store, mode) in store_mounts()? {
+        caps = caps.allow_path(&store, mode)?;
+        eprintln!(
+            "guest keeper: store mount granted: {} ({mode:?})",
+            store.display()
+        );
+    }
     for share in shared_mounts()? {
         caps = caps.allow_path(&share, AccessMode::ReadWrite)?;
         eprintln!(
@@ -301,10 +341,6 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
     if std::path::Path::new("/toolchain/usr/bin/gcc").is_file() {
         caps = caps
             .allow_path("/toolchain", AccessMode::Read)?
-            // This procfs belongs to this VM alone, like a project's own PID
-            // namespace. Redis' forked ARM64 safety check needs its own smaps;
-            // a /proc/self rule would canonicalize to the keeper's PID only.
-            .allow_path("/proc", AccessMode::Read)?
             .allow_tcp_connect(6379)
             .allow_tcp_bind(6379);
     }
