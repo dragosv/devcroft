@@ -18,6 +18,7 @@ pub mod launcher;
 pub mod lifecycle;
 pub mod manifest;
 pub mod preparation;
+pub mod prepare_vm;
 pub mod proxy_channel;
 pub mod publication;
 pub mod qualification;

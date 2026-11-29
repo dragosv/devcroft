@@ -33,6 +33,10 @@ pub struct TrustedArtifactsV1 {
     pub workload: Option<ArtifactEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_seed: Option<ArtifactEntry>,
+    /// An empty ext4 filesystem copied per project and filled by a preparation
+    /// VM with that project's Nix store (`align-vm-runtime-with-native` 4.3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_seed: Option<ArtifactEntry>,
 }
 
 /// User-trusted distribution manifest governing VM helper and guest artifacts.
@@ -61,6 +65,7 @@ pub struct PackagedLayout {
     pub license_inventory: PathBuf,
     pub workload: Option<PathBuf>,
     pub data_seed: Option<PathBuf>,
+    pub store_seed: Option<PathBuf>,
 }
 
 /// Failure validating or resolving a trusted artifact manifest.
@@ -218,6 +223,9 @@ impl TrustedArtifactManifestV1 {
         if let Some(entry) = &self.artifacts.data_seed {
             validate_artifact_entry("data_seed", entry)?;
         }
+        if let Some(entry) = &self.artifacts.store_seed {
+            validate_artifact_entry("store_seed", entry)?;
+        }
         Ok(())
     }
 
@@ -321,6 +329,14 @@ impl TrustedArtifactManifestV1 {
                 .as_ref()
                 .map(|entry| {
                     self.resolve_trusted_path(trusted_root, project_root, "data_seed", entry)
+                })
+                .transpose()?,
+            store_seed: self
+                .artifacts
+                .store_seed
+                .as_ref()
+                .map(|entry| {
+                    self.resolve_trusted_path(trusted_root, project_root, "store_seed", entry)
                 })
                 .transpose()?,
         })
@@ -442,6 +458,7 @@ mod tests {
                 license_inventory: entry("licenses/vm-artifact-licenses.json", "Apache-2.0"),
                 workload: None,
                 data_seed: None,
+                store_seed: None,
             },
         }
     }

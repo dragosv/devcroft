@@ -82,6 +82,8 @@ static int unmount_verified(const char *target) {
 #define SHARE_MAX 3
 static char share_mounts[SHARE_MAX][513];
 static unsigned int share_count;
+static int store_prep_mounted;
+static int store_nix_mounted;
 #ifdef ENABLE_WORKLOAD
 static int workspace_disk_mounted;
 #endif
@@ -97,6 +99,8 @@ static int quiesce_and_unmount(void) {
 #endif
     for (unsigned int i = share_count; i > 0; --i)
         if (!unmount_verified(share_mounts[i - 1])) return 0;
+    if (store_nix_mounted && !unmount_verified("/nix")) return 0;
+    if (store_prep_mounted && !unmount_verified("/prep")) return 0;
 #ifdef ENABLE_WORKLOAD
     if (workspace_disk_mounted && !unmount_verified("/workspace")) return 0;
 #ifdef ENABLE_ADAPTABLE
@@ -185,6 +189,48 @@ static void mount_shares(void) {
         else if (strcmp(role, "workspace")) fail("unknown share role");
         dprintf(1, "guest: share %s mounted at %s\n", role, path);
     }
+}
+
+/* A project's Nix store from the trusted helper (`dcstore=` on the kernel
+ * command line). In `prep` mode the bundle's preparation image is /dev/vdc
+ * (read-only, at /prep) and the project's store disk is /dev/vdd, mounted
+ * read-write at /nix so the pinned Nix can fill it. In `run` mode the
+ * finished store is /dev/vdc, mounted read-only at /nix. */
+static void replace_with_dir(const char *path) {
+    struct stat st;
+    if (!lstat(path, &st) && S_ISLNK(st.st_mode) && unlink(path)) fail("replace store link");
+    if (mkdir(path, 0755) && errno != EEXIST) fail("store mountpoint");
+}
+
+static void mount_store(void) {
+    char cmdline[4096];
+    int fd = open("/proc/cmdline", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) fail("read cmdline");
+    ssize_t n = read(fd, cmdline, sizeof(cmdline) - 1);
+    close(fd);
+    if (n <= 0) fail("read cmdline");
+    cmdline[n] = 0;
+    const char *mode = NULL;
+    char *save = NULL;
+    for (char *tok = strtok_r(cmdline, " \n", &save); tok; tok = strtok_r(NULL, " \n", &save))
+        if (!strncmp(tok, "dcstore=", 8)) mode = tok + 8;
+    if (!mode) return;
+    replace_with_dir("/nix");
+    if (!strcmp(mode, "prep")) {
+        replace_with_dir("/prep");
+        if (mount("/dev/vdc", "/prep", "ext4", MS_RDONLY | MS_NOSUID | MS_NODEV, NULL))
+            fail("mount preparation image");
+        store_prep_mounted = 1;
+        if (mount("/dev/vdd", "/nix", "ext4", MS_NOSUID | MS_NODEV, NULL))
+            fail("mount store for preparation");
+    } else if (!strcmp(mode, "run")) {
+        if (mount("/dev/vdc", "/nix", "ext4", MS_RDONLY | MS_NOSUID | MS_NODEV, NULL))
+            fail("mount project store");
+    } else {
+        fail("unknown dcstore mode");
+    }
+    store_nix_mounted = 1;
+    dprintf(1, "guest: store %s mounted\n", mode);
 }
 
 static int send_all(int fd, const char *data) {
@@ -535,9 +581,16 @@ int main(void) {
     mount_required("proc", "/proc");
     mount_required("sysfs", "/sys");
     if (mount("devtmpfs", "/dev", "devtmpfs", MS_NOSUID, NULL) < 0) fail("devtmpfs");
+    /* The links udev or systemd would add; bash process substitution needs
+     * /dev/fd, and Nix's dev-shell builder uses it. */
+    if (symlink("/proc/self/fd", "/dev/fd") && errno != EEXIST) fail("/dev/fd");
+    if (symlink("/proc/self/fd/0", "/dev/stdin") && errno != EEXIST) fail("/dev/stdin");
+    if (symlink("/proc/self/fd/1", "/dev/stdout") && errno != EEXIST) fail("/dev/stdout");
+    if (symlink("/proc/self/fd/2", "/dev/stderr") && errno != EEXIST) fail("/dev/stderr");
     mount_required("tmpfs", "/run");
     mount_required("tmpfs", "/tmp");
     mount_shares();
+    mount_store();
 #ifdef ENABLE_CACHE_BOUNDARY_PROBE
     /* Avoid the independent mounted-block-device write prohibition. The
      * privileged challenge must reach the VMM before either data disk mounts. */

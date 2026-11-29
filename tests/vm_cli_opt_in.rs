@@ -231,6 +231,7 @@ fn up_vm_refuses_swift_repo_manifest_and_rollback() {
                 license_inventory: art("LICENSES.txt"),
                 workload: None,
                 data_seed: None,
+                store_seed: None,
             },
         };
         let manifest_path = proj.join("evil-bundle/manifest.json");
@@ -327,6 +328,8 @@ fn vm_ssh_config_gates_on_trusted_editor_grant_and_preserves_native_default() {
         workspace_disk: None,
         workload_image: None,
         shares: Vec::new(),
+        provider_env: BTreeMap::new(),
+        store_disk: None,
     };
     fs::write(
         ctrl.join("vm-cli.json"),
@@ -444,6 +447,7 @@ fn real_libkrun_vm_cli_end_to_end_smoke() {
             license_inventory: mk_entry("LICENSES.txt", &lic_dummy),
             workload: None,
             data_seed: None,
+            store_seed: None,
         },
     };
     let manifest_path = bundle_root.join("manifest.json");
@@ -684,6 +688,7 @@ fn real_libkrun_vm_egress_proxy_and_brokered_credentials_e2e() {
             license_inventory: mk_entry("LICENSES.txt", &lic_dummy),
             workload: None,
             data_seed: None,
+            store_seed: None,
         },
     };
     let manifest_path = bundle_root.join("manifest.json");
@@ -1790,6 +1795,7 @@ fn local_bundle(h: &TempHarness, kernel: &str, guest_dir: &str) -> Option<PathBu
             license_inventory: mk_entry("LICENSES.txt", &lic_dummy),
             workload: None,
             data_seed: None,
+            store_seed: None,
         },
     };
     let manifest_path = bundle_root.join("manifest.json");
@@ -1824,7 +1830,9 @@ fn real_libkrun_vm_shared_workspace_home_and_temp_e2e() {
     };
     h.sandbox_to_cleanup = Some("vmshareproj".into());
     let proj = h.root.join("vmshareproj");
-    write_project_manifest(&proj, "vmshareproj", "nix");
+    // Not nix: a nix project would first be prepared, and this test is about
+    // the shares alone.
+    write_project_manifest(&proj, "vmshareproj", "flox");
     fs::create_dir_all(proj.join("crates/core")).unwrap();
     fs::write(proj.join("hello.txt"), "from-host\n").unwrap();
     let proj = fs::canonicalize(&proj).unwrap();
@@ -1932,4 +1940,135 @@ fn real_libkrun_vm_shared_workspace_home_and_temp_e2e() {
         "edited-on-host\n"
     );
     assert!(proj.join("devcroft.toml").is_file());
+}
+
+/// `align-vm-runtime-with-native` 4.2-4.3: a nix project's environment comes
+/// from its own flake, prepared for aarch64-linux in a preparation VM, and a
+/// session sees the dev shell's tools and variables while keeping the native
+/// HOME. Needs network for cache.nixos.org, so it runs only when asked.
+#[test]
+fn real_libkrun_vm_nix_environment_comes_from_the_project_flake_e2e() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let m = repo_root.join("experiments/microvm");
+    let helper = m.join("libkrun/target/debug/devcroft-krun-spike");
+    let kernel = m.join("artifacts/kernel-virtiofs/Image");
+    let initramfs = m.join("artifacts/stage-b-store/initramfs.cpio");
+    let runtime = m.join("artifacts/stage-b-store/runtime.img");
+    let prep = m.join("artifacts/prep/prep.img");
+    let seed = m.join("artifacts/prep/store.seed.img");
+    if ![&helper, &kernel, &initramfs, &runtime, &prep, &seed]
+        .iter()
+        .all(|p| p.is_file())
+    {
+        eprintln!(
+            "skipping real_libkrun_vm_nix_environment_comes_from_the_project_flake_e2e: artifacts absent"
+        );
+        return;
+    }
+    if std::env::var_os("DEVCROFT_E2E_NETWORK").is_none() {
+        eprintln!(
+            "skipping real_libkrun_vm_nix_environment_comes_from_the_project_flake_e2e: set DEVCROFT_E2E_NETWORK=1 (downloads from cache.nixos.org)"
+        );
+        return;
+    }
+    let mut h = TempHarness::new("nix-env");
+    h.sandbox_to_cleanup = Some("vmnixproj".into());
+    let proj = h.root.join("vmnixproj");
+    write_project_manifest(&proj, "vmnixproj", "nix");
+    fs::copy(m.join("nix/flake.lock"), proj.join("flake.lock")).unwrap();
+    fs::write(
+        proj.join("flake.nix"),
+        r#"{
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/0e251e24a4f24e036a084b6b4b2d2491af4167f4";
+  outputs = { self, nixpkgs }: {
+    devShells.aarch64-linux.default =
+      let pkgs = import nixpkgs { system = "aarch64-linux"; };
+      in pkgs.mkShellNoCC {
+        packages = [ pkgs.hello ];
+        DEVCROFT_FIXTURE_VAR = "from-the-flake";
+      };
+  };
+}
+"#,
+    )
+    .unwrap();
+    let proj = fs::canonicalize(&proj).unwrap();
+
+    let inst = h.run_in(
+        &proj,
+        &[
+            "runtime",
+            "install-local",
+            "--helper",
+            helper.to_str().unwrap(),
+            "--kernel",
+            kernel.to_str().unwrap(),
+            "--initramfs",
+            initramfs.to_str().unwrap(),
+            "--runtime",
+            runtime.to_str().unwrap(),
+            "--prep-image",
+            prep.to_str().unwrap(),
+            "--store-seed",
+            seed.to_str().unwrap(),
+            "--version",
+            "nix-env-e2e-1",
+        ],
+        &[],
+    );
+    assert_eq!(
+        inst.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&inst.stderr)
+    );
+
+    let up = h.run_in(&proj, &["up", "--vm"], &[]);
+    let up_out = String::from_utf8_lossy(&up.stdout);
+    assert_eq!(
+        up.status.code(),
+        Some(0),
+        "up --vm failed\nstdout: {up_out}\nstderr: {}",
+        String::from_utf8_lossy(&up.stderr)
+    );
+    assert!(up_out.contains("environment: nix flake"), "{up_out}");
+    eprintln!(
+        "first up --vm: {}",
+        up_out
+            .lines()
+            .find(|l| l.contains("environment:"))
+            .unwrap_or("")
+    );
+
+    let (code, out, err) = exec_sh(
+        &h,
+        &proj,
+        "hello; echo \"$DEVCROFT_FIXTURE_VAR\"; command -v hello; echo \"$HOME\"",
+    );
+    assert_eq!(code, 0, "{err}");
+    let mut lines = out.lines();
+    assert_eq!(lines.next(), Some("Hello, world!"), "{out}");
+    assert_eq!(lines.next(), Some("from-the-flake"), "{out}");
+    assert!(
+        lines.next().unwrap_or("").starts_with("/nix/store/"),
+        "{out}"
+    );
+    let home = fs::canonicalize(proj.join(".devcroft/vmnixproj/home")).unwrap();
+    assert_eq!(lines.next(), Some(home.to_str().unwrap()), "{out}");
+
+    // The store is read-only at runtime.
+    let (code, _, _) = exec_sh(&h, &proj, "touch /nix/store/should-fail");
+    assert_ne!(code, 0);
+
+    // A second `up` after `down` reuses the prepared store.
+    let down = h.run_in(&proj, &["down"], &[]);
+    assert!(String::from_utf8_lossy(&down.stdout).contains("orderly"));
+    let up2 = h.run_in(&proj, &["up", "--vm"], &[]);
+    assert_eq!(
+        up2.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&up2.stderr)
+    );
+    assert!(String::from_utf8_lossy(&up2.stdout).contains("(reused in"));
 }
