@@ -11,6 +11,10 @@
 .claude/settings.local.json
 
 
+# Editor settings and Python bytecode, both personal or generated.
+.vscode/
+__pycache__/
+
 # Added by cargo
 
 /target
