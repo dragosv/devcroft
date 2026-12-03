@@ -29,7 +29,7 @@ pub mod sh;
 /// rules, and anything later added to the runtime — not the devcroft
 /// release. A project pins it with `[runtime] generation`, and a binary
 /// whose generation differs refuses that project at `up`.
-pub const GENERATION: u32 = 2;
+pub const GENERATION: u32 = 3;
 
 /// The runtime directory's name under a sandbox's artifact directory
 /// (`<project>/.devcroft/<name>/runtime/`).

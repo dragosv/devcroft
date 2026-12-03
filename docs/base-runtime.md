@@ -42,6 +42,7 @@ executables always come first.
 |---|---|---|---|
 | 1 | [uutils coreutils](https://github.com/uutils/coreutils) (MIT) | 0.13.0 | `env ls cat cp mv rm mkdir rmdir ln touch head tail wc sort uniq cut tr echo printf test pwd true false seq basename dirname readlink realpath stat chmod mktemp tee date id uname hostname yes sleep nohup` |
 | 2 | the same, and [brush](https://github.com/reubeno/brush) (MIT) | 0.13.0; `brush-core` 0.5.0 | the same, and `sh` |
+| 3 | the same | 0.13.0; `brush-core` 0.6.0 | the same; the shell's `IFS`, `printf` and `export` defects fixed |
 
 The runtime has no `grep`, `sed`, `awk`, `find`, `xargs`,
 `diff`, `tar` or `gzip`: those come from the environment or not at all. uutils
@@ -87,7 +88,9 @@ mode. It evaluates nothing before the command: no profile, no rc file, not
 shell in the environment (pixi: `pixi add bash`). It never serves `bash`.
 
 Qualification, `brush-core` 0.5.0, 2026-11-24, `spikes/brush-runtime/qualify.py`
-against dash, the same on macOS arm64 and Linux aarch64:
+against dash, the same on macOS arm64 and Linux aarch64. Generation 3
+(`brush-core` 0.6.0) was remeasured on macOS arm64 on 2026-12-03 for the
+behaviours below; they are unchanged:
 
 | Behaviour | Qualified |
 |---|---|
@@ -147,7 +150,7 @@ Measured 2026-11-22 on macOS arm64, by name, in real sandboxes:
 | swift | the host's (native mode) | the host's `/usr/bin` (native mode) |
 
 Since generation 1, every name the environment does not supply and the
-runtime carries resolves to the runtime by name (`runtime:gen-2`), after the
+runtime carries resolves to the runtime by name (`runtime:gen-N`), after the
 environment's own executables and the shell's directory. The table above is
 what the environment supplies before that.
 

@@ -273,7 +273,10 @@ fn locked_restore_activation_boundaries_sharing_and_reclamation() {
     // `bash` answers for one.
     for lookup in ["sh (by name)", "/bin/sh"] {
         let line = entry(&render, lookup);
-        assert!(line.contains("runtime:gen-2:"), "{lookup}: {render}");
+        assert!(
+            line.contains(&format!("runtime:gen-{}:", devcroft::runtime::GENERATION)),
+            "{lookup}: {render}"
+        );
     }
     assert!(render.contains(" host 0,"), "{render}");
     let o = script(&a, "#!/bin/sh\necho from-shebang\n");

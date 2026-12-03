@@ -208,7 +208,10 @@ fn locked_restore_runtime_boundaries_sharing_and_reclamation() {
             .lines()
             .find(|l| l.trim_start().starts_with(lookup))
             .unwrap_or_default();
-        assert!(line.contains("runtime:gen-2:"), "{lookup}: {render}");
+        assert!(
+            line.contains(&format!("runtime:gen-{}:", devcroft::runtime::GENERATION)),
+            "{lookup}: {render}"
+        );
     }
     assert!(
         !render.contains("host:") && render.contains(" host 0,"),

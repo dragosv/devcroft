@@ -65,4 +65,6 @@ These reopen the parts of checked tasks whose evidence is incomplete. Each close
 - [ ] 6.3 Startup budget (task 4.6): record the slice A comparison against the host shell it replaced (about 2.8× on Linux, 2026-11-24) as an owner decision, separately from the slice B comparison against a closure bash.
 - [ ] 6.4 The macOS redirect’s `stat` interposition (`src/runtime/redirect.c`): either narrow it to `access`/`faccessat`, or specify the metadata behavior with symlink semantics, honored flags and `lstat`/`AT_SYMLINK_NOFOLLOW` tests. Update the gap in `docs/known-gaps.md` when it closes.
 - [ ] 6.5 Generation identity (task 1.1): record the lockfile hash and the source revision or executable hash D4 asks for, or record the decision to accept registry version plus Cargo checksum instead.
+- [x] 6.6 Upgrade to `brush-core` 0.6.0, `brush-builtins` 0.3.0 and `brush-interactive` 0.5.0 as runtime generation 3 (2026-12-03). Measured on macOS arm64: the `IFS`, `printf` and `export`-from-expansion defects are fixed; signal traps, an `EXIT` trap in a subshell and `$!` (also `jobs -p`) are not. `InputBackend::read_line` became async.
+- [ ] 6.7 Remeasure generation 3 on Linux aarch64 with `spikes/brush-runtime/qualify.py`, and update `docs/known-gaps.md` and `docs/base-runtime.md`.
 

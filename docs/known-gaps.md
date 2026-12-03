@@ -561,20 +561,22 @@ or not at all, which is why every `devenv-<agent>-sample` still declares
 ## The runtime's `sh` is brush, and is not a complete POSIX shell
 
 It is `sh` only where an environment has no shell (mise and pixi projects that
-install none). Measured against dash, `brush-core` 0.5.0, 2026-11-24, macOS and
-Linux (`spikes/brush-runtime/qualify.py`):
+install none). Runtime generation 3 embeds `brush-core` 0.6.0 (brush 0.5.0).
+Measured on macOS arm64, 2026-12-03, as `sh` through devcroft's multicall,
+against `/bin/sh`:
 
 | Behaviour | In the runtime's `sh` |
 |---|---|
 | `trap 'handler' TERM` | the handler never runs; the signal kills the shell |
 | `trap '' TERM`, `trap '' HUP` | not ignored |
 | an `EXIT` trap in a subshell | does not run |
-| `$!` | empty, so `wait $!` and `kill $!` do nothing useful |
-| `wait PID` | status 99, not implemented |
-| `kill PID`, `kill -0 PID` | refused; `kill -TERM PID` works |
-| an `IFS` that is not whitespace | **also splits literal words**: with `IFS=:`, `echo a:b` prints `a b`; empty fields are lost |
-| `printf` with arguments its format does not use (`printf a b`) | **never ends** |
-| `x="export Z=9"; $x` | does not set `Z` |
+| `$!` and `jobs -p` | empty, so a script cannot get a background job's PID, and `wait $!` and `kill $!` do nothing useful |
+| `wait PID`, `kill PID`, `kill -0 PID` | measured on `brush-core` 0.5.0 with a PID obtained otherwise: `wait PID` returned 99 and `kill PID` was refused (`kill -TERM PID` worked); not remeasured, since 0.6.0 still offers no PID |
+
+Generation 3 fixed what generation 2 (`brush-core` 0.5.0, 2026-11-24) got
+wrong: an `IFS` that is not whitespace no longer splits literal words or loses
+empty fields, `printf` with arguments its format does not use ends, and
+`x="export Z=9"; $x` sets `Z`. Linux has not been remeasured on generation 3.
 
 Add a shell to the environment to use that instead (pixi: `pixi add bash`).
 `#!/bin/bash` fails where the environment has no bash; nothing else answers
@@ -583,9 +585,8 @@ for it.
 Three things about this measurement are still open (review of 2026-11-25):
 
 - **Only pixi has a qualified route to a real shell** (`pixi add bash`). A mise
-  project has no measured equivalent yet. The owner's acceptance of the `IFS`
-  and `printf` defects therefore has a demonstrated recovery for one of the two
-  providers it affects.
+  project has no measured equivalent yet, so a mise script that manages
+  background processes or traps signals has no demonstrated recovery.
 - **The evidence has holes.** `SIGPIPE` is not covered by
   `tests/runtime_shell.rs`, although `embed-brush-runtime` task 1.4 is checked.
 - **The startup budget compares against the wrong baseline.** In mise and

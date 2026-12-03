@@ -42,10 +42,10 @@ pub fn resolve_shell(
 /// What a sandbox with the runtime's shell is told, at `up` and by `status`.
 pub fn runtime_shell_notice() -> String {
     format!(
-        "this environment has no shell, so `sh` is devcroft's own ({} {}): signal traps, `$!`, \
-         `wait PID`, an `IFS` other than the default and `printf` with unused arguments do not \
-         work in it as in another shell \
-         (docs/known-gaps.md); add a shell to the environment to use that instead",
+        "this environment has no shell, so `sh` is devcroft's own ({} {}): signal traps, an \
+         `EXIT` trap in a subshell, `$!`, `wait PID`, `kill PID` and `kill -0 PID` do not work \
+         in it as in another shell (docs/known-gaps.md); add a shell to the environment to use \
+         that instead",
         super::sh::UPSTREAM,
         super::sh::VERSION
     )

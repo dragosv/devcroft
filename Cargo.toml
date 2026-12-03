@@ -140,9 +140,9 @@ uu_nohup = "=0.13.0"
 # Its shell (`src/runtime/sh.rs`, `embed-brush-runtime`), where an environment
 # has none. Pinned for the same reason. `minimal` is line input and nothing
 # else: no line editor.
-brush-core = "=0.5.0"
-brush-builtins = "=0.2.0"
-brush-interactive = { version = "=0.4.0", default-features = false, features = ["minimal"] }
+brush-core = "=0.6.0"
+brush-builtins = "=0.3.0"
+brush-interactive = { version = "=0.5.0", default-features = false, features = ["minimal"] }
 
 [build-dependencies]
 # The macOS exec-redirect library (`build.rs`); already in the lock.
@@ -153,6 +153,6 @@ cc = "1.4"
 # Both are already in the tree through `nono-proxy`, so neither adds a crate.
 rcgen = "0.14"
 rustls = "0.23"
-brush-shell = "0.4.0"
+brush-shell = "0.5.0"
 # `uu_echo`, `uu_pwd` and `uu_sleep` for `examples/test-row-sh.rs` come from
 # `[dependencies]` since `add-own-userland` linked the runtime in.

@@ -20,7 +20,7 @@ pub const NAME: &str = "sh";
 /// The pinned upstream, part of the generation.
 pub const UPSTREAM: &str = "brush";
 /// `brush-core`'s version, as `Cargo.toml` pins it.
-pub const VERSION: &str = "0.5.0";
+pub const VERSION: &str = "0.6.0";
 
 /// One invocation's arguments.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -264,14 +264,16 @@ impl CommandInput {
 }
 
 impl brush_interactive::InputBackend for CommandInput {
-    fn read_line(
+    // Async since brush-interactive 0.5. Reading stdin stays blocking, so it
+    // runs in `block_in_place`; the shell's lock is awaited.
+    async fn read_line(
         &mut self,
         shell: &brush_interactive::ShellRef<impl brush_core::ShellExtensions>,
         prompt: brush_interactive::InteractivePrompt,
     ) -> Result<brush_interactive::ReadResult, brush_interactive::ShellError> {
         use brush_interactive::{ReadResult, ShellError};
         self.prompt(&prompt.prompt);
-        let mut input = Self::line().map_err(ShellError::InputError)?;
+        let mut input = tokio::task::block_in_place(Self::line).map_err(ShellError::InputError)?;
         if input.is_empty() {
             return Ok(ReadResult::Eof);
         }
@@ -279,15 +281,13 @@ impl brush_interactive::InputBackend for CommandInput {
             // A line ending in `\\` goes on, which the parser does not say.
             let body = input.strip_suffix('\n').unwrap_or(&input);
             let escapes = body.len() - body.trim_end_matches('\\').len();
-            let complete = escapes % 2 == 0
-                && tokio::task::block_in_place(|| {
-                    !is_incomplete(&shell.blocking_lock().parse_string(input.clone()))
-                });
+            let complete =
+                escapes % 2 == 0 && !is_incomplete(&shell.lock().await.parse_string(input.clone()));
             if complete {
                 return Ok(ReadResult::Input(input));
             }
             self.prompt(&prompt.continuation_prompt);
-            let more = Self::line().map_err(ShellError::InputError)?;
+            let more = tokio::task::block_in_place(Self::line).map_err(ShellError::InputError)?;
             if more.is_empty() {
                 // Ended inside a command: the parser says what is missing.
                 return Ok(ReadResult::Input(input));

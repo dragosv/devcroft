@@ -4,7 +4,7 @@ devcroft is distributed under Apache-2.0 (see `LICENSE-APACHE` and `NOTICE`). A 
 
 **Generated file — do not edit by hand.** Regenerate with `python3 scripts/gen-third-party-licenses.py` after any `Cargo.lock` change. Scope is normal dependencies only; dev- and build-dependencies are excluded because they are not present in a shipped binary.
 
-572 dependencies, 128 distinct license texts.
+566 dependencies, 128 distinct license texts.
 
 ## Dependencies
 
@@ -84,18 +84,19 @@ devcroft is distributed under Apache-2.0 (see `LICENSE-APACHE` and `NOTICE`). A 
 | `blowfish` | 0.10.0 | MIT OR Apache-2.0 | [a9040321c3712d8f](#license-text-a9040321c3712d8f) |
 | `bon` | 3.9.3 | MIT OR Apache-2.0 | [62c7a1e35f564068](#license-text-62c7a1e35f564068) |
 | `bon-macros` | 3.9.3 | MIT OR Apache-2.0 | [62c7a1e35f564068](#license-text-62c7a1e35f564068) |
-| `brush-builtins` | 0.2.0 | MIT | [1c2618836a777ebc](#license-text-1c2618836a777ebc) |
-| `brush-core` | 0.5.0 | MIT | [1c2618836a777ebc](#license-text-1c2618836a777ebc) |
-| `brush-interactive` | 0.4.0 | MIT | [1c2618836a777ebc](#license-text-1c2618836a777ebc) |
-| `brush-parser` | 0.4.0 | MIT | [1c2618836a777ebc](#license-text-1c2618836a777ebc) |
+| `brush-builtins` | 0.3.0 | MIT | [1c2618836a777ebc](#license-text-1c2618836a777ebc) |
+| `brush-core` | 0.6.0 | MIT | [1c2618836a777ebc](#license-text-1c2618836a777ebc) |
+| `brush-interactive` | 0.5.0 | MIT | [1c2618836a777ebc](#license-text-1c2618836a777ebc) |
+| `brush-parser` | 0.5.0 | MIT | [1c2618836a777ebc](#license-text-1c2618836a777ebc) |
+| `brush-winnow-args-adapter` | 0.1.0 | MIT | [1c2618836a777ebc](#license-text-1c2618836a777ebc) |
 | `bstr` | 1.13.1 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `bytecount` | 0.6.9 | Apache-2.0/MIT | [c6596eb7be8581c1](#license-text-c6596eb7be8581c1) |
 | `byteorder` | 1.5.0 | Unlicense OR MIT | [0f96a83840e146e4](#license-text-0f96a83840e146e4) |
 | `bytes` | 1.12.1 | MIT | [45f522cacecb1023](#license-text-45f522cacecb1023) |
 | `bytes-utils` | 0.1.4 | Apache-2.0/MIT | [a60eea8175145316](#license-text-a60eea8175145316) |
-| `cached` | 0.59.0 | MIT | [8e65cf73127700ff](#license-text-8e65cf73127700ff) |
-| `cached_proc_macro` | 0.27.0 | MIT | [8e65cf73127700ff](#license-text-8e65cf73127700ff) |
-| `cached_proc_macro_types` | 0.1.1 | MIT | [8e65cf73127700ff](#license-text-8e65cf73127700ff) |
+| `cached` | 2.0.2 | MIT | [8e65cf73127700ff](#license-text-8e65cf73127700ff) |
+| `cached_proc_macro` | 2.0.0 | MIT | [8e65cf73127700ff](#license-text-8e65cf73127700ff) |
+| `cached_proc_macro_types` | 1.0.0 | MIT | [8e65cf73127700ff](#license-text-8e65cf73127700ff) |
 | `calendrical_calculations` | 0.2.4 | Apache-2.0 | [192ea857d1bff2b8](#license-text-192ea857d1bff2b8) |
 | `cbc` | 0.2.1 | MIT OR Apache-2.0 | [a9040321c3712d8f](#license-text-a9040321c3712d8f) |
 | `cfg-if` | 1.0.4 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
@@ -104,7 +105,6 @@ devcroft is distributed under Apache-2.0 (see `LICENSE-APACHE` and `NOTICE`). A 
 | `cipher` | 0.5.2 | MIT OR Apache-2.0 | [a9040321c3712d8f](#license-text-a9040321c3712d8f) |
 | `clap` | 4.6.6 | MIT OR Apache-2.0 | [c6596eb7be8581c1](#license-text-c6596eb7be8581c1) |
 | `clap_builder` | 4.6.6 | MIT OR Apache-2.0 | [c6596eb7be8581c1](#license-text-c6596eb7be8581c1) |
-| `clap_derive` | 4.6.4 | MIT OR Apache-2.0 | [c6596eb7be8581c1](#license-text-c6596eb7be8581c1) |
 | `clap_lex` | 1.1.0 | MIT OR Apache-2.0 | [c6596eb7be8581c1](#license-text-c6596eb7be8581c1) |
 | `cmov` | 0.5.4 | Apache-2.0 OR MIT | [cfc7749b96f63bd3](#license-text-cfc7749b96f63bd3) |
 | `cms` | 0.2.3 | Apache-2.0 OR MIT | [c6596eb7be8581c1](#license-text-c6596eb7be8581c1) |
@@ -169,7 +169,7 @@ devcroft is distributed under Apache-2.0 (see `LICENSE-APACHE` and `NOTICE`). A 
 | `errno` | 0.3.14 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `event-listener` | 5.4.2 | Apache-2.0 OR MIT | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `event-listener-strategy` | 0.5.4 | Apache-2.0 OR MIT | [a60eea8175145316](#license-text-a60eea8175145316) |
-| `fancy-regex` | 0.17.0 | MIT | [3bc70e239e912727](#license-text-3bc70e239e912727) |
+| `fancy-regex` | 0.20.2 | MIT | [3bc70e239e912727](#license-text-3bc70e239e912727) |
 | `fastrand` | 2.5.0 | Apache-2.0 OR MIT | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `ff` | 0.14.0 | MIT/Apache-2.0 | [3708458dee7f359a](#license-text-3708458dee7f359a) |
 | `filetime` | 0.2.30 | MIT/Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
@@ -257,13 +257,11 @@ devcroft is distributed under Apache-2.0 (see `LICENSE-APACHE` and `NOTICE`). A 
 | `inotify` | 0.11.5 | ISC | [7f78b31de4e7a3e2](#license-text-7f78b31de4e7a3e2) |
 | `inotify-sys` | 0.1.8 | ISC | [f68878c9ca61b25d](#license-text-f68878c9ca61b25d) |
 | `inout` | 0.2.2 | MIT OR Apache-2.0 | [a9040321c3712d8f](#license-text-a9040321c3712d8f) |
-| `insta` | 1.48.0 | Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `internal-russh-num-bigint` | 0.5.0 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `intl-memoizer` | 0.5.3 | Apache-2.0 OR MIT | [5db2b182453ff32e](#license-text-5db2b182453ff32e) |
 | `intl_pluralrules` | 7.0.2 | Apache-2.0/MIT | [c6596eb7be8581c1](#license-text-c6596eb7be8581c1) |
 | `ipnet` | 2.12.2 | MIT OR Apache-2.0 | [87d9feb9238c6bd8](#license-text-87d9feb9238c6bd8) |
 | `is_terminal_polyfill` | 1.70.2 | MIT OR Apache-2.0 | [c6596eb7be8581c1](#license-text-c6596eb7be8581c1) |
-| `itertools` | 0.14.0 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `itertools` | 0.15.0 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `itoa` | 1.0.18 | MIT OR Apache-2.0 | [62c7a1e35f564068](#license-text-62c7a1e35f564068) |
 | `jiff` | 0.2.46 | Unlicense OR MIT | [0f96a83840e146e4](#license-text-0f96a83840e146e4) |
@@ -335,10 +333,6 @@ devcroft is distributed under Apache-2.0 (see `LICENSE-APACHE` and `NOTICE`). A 
 | `pem-rfc7468` | 0.7.0 | Apache-2.0 OR MIT | [a9040321c3712d8f](#license-text-a9040321c3712d8f) |
 | `pem-rfc7468` | 1.0.0 | Apache-2.0 OR MIT | [a9040321c3712d8f](#license-text-a9040321c3712d8f) |
 | `percent-encoding` | 2.3.2 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
-| `pest` | 2.9.0 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
-| `pest_derive` | 2.9.0 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
-| `pest_generator` | 2.9.0 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
-| `pest_meta` | 2.9.0 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `phf` | 0.11.3 | MIT | [0ab4d106b6faac07](#license-text-0ab4d106b6faac07) |
 | `phf_shared` | 0.11.3 | MIT | [0ab4d106b6faac07](#license-text-0ab4d106b6faac07) |
 | `pin-project` | 1.1.13 | Apache-2.0 OR MIT | [0d542e0c8804e39a](#license-text-0d542e0c8804e39a) |
@@ -431,7 +425,6 @@ devcroft is distributed under Apache-2.0 (see `LICENSE-APACHE` and `NOTICE`). A 
 | `sigstore-types` | 0.15.1 | Apache-2.0 | [c6596eb7be8581c1](#license-text-c6596eb7be8581c1) |
 | `sigstore-verify` | 0.15.1 | Apache-2.0 | [c6596eb7be8581c1](#license-text-c6596eb7be8581c1) |
 | `simd-adler32` | 0.3.10 | MIT | [42a35170233e83e1](#license-text-42a35170233e83e1) |
-| `similar` | 2.7.0 | Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `siphasher` | 1.0.3 | MIT/Apache-2.0 | [c962ee4d1d05ddc1](#license-text-c962ee4d1d05ddc1) |
 | `slab` | 0.4.12 | MIT | [8ce0830173fdac60](#license-text-8ce0830173fdac60) |
 | `smallvec` | 1.15.2 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
@@ -485,7 +478,6 @@ devcroft is distributed under Apache-2.0 (see `LICENSE-APACHE` and `NOTICE`). A 
 | `try-lock` | 0.2.5 | MIT | [c816a0749cdc6bf0](#license-text-c816a0749cdc6bf0) |
 | `type-map` | 0.5.1 | MIT/Apache-2.0 | [00fb0b04768f2584](#license-text-00fb0b04768f2584) |
 | `typenum` | 1.20.1 | MIT OR Apache-2.0 | [516b24e051bf5630](#license-text-516b24e051bf5630) |
-| `ucd-trie` | 0.1.7 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `unic-langid` | 0.9.6 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `unic-langid-impl` | 0.9.6 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `unicode-ident` | 1.0.24 | (MIT OR Apache-2.0) AND Unicode-3.0 | [62c7a1e35f564068](#license-text-62c7a1e35f564068) |
@@ -541,10 +533,10 @@ devcroft is distributed under Apache-2.0 (see `LICENSE-APACHE` and `NOTICE`). A 
 | `uu_uniq` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_wc` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_yes` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
+| `uucore` | 0.12.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uucore` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
-| `uucore` | 0.8.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
+| `uucore_procs` | 0.12.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uucore_procs` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
-| `uucore_procs` | 0.8.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uuid` | 1.26.0 | Apache-2.0 OR MIT | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `uutils_term_grid` | 0.8.1 | MIT | [df8d11b64ecce43b](#license-text-df8d11b64ecce43b) |
 | `uzers` | 0.12.2 | MIT | [0505466d887ac537](#license-text-0505466d887ac537) |
@@ -554,6 +546,8 @@ devcroft is distributed under Apache-2.0 (see `LICENSE-APACHE` and `NOTICE`). A 
 | `web-time` | 1.1.0 | MIT OR Apache-2.0 | [54a744942eb3fa63](#license-text-54a744942eb3fa63) |
 | `webpki-roots` | 1.0.12 | CDLA-Permissive-2.0 | [e271993808fec50a](#license-text-e271993808fec50a) |
 | `winnow` | 1.0.4 | MIT | [cb5aedb296c5246d](#license-text-cb5aedb296c5246d) |
+| `winnow-args` | 0.6.7 | MIT OR Apache-2.0 | [62c7a1e35f564068](#license-text-62c7a1e35f564068) |
+| `winnow-args-derive` | 0.6.7 | MIT OR Apache-2.0 | [62c7a1e35f564068](#license-text-62c7a1e35f564068) |
 | `wnaf` | 0.14.0 | Apache-2.0 OR MIT | [a9040321c3712d8f](#license-text-a9040321c3712d8f) |
 | `write16` | 1.0.0 | Apache-2.0 OR MIT | [cfc7749b96f63bd3](#license-text-cfc7749b96f63bd3) |
 | `writeable` | 0.6.4 | Unicode-3.0 | [f367c1b8e1aa2624](#license-text-f367c1b8e1aa2624) |
@@ -2006,7 +2000,7 @@ SOFTWARE.
 
 ### License text 1c2618836a777ebc
 
-Applies to: `brush-builtins`, `brush-core`, `brush-interactive`, `brush-parser`
+Applies to: `brush-builtins`, `brush-core`, `brush-interactive`, `brush-parser`, `brush-winnow-args-adapter`
 
 ```
 MIT License
@@ -5288,7 +5282,7 @@ Applies to: `fluent`, `fluent-bundle`, `fluent-syntax`, `intl-memoizer`
 
 ### License text 62c7a1e35f564068
 
-Applies to: `allocator-api2`, `anyhow`, `async-trait`, `bon`, `bon-macros`, `color-print`, `color-print-proc-macro`, `indenter`, `inherent`, `itoa`, `libc`, `normalize-path`, and 19 more
+Applies to: `allocator-api2`, `anyhow`, `async-trait`, `bon`, `bon-macros`, `color-print`, `color-print-proc-macro`, `indenter`, `inherent`, `itoa`, `libc`, `normalize-path`, and 21 more
 
 ```
                               Apache License
@@ -9322,7 +9316,7 @@ express Statement of Purpose.
 
 ### License text a60eea8175145316
 
-Applies to: `ahash`, `arc-swap`, `arrayvec`, `asn1-rs`, `asn1-rs-derive`, `async-channel`, `async-executor`, `async-io`, `async-lock`, `async-process`, `async-signal`, `async-task`, and 103 more
+Applies to: `ahash`, `arc-swap`, `arrayvec`, `asn1-rs`, `asn1-rs-derive`, `async-channel`, `async-executor`, `async-io`, `async-lock`, `async-process`, `async-signal`, `async-task`, and 95 more
 
 ```
                               Apache License
@@ -11261,7 +11255,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### License text c6596eb7be8581c1
 
-Applies to: `anstream`, `anstyle`, `anstyle-parse`, `anstyle-query`, `asn1-rs-impl`, `bytecount`, `clap`, `clap_builder`, `clap_derive`, `clap_lex`, `cms`, `colorchoice`, and 33 more
+Applies to: `anstream`, `anstyle`, `anstyle-parse`, `anstyle-query`, `asn1-rs-impl`, `bytecount`, `clap`, `clap_builder`, `clap_lex`, `cms`, `colorchoice`, `crc32fast`, and 32 more
 
 ```
                                  Apache License
