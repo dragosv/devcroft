@@ -23,13 +23,14 @@ When starting or recreating a sandbox, explicit and automatic startup SHALL load
 ### Requirement: A failure after teardown says what was lost
 When a recreation fails after the old keeper or proxy was stopped, for example
 during provider resolution, `up` SHALL say that the sandbox is now down and
-SHALL keep the previously recorded state in `Meta`. It SHALL name the command
-that starts that recorded state again, and SHALL NOT claim a rollback it did not
-perform.
+SHALL keep the previously recorded state in `Meta`. It SHALL name `devcroft up`
+as the way back once the cause is fixed, and SHALL NOT claim a rollback it did
+not perform. A failure in the preflight, before teardown, SHALL NOT print
+this.
 
 #### Scenario: Provider fails during recreation
 - **WHEN** a healthy sandbox is recreated and provider resolution then fails
-- **THEN** `up` fails at layer `provider`, says the sandbox is down, and names `devcroft up` to start the recorded state again
+- **THEN** `up` fails at layer `provider`, says the sandbox is down and its previous state is still recorded, and names `devcroft up` for after the cause is fixed
 
 ### Requirement: rm runs in the lifecycle critical section
 `rm` SHALL read the sandbox's `Meta` and remove its state while holding that

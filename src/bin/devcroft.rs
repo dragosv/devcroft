@@ -322,9 +322,9 @@ fn cli_exec(args: &[String]) -> i32 {
         },
     };
 
-    if !no_up && let Err(msg) = maybe_auto_up(&sandbox_name, &cwd) {
+    if !no_up && let Err((msg, code)) = maybe_auto_up(&sandbox_name, &cwd) {
         eprintln!("devcroft exec: {msg}");
-        return 3; // environment/provider layer, per CLAUDE.md's error contract
+        return code;
     }
 
     // No path remapping between host and sandbox (design.md decision 5:
@@ -376,9 +376,9 @@ fn cli_shell(args: &[String]) -> i32 {
         },
     };
 
-    if !no_up && let Err(msg) = maybe_auto_up(&sandbox_name, &cwd) {
+    if !no_up && let Err((msg, code)) = maybe_auto_up(&sandbox_name, &cwd) {
         eprintln!("devcroft shell: {msg}");
-        return 3; // environment/provider layer, per CLAUDE.md's error contract
+        return code;
     }
 
     let req = devcroft::exec::ShellRequest {
@@ -467,9 +467,9 @@ fn cli_proxy(args: &[String]) -> i32 {
         return 3;
     }
 
-    if !no_up && let Err(msg) = maybe_auto_up(&sandbox_name, &cwd) {
+    if !no_up && let Err((msg, code)) = maybe_auto_up(&sandbox_name, &cwd) {
         eprintln!("devcroft proxy: {msg}");
-        return 3; // environment/provider layer, per CLAUDE.md's error contract
+        return code;
     }
 
     match devcroft::ssh::proxy(&sandbox_name) {
@@ -2864,14 +2864,7 @@ fn cli_up(args: &[String]) -> i32 {
         }
         Err(e) => {
             eprintln!("devcroft up: {e}");
-            match e {
-                devcroft::lifecycle::UpError::State(_) => 1,
-                devcroft::lifecycle::UpError::Policy(_)
-                | devcroft::lifecycle::UpError::Config(_) => 2,
-                devcroft::lifecycle::UpError::Provider(_) => 3,
-                devcroft::lifecycle::UpError::Backend(_) => 4,
-                devcroft::lifecycle::UpError::Keeper(_) | devcroft::lifecycle::UpError::Ssh(_) => 5,
-            }
+            up_error_code(&e)
         }
     }
 }
@@ -3925,9 +3918,9 @@ fn cli_ssh(args: &[String]) -> i32 {
         eprintln!("devcroft ssh: {e}");
         return 3;
     }
-    if !no_up && let Err(msg) = maybe_auto_up(&sandbox_name, &cwd) {
+    if !no_up && let Err((msg, code)) = maybe_auto_up(&sandbox_name, &cwd) {
         eprintln!("devcroft ssh: {msg}");
-        return 3;
+        return code;
     }
     let (identity, _) = match devcroft::lifecycle::client_key_paths() {
         Ok(paths) => paths,
@@ -4969,6 +4962,20 @@ fn stdout_is_tty() -> bool {
     unsafe { libc::isatty(libc::STDOUT_FILENO) != 0 }
 }
 
+/// The error contract's exit code for an `up` failure, shared by explicit
+/// `up` and auto-up (`validate-before-recreate`): 1 state, 2 config or
+/// policy, 3 provider, 4 backend, 5 keeper or ssh.
+fn up_error_code(e: &devcroft::lifecycle::UpError) -> i32 {
+    use devcroft::lifecycle::UpError;
+    match e {
+        UpError::State(_) => 1,
+        UpError::Policy(_) | UpError::Config(_) => 2,
+        UpError::Provider(_) => 3,
+        UpError::Backend(_) => 4,
+        UpError::Keeper(_) | UpError::Ssh(_) => 5,
+    }
+}
+
 /// Auto-up convenience (exec spec, task 5.3): if `sandbox_name` isn't
 /// healthy, brings it up before the caller proceeds, printing a line
 /// first so its output precedes whatever `exec`/`shell` streams next
@@ -4978,12 +4985,21 @@ fn stdout_is_tty() -> bool {
 /// `exec`/`shell` to fail with their own "not running" error afterward,
 /// same as before this existed. Only an attempted-and-failed `up` is
 /// reported as an error here.
-fn maybe_auto_up(sandbox_name: &str, cwd: &std::path::Path) -> Result<(), String> {
-    let paths = devcroft::lifecycle::StatePaths::new(sandbox_name)
-        .map_err(|e| format!("resolving state paths for '{sandbox_name}': {e}"))?;
+///
+/// It starts a down sandbox with the same user configuration as explicit
+/// `up` (credentials, brokers, tooling layer), and its error carries the
+/// error contract's exit code rather than a fixed one
+/// (`validate-before-recreate`).
+fn maybe_auto_up(sandbox_name: &str, cwd: &std::path::Path) -> Result<(), (String, i32)> {
+    let paths = devcroft::lifecycle::StatePaths::new(sandbox_name).map_err(|e| {
+        (
+            format!("resolving state paths for '{sandbox_name}': {e}"),
+            1,
+        )
+    })?;
     let healthy = matches!(
         devcroft::lifecycle::health(&paths)
-            .map_err(|e| format!("checking '{sandbox_name}' health: {e}"))?,
+            .map_err(|e| (format!("checking '{sandbox_name}' health: {e}"), 1))?,
         devcroft::lifecycle::Health::Healthy(_)
     );
     if healthy {
@@ -5001,14 +5017,34 @@ fn maybe_auto_up(sandbox_name: &str, cwd: &std::path::Path) -> Result<(), String
         return Ok(());
     }
 
+    // The same user configuration explicit `up` reads, so a credential or
+    // broker it needs is checked (and refused) the same way.
+    let config = devcroft::config::load_user_config()
+        .map_err(|e| (format!("starting sandbox '{sandbox_name}': config: {e}"), 2))?;
+    let tools = devcroft::tooling::select(None, &config).map_err(|e| {
+        (
+            format!("starting sandbox '{sandbox_name}': provider: {e}"),
+            3,
+        )
+    })?;
     eprintln!("devcroft: sandbox '{sandbox_name}' is not up; starting it...");
     devcroft::lifecycle::up(
         &manifest,
         &project_root,
-        &devcroft::lifecycle::UpOptions::default(),
+        &devcroft::lifecycle::UpOptions {
+            tools: tools.as_ref(),
+            credentials: &config.credentials,
+            brokers: &config.brokers,
+            ..devcroft::lifecycle::UpOptions::default()
+        },
     )
     .map(|_| ())
-    .map_err(|e| format!("starting sandbox '{sandbox_name}': {e}"))
+    .map_err(|e| {
+        (
+            format!("starting sandbox '{sandbox_name}': {e}"),
+            up_error_code(&e),
+        )
+    })
 }
 
 /// Runs post-restriction, inside the boundary `nono wrap` just applied

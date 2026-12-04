@@ -225,6 +225,22 @@ pub fn up_with_provider(
         .transpose()
         .map_err(UpError::Provider)?;
     let outcome = up_locked(manifest, project_root, opts, provider, &paths);
+    // A recreation that failed after its teardown leaves the sandbox down,
+    // with the previous `Meta` still recorded. Say so instead of implying
+    // nothing changed; no rollback is claimed (`validate-before-recreate`).
+    // A failure in the preflight leaves the keeper healthy and says nothing.
+    if outcome.is_err()
+        && opts.recreate
+        && paths.meta.exists()
+        && !matches!(state::health(&paths), Ok(Health::Healthy(_)))
+    {
+        eprintln!(
+            "devcroft: sandbox '{}' is now down: the recreation failed after its keeper \
+             was stopped; its previous state is still recorded; fix the error above and \
+             run `devcroft up`",
+            manifest.sandbox.name
+        );
+    }
     drop(artifact_lease);
     if let Some(name) = store_provider {
         crate::provider::artifacts::sweep(name).map_err(UpError::Provider)?;
@@ -237,6 +253,35 @@ pub fn up_with_provider(
         lock.remove();
     }
     outcome
+}
+
+/// The startup checks that need only the manifest, the user configuration
+/// and this shell (`validate-before-recreate`): run before anything is torn
+/// down, resolved or created, so a missing credential leaves a working
+/// sandbox running. Not run on the `AlreadyUp` path, which needs none of
+/// them.
+///
+/// A requested credential the manifest also sets in `[env.vars]` is refused:
+/// one is a committed literal, the other the user's secret, and which wins
+/// is not something either reader should have to guess (the same rule
+/// `config::parse` applies within one manifest).
+fn preflight(manifest: &Manifest, opts: &UpOptions) -> Result<(), UpError> {
+    for name in opts.credentials {
+        if manifest.env.vars.contains_key(name) {
+            return Err(UpError::Config(format!(
+                "`{name}` is requested by your `[credentials] env` and also set by this \
+                 project's `[env.vars]`; one is your secret and the other a committed value \
+                 — remove it from whichever you did not mean"
+            )));
+        }
+        if std::env::var_os(name).is_none() {
+            return Err(UpError::Config(format!(
+                "`{name}` is requested by your `[credentials] env` but is not set in this \
+                 shell; set it, or remove it from your user configuration"
+            )));
+        }
+    }
+    check_brokers(manifest, opts.brokers)
 }
 
 /// `up_with_provider`'s body, run with the lifecycle lock held.
@@ -325,6 +370,9 @@ fn up_locked(
         .as_ref()
         .is_some_and(|meta| meta.local_temp.is_some());
     let outcome = if opts.recreate {
+        // Before anything stops: a check that fails here leaves the running
+        // keeper, proxy and sessions as they were (`validate-before-recreate`).
+        preflight(manifest, opts)?;
         // `terminate_and_wait` reads and identity-verifies each pidfile
         // itself (`is_same_process` — a resurrected unrelated process
         // must never be signaled on the strength of a bare pid number
@@ -356,6 +404,7 @@ fn up_locked(
         match state::health(paths)? {
             Health::Healthy(_) => return Ok(UpOutcome::AlreadyUp),
             Health::Stale(_) => {
+                preflight(manifest, opts)?;
                 // The proxy outlives a crashed keeper — it is a separate
                 // process with its own pidfile — and `clear_runtime_state`
                 // only *forgets* it (its own comment says the kill happens
@@ -370,7 +419,10 @@ fn up_locked(
                 state::clear_runtime_state(paths)?;
                 UpOutcome::Recovered
             }
-            Health::None => UpOutcome::Started,
+            Health::None => {
+                preflight(manifest, opts)?;
+                UpOutcome::Started
+            }
         }
     };
 
@@ -429,28 +481,6 @@ fn up_locked(
     let env_fingerprint = provider
         .fingerprint(project_root)
         .map_err(UpError::Provider)?;
-
-    // The user's credential requests, checked here so a missing one fails
-    // before any state exists. A name the manifest also sets in `[env.vars]`
-    // is refused: one is a committed literal, the other the user's secret,
-    // and which wins is not something either reader should have to guess
-    // (the same rule `config::parse` applies within one manifest).
-    for name in opts.credentials {
-        if manifest.env.vars.contains_key(name) {
-            return Err(UpError::Config(format!(
-                "`{name}` is requested by your `[credentials] env` and also set by this \
-                 project's `[env.vars]`; one is your secret and the other a committed value \
-                 — remove it from whichever you did not mean"
-            )));
-        }
-        if std::env::var_os(name).is_none() {
-            return Err(UpError::Config(format!(
-                "`{name}` is requested by your `[credentials] env` but is not set in this \
-                 shell; set it, or remove it from your user configuration"
-            )));
-        }
-    }
-    check_brokers(manifest, opts.brokers)?;
 
     // The user's tooling layer, host-side in the same trusted phase and
     // before any state exists, so a layer that cannot be used fails `up` the

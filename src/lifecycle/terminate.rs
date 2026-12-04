@@ -56,52 +56,55 @@ pub fn down(sandbox_name: &str) -> Result<(), TerminateError> {
 /// which may hold another sandbox's artifacts.
 pub fn rm(sandbox_name: &str) -> Result<(), TerminateError> {
     let paths = StatePaths::new(sandbox_name)?;
-    // Read before the state dir goes away: `meta.json` is the only
-    // record of which project root this sandbox belongs to.
-    let project_root = state::read_meta(&paths.meta)
-        .ok()
-        .flatten()
-        .map(|meta| meta.project_root);
-    rm_at(&paths)?;
-    if let Some(root) = project_root {
-        let artifacts = crate::services::artifact_dir(Path::new(&root), sandbox_name);
-        match std::fs::remove_dir_all(&artifacts) {
-            Ok(()) => {}
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
-        // Derived flox environments (`sandbox-provisioning` P2d) are
-        // content-addressed and **shared** between sandboxes on one
-        // project root, so they are not this sandbox's to delete while
-        // another might still be using one: a running sandbox's `PATH`
-        // points into it, and removing it would break that sandbox
-        // mid-flight. They are removed only once nothing else remains —
-        // the same last-one-out rule the shared parent already follows,
-        // extended to cover a cache that would otherwise survive forever
-        // and, by keeping the parent non-empty, prevent it being cleaned
-        // up at all.
-        let shared = Path::new(&root).join(crate::services::ARTIFACT_DIR);
-        if let Ok(entries) = std::fs::read_dir(&shared) {
-            let remaining: Vec<_> = entries.filter_map(Result::ok).collect();
-            let only_derived = remaining.iter().all(|e| {
-                e.file_name()
-                    .to_string_lossy()
-                    .starts_with(crate::provider::DERIVED_ENV_PREFIX)
-            });
-            if only_derived {
-                for entry in remaining {
-                    let _ = std::fs::remove_dir_all(entry.path());
-                }
-            }
-        }
-        // Best-effort: succeeds only while empty, so the last sandbox
-        // out takes the shared parent with it and any other sandbox's
-        // artifacts keep it alive.
-        let _ = std::fs::remove_dir(shared);
-    }
+    rm_at(&paths, sandbox_name)?;
+    // After the lifecycle lock is released: each sweep takes its store's
+    // lock exclusively, so no `up` sits between acquiring an object and
+    // recording it, and this sandbox's `Meta` is already gone.
     for provider in crate::provider::artifacts::STORE_PROVIDERS {
         crate::provider::artifacts::sweep(provider).map_err(|e| io::Error::other(e.to_string()))?;
     }
+    Ok(())
+}
+
+/// The project root's artifacts for `sandbox_name`, and the shared derived
+/// environments once nothing else remains. Called with the lifecycle lock
+/// held, so a concurrent `up` of the same sandbox cannot recreate them in
+/// between and lose them (`validate-before-recreate`).
+fn remove_project_artifacts(root: &str, sandbox_name: &str) -> Result<(), TerminateError> {
+    let artifacts = crate::services::artifact_dir(Path::new(root), sandbox_name);
+    match std::fs::remove_dir_all(&artifacts) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    // Derived flox environments (`sandbox-provisioning` P2d) are
+    // content-addressed and **shared** between sandboxes on one
+    // project root, so they are not this sandbox's to delete while
+    // another might still be using one: a running sandbox's `PATH`
+    // points into it, and removing it would break that sandbox
+    // mid-flight. They are removed only once nothing else remains —
+    // the same last-one-out rule the shared parent already follows,
+    // extended to cover a cache that would otherwise survive forever
+    // and, by keeping the parent non-empty, prevent it being cleaned
+    // up at all.
+    let shared = Path::new(root).join(crate::services::ARTIFACT_DIR);
+    if let Ok(entries) = std::fs::read_dir(&shared) {
+        let remaining: Vec<_> = entries.filter_map(Result::ok).collect();
+        let only_derived = remaining.iter().all(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(crate::provider::DERIVED_ENV_PREFIX)
+        });
+        if only_derived {
+            for entry in remaining {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+    // Best-effort: succeeds only while empty, so the last sandbox
+    // out takes the shared parent with it and any other sandbox's
+    // artifacts keep it alive.
+    let _ = std::fs::remove_dir(shared);
     Ok(())
 }
 
@@ -126,14 +129,24 @@ fn down_at(paths: &StatePaths) -> Result<(), TerminateError> {
     Ok(())
 }
 
-fn rm_at(paths: &StatePaths) -> Result<(), TerminateError> {
+fn rm_at(paths: &StatePaths, sandbox_name: &str) -> Result<(), TerminateError> {
     let lock = state::acquire_lifecycle_lock(&paths.lifecycle_lock)?;
+    // Read under the lock, before the state dir goes away: `meta.json` is
+    // the only record of which project root this sandbox belongs to, and a
+    // concurrent `up` cannot rewrite it while the lock is held.
+    let project_root = state::read_meta(&paths.meta)
+        .ok()
+        .flatten()
+        .map(|meta| meta.project_root);
     stop_if_running(paths)?;
     crate::runtime::local_temp::clean(&paths.root, true)?;
     match std::fs::remove_dir_all(&paths.root) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
+    }
+    if let Some(root) = project_root {
+        remove_project_artifacts(&root, sandbox_name)?;
     }
     // Last, still held: the lock lives outside `root`, in the shared data
     // dir, so removing `root` never touched it.
@@ -191,7 +204,7 @@ mod tests {
         let paths = tempdir("rm-noop");
         std::fs::write(&paths.profile, "{}").unwrap();
 
-        rm_at(&paths).unwrap();
+        rm_at(&paths, "t").unwrap();
 
         assert!(!paths.root.exists());
     }
@@ -205,7 +218,7 @@ mod tests {
         paths.lifecycle_lock = paths.root.with_extension("lock");
         std::fs::write(&paths.profile, "{}").unwrap();
 
-        rm_at(&paths).unwrap();
+        rm_at(&paths, "t").unwrap();
 
         assert!(!paths.root.exists());
         assert!(!paths.lifecycle_lock.exists(), "rm left the lock file");
@@ -253,7 +266,7 @@ mod tests {
         });
 
         let root: PathBuf = paths.root.clone();
-        rm_at(&paths).unwrap();
+        rm_at(&paths, "t").unwrap();
         reaper.join().unwrap();
 
         assert!(!state::is_process_alive(pid));
