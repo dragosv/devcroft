@@ -461,6 +461,7 @@ fn cli_shell(args: &[String]) -> i32 {
                 &vm.keeper_socket(),
                 &req,
                 session_env,
+                vm.meta.shell.as_deref(),
             ) {
                 Ok(code) => code,
                 Err(e) => {
@@ -3310,6 +3311,15 @@ fn cli_up(args: &[String]) -> i32 {
                     devcroft::vm::RuntimeKind::Native => "native".to_string(),
                 };
                 println!("devcroft: runtime: {runtime_label}");
+                if let Some(shell) = &outcome.instance.meta.shell {
+                    println!("devcroft: shell: {shell}");
+                }
+                if !outcome.instance.meta.provenance.is_empty() {
+                    println!(
+                        "devcroft: base names by name: {}",
+                        devcroft::vm::provenance_summary(&outcome.instance.meta.provenance)
+                    );
+                }
                 println!(
                     "devcroft: selected-by: {}",
                     outcome.instance.state.selection_source.describe()
@@ -3534,6 +3544,19 @@ fn print_vm_status(st: &devcroft::vm::VmLiveStatus) {
         st.instance.state.selection_source.describe()
     );
     println!("generation: {}", st.instance.state.instance_generation);
+    match &st.instance.meta.store_disk {
+        Some(disk) => println!("environment: nix flake, store {}", disk.display()),
+        None => println!("environment: bundle toolchain (not the project's provider)"),
+    }
+    if let Some(shell) = &st.instance.meta.shell {
+        println!("shell: {shell}");
+    }
+    if !st.instance.meta.provenance.is_empty() {
+        println!(
+            "base-names: {}",
+            devcroft::vm::provenance_summary(&st.instance.meta.provenance)
+        );
+    }
     println!("helper: {}", component_health_label(st.health.helper));
     println!("transport: {}", component_health_label(st.health.transport));
     match (st.health.keeper, st.uptime_secs, st.session_count) {

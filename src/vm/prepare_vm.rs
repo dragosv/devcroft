@@ -117,7 +117,9 @@ filter-syscalls = false
 accept-flake-config = false
 substituters = https://cache.nixos.org'
 "$NIXDIR/bin/nix" print-dev-env '{project}#devShells.aarch64-linux.default' \
-  --no-update-lock-file --no-write-lock-file --json
+  --no-update-lock-file --no-write-lock-file --json > /nix/.devcroft-env.json
+# Kept beside the store: the runtime VM's keeper adopts it at boot.
+/bin/busybox cat /nix/.devcroft-env.json
 "#
     )
 }

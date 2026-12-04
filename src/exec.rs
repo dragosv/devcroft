@@ -194,21 +194,24 @@ pub fn shell(sandbox_name: &str, req: &ShellRequest) -> Result<i32, ExecError> {
 /// Runs an interactive or piped shell directly against an already-verified
 /// keeper socket (used by VM transport without consulting native `StatePaths`).
 pub fn shell_on_socket(socket_path: &Path, req: &ShellRequest) -> Result<i32, ExecError> {
-    shell_on_socket_with_env(socket_path, req, BTreeMap::new())
+    shell_on_socket_with_env(socket_path, req, BTreeMap::new(), None)
 }
 
 /// Runs an interactive or piped shell directly against an already-verified
-/// keeper socket with explicit session environment overrides.
+/// keeper socket with explicit session environment overrides. `shell` is the
+/// shell the sandbox recorded at `up` (a VM guest's, resolved in the native
+/// order); without one it is `/bin/sh`.
 pub fn shell_on_socket_with_env(
     socket_path: &Path,
     req: &ShellRequest,
     env: BTreeMap<String, String>,
+    shell: Option<&str>,
 ) -> Result<i32, ExecError> {
     let size = terminal_size().unwrap_or(PtySize { rows: 24, cols: 80 });
     let interactive = unsafe { libc::isatty(libc::STDIN_FILENO) } != 0;
 
     let primary_req = SpawnRequest {
-        cmd: "/bin/sh".to_string(),
+        cmd: shell.unwrap_or("/bin/sh").to_string(),
         args: Vec::new(),
         cwd: req.cwd.clone(),
         env,

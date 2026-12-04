@@ -1,0 +1,67 @@
+[package]
+name = "devcroft-guest-runtime"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+# devcroft's base runtime for the Linux guest (`align-vm-runtime-with-native`
+# 5.1): the native binary's `src/runtime/{names,applets,sh}.rs`, with the same
+# pinned crate versions and a lockfile started from devcroft's own, so a VM
+# sandbox gets the runtime generation a native one does. Independent workspace,
+# outside devcroft's default build and published crate.
+[workspace]
+
+[dependencies]
+libc = "0.2.189"
+# As devcroft declares it: the shell runs brush on a tokio runtime.
+tokio = { version = "1.53.1", features = ["rt-multi-thread", "net", "sync", "time", "macros", "io-util", "process"] }
+uucore = "=0.13.0"
+uu_env = "=0.13.0"
+uu_ls = "=0.13.0"
+uu_cat = "=0.13.0"
+uu_cp = "=0.13.0"
+uu_mv = "=0.13.0"
+uu_rm = "=0.13.0"
+uu_mkdir = "=0.13.0"
+uu_rmdir = "=0.13.0"
+uu_ln = "=0.13.0"
+uu_touch = "=0.13.0"
+uu_head = "=0.13.0"
+uu_tail = "=0.13.0"
+uu_wc = "=0.13.0"
+uu_sort = "=0.13.0"
+uu_uniq = "=0.13.0"
+uu_cut = "=0.13.0"
+uu_tr = "=0.13.0"
+uu_echo = "=0.13.0"
+uu_printf = "=0.13.0"
+uu_test = "=0.13.0"
+uu_pwd = "=0.13.0"
+uu_true = "=0.13.0"
+uu_false = "=0.13.0"
+uu_seq = "=0.13.0"
+uu_basename = "=0.13.0"
+uu_dirname = "=0.13.0"
+uu_readlink = "=0.13.0"
+uu_realpath = "=0.13.0"
+uu_stat = "=0.13.0"
+uu_chmod = "=0.13.0"
+uu_mktemp = "=0.13.0"
+uu_tee = "=0.13.0"
+uu_date = "=0.13.0"
+uu_id = "=0.13.0"
+uu_uname = "=0.13.0"
+uu_hostname = "=0.13.0"
+uu_yes = "=0.13.0"
+uu_sleep = "=0.13.0"
+uu_nohup = "=0.13.0"
+# Its shell (`src/runtime/sh.rs`, `embed-brush-runtime`), where an environment
+# has none. Pinned for the same reason. `minimal` is line input and nothing
+# else: no line editor.
+brush-core = "=0.5.0"
+brush-builtins = "=0.2.0"
+brush-interactive = { version = "=0.4.0", default-features = false, features = ["minimal"] }
+
+[profile.release]
+strip = true
