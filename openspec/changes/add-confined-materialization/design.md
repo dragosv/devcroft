@@ -1,0 +1,279 @@
+## Context
+
+mise and pixi are devcroft's artifact-tier providers. Each materializes an
+immutable object in a shared store (`src/provider/artifacts.rs`), keyed by
+recipe and referenced from each sandbox's `Meta`. Today both installers run
+**on the host, unconfined**, at `up`:
+
+- `src/provider/mise.rs` (`ADAPTER = "mise-http-2"`) runs `mise install
+  --locked` on a derived, tools-only definition with an isolated environment.
+- `src/provider/pixi.rs` (`ADAPTER = "pixi-conda-1"`) runs `pixi install
+  --locked` the same way.
+
+That is safe only while installation executes nothing it downloaded, so each
+provider admits only the backends measured to be inert:
+
+- mise admits `http:` only. Its core backends run the new runtime during
+  install (Group 0, `add-mise-provider/evidence/`).
+- pixi admits Conda only. Installing a PyPI wheel ran the environment's
+  interpreter, an sdist runs its build backend, and Conda post-link scripts
+  are refused.
+- pixi also accepts only two public hosts, because the macOS binary consults
+  the keychain whatever `HOME` says.
+
+Confined provisioning (`sandbox-provisioning`) already runs project
+activation scripts in a process that restricts itself before running
+anything (`provision_main`, `self_restrict`). That process's egress goes
+through a proxy of its own, allowing only `[provisioning.network] allow`.
+Failures are attributed to what the policy refused
+(`src/lifecycle/attribution.rs`). This change puts the installers in that
+kind of process.
+
+## Goals / Non-Goals
+
+**Goals:**
+
+- Nothing an installer downloads runs outside a boundary. This replaces "the
+  installer runs nothing it downloaded", which is what limits both providers
+  today.
+- Admit every mise backend and every pixi dependency kind. Admit authenticated
+  channels without reading a stored credential of the caller.
+- Keep the store's guarantees: objects are immutable, shared by recipe and
+  reclaimed under the store lock, and a confined installer can produce only
+  its own object.
+- Report how strongly each tool is pinned, and never call version-only pinning
+  "artifact" without saying so.
+- Admit x64 macOS, x64 glibc Linux and musl Linux, each only after a real
+  qualification row passes.
+
+**Non-Goals:**
+
+- **`mise run` and `pixi run` inside a sandbox.** Both need the host's
+  provider binary in every session, which the standard runtime never grants.
+  The binary runs only during materialization. Tasks stay unavailable inside,
+  and `doctor` says so.
+- **mise `[env]` beyond today's admitted subset.** `[env]` already runs
+  confined, rendered by devcroft. Handing it to mise itself (templates,
+  `_.python.venv`, plugin env) is a separate change.
+- **Closure-tier claims.** Both providers stay artifact tier. Packages link
+  against the host's loader and libc.
+- **New isolation strength.** Materialization gets the same boundary as
+  provisioning: accident protection on a shared kernel
+  (`docs/threat-model.md`).
+
+## Decisions
+
+### C1. Materialization is its own confined context, not provisioning's
+
+The installer runs in a new process kind, `__materialize`, built like
+`__provision`. It is a re-exec of devcroft that applies a capability plan with
+`self_restrict` before it runs the installer, and relays egress to a proxy
+started for it. It gets a policy of its own, `policy.for_materialization()`,
+rather than the activation script's. The two run different code with
+different authority:
+
+- The installer writes the object.
+- The activation script runs project code against the finished object, and
+  writes nothing to the store.
+
+`policy --render` shows it as a third context, after runtime and
+provisioning.
+
+*Alternative considered:* running the installer inside the provisioning
+process. Rejected, because the activation script would then inherit write
+access to the object it is about to activate.
+
+### C2. Filesystem: write one staging directory, read only what installing needs
+
+The materialization policy grants:
+
+- **Write:**
+  - `store/<provider>/.staging/<object-id>/`, which holds the object being
+    built, its isolated `HOME`, the cache and the state directories;
+  - a scoped `TMPDIR`.
+- **Read:**
+  - the staged byte copies of the project inputs (the derived mise
+    definition and lock; the pixi manifest, lock and project configuration);
+  - the host provider binary, resolved and recorded at `up` (origin
+    `provider:<name>`);
+  - devcroft's runtime and shell;
+  - the host loader and libc family, the same grants the runtime gets;
+  - **only if the lock has editable or path dependencies:** the project
+    directory, read-only (C5).
+- **Never granted:**
+  - the user's home, other store objects, other staging directories, `/usr/bin`
+    and the host's `PATH`;
+  - the macOS keychain services. Seatbelt denies the `mach-lookup` names of
+    the security and keychain daemons in this context, so the keychain
+    can't be reached rather than merely ignored.
+
+*Alternative considered:* granting the whole store read-write and trusting
+the installer to touch only its object. Rejected, because one confined
+install could then rewrite objects that other sandboxes run.
+
+### C3. Network: hosts derived from the lock, plus each backend's measured hosts
+
+The materialization proxy allows:
+
+1. **Every host named by a URL in the selected lock entries**, with origin
+   `materialization:<provider>`.
+2. **A fixed, measured host list per backend** for downloads the lock doesn't
+   name. Examples are `index.crates.io` and `static.crates.io` for `cargo:`,
+   and `registry.npmjs.org` for `npm:`. These come from Group 0, have origin
+   `materialization:<provider>:<backend>`, and are listed in `policy --render`.
+3. **The hosts of any `[[credentials.broker]]` entry the lock needs** (C6).
+
+Nothing else is reachable, and `[provisioning.network] allow` doesn't apply.
+A host the installer needs but isn't allowed fails with that host named, like
+a provisioning denial. Materialization egress never carries into sessions,
+the same invariant provisioning has.
+
+On Linux the process gets the route-less network namespace and reaches only
+the proxy, through its relay. On macOS Seatbelt confines it to the proxy port.
+
+*Alternative considered:* a user key, `[materialization.network] allow`.
+Deferred. The derived list is deterministic and inspectable, and a key can be
+added later if Group 0 finds a backend whose hosts can't be derived.
+
+### C4. Sealing: the host side verifies, then publishes
+
+When the installer exits 0, the host side checks the staging directory:
+
+- **No escaping links:** no symlink resolves outside the object.
+- **No special files:** no setuid or setgid bits, no device nodes.
+- **No writes elsewhere:** the staged lock and manifest copies are
+  byte-identical to the inputs.
+
+Then it removes write permission recursively, writes `complete.sha256` and
+renames the directory into place under the store lock. The rename is
+atomic. A failed or partial install never becomes visible. On failure, the
+staging directory is removed and the attributed error is reported.
+
+Because the installer runs confined, there's no "executes nothing it
+downloaded" requirement. A tool may run its own post-install step, and a
+Conda package may run its post-link script. What it can affect is limited
+to its own staging directory and the allowed hosts.
+
+### C5. Object identity
+
+The object ID hashes:
+
+- the adapter version, bumped to `mise-confined-1` and `pixi-confined-1`;
+- the staged inputs;
+- the target;
+- the installer binary's version.
+
+An object is shared by recipe as today, with one exception. When the lock has
+editable, path or VCS-in-tree dependencies (pixi's default
+`pyproject.toml` layout, or a mise tool installed from a local path), the
+canonical project root is also hashed in. That object then belongs to one
+project, because it references that project's files. The project directory is
+granted read-only, and writes go to the object, never into the project.
+
+*Alternative considered:* installing editable packages per sandbox, in a
+separate layer after sealing. Rejected for now, because it splits one
+environment across two places for `policy --render` and staleness to track.
+
+### C6. Credentials come from the broker, never from storage
+
+- **Isolation:** the installer gets an empty `HOME`, an allowlisted
+  environment with no `*_TOKEN`, `NETRC` or `PIP_*`/`UV_*` credential
+  variables, and no keychain (C2). No stored credential of the caller can
+  reach it.
+- **Authenticated hosts:** a channel, index or registry that needs
+  authentication uses an existing `[[credentials.broker]]` entry from the user
+  configuration. The materialization proxy injects the header for that host,
+  exactly as the session proxy does (`add-agent-workload` 4b). The installer
+  holds no credential, and the proxy logs failures as `requested=`.
+- **Unauthenticated failures:** a host that answers 401 or 403 without a
+  broker fails with a hint naming `[[credentials.broker]]`.
+
+### C7. Pin levels are measured per backend and reported
+
+Each backend is classified in Group 0 by what `mise.lock` or `pixi.lock`
+records:
+
+- **`bytes`:** URL and checksum for every artifact installed, transitive ones
+  included. Examples: `http:`, `aqua:`, `github:`, `conda:`, pixi Conda, and
+  pixi PyPI with hashes.
+- **`version`:** the lock pins the tool's version, but the installer resolves
+  transitive dependencies at install time. This is expected for `npm:`,
+  `cargo:` without `--locked` data, `gem:`, `go:` and plugin backends, to be
+  confirmed.
+
+A `bytes` tool keeps the artifact guarantee unchanged. A `version` tool is
+admitted, and `up` prints exactly one warning that:
+
+- names every such tool;
+- gives the reason: its dependencies aren't pinned by the lock;
+- gives the fallback: the object is reused until the lock changes or
+  `up --recreate`.
+
+`status` and `policy --render` show the pin level per tool. This follows the
+"degraded capabilities are surfaced" invariant, and avoids a third guarantee
+tier.
+
+*Alternative considered:* refusing `version` backends. Rejected, because it
+would keep support partial, and the owner asked for full support
+(2026-12-04). A visible degraded state is the project's existing answer to
+that trade. The owner can still choose to refuse them, which drops those
+backends without changing any other decision here.
+
+### C8. Targets are admitted by qualification row
+
+x64 macOS, x64 glibc Linux and musl Linux stay refused until each has a CI
+row in which:
+
+- a real project materializes confined;
+- a build passes in the sandbox;
+- a sentinel shows nothing ran on the host.
+
+Admission is a per-target list in code. `doctor` reports an unqualified
+target by name.
+
+### C9. Failure attribution and the error contract
+
+A materialization failure is layer `provider`, exit code 3. It reuses
+provisioning's attribution, so a denied path or host is named with the rule
+that decided it. The installer's output goes to the sandbox's log, and the
+message points to `devcroft logs`.
+
+## Risks / Trade-offs
+
+- **[Risk] A backend needs a host or path that can't be derived** (a plugin
+  that fetches from an arbitrary URL). → It fails closed with the host named,
+  and Group 0 records it. If it's common, a user allow key is added (C3).
+- **[Risk] macOS keychain denial breaks the installer instead of being
+  skipped.** → Group 0 measures pixi and mise with the security services
+  denied. If either hangs or aborts, its keychain use is disabled by setting
+  as well.
+- **[Risk] A source build needs a compiler the environment doesn't declare**
+  (`cargo:` without `rust`, a pixi sdist without a C compiler). → It fails
+  inside the boundary, with the missing tool named. The host's `cc` is never
+  granted.
+- **[Trade-off] Project-keyed objects aren't shared across projects.** Two
+  checkouts of one project with editable dependencies each build their own
+  object.
+- **[Trade-off] `version`-pinned tools are admitted.** Two `up`s at different
+  times can install different transitive dependencies. The warning and
+  `status` say so.
+- **[Risk] Slower cold `up`**, because of the extra re-exec and proxy. →
+  Measured in Group 0. Warm `up` is unchanged, since objects are reused.
+
+## Migration Plan
+
+- The adapter version bump changes every object ID, so existing mise and pixi
+  sandboxes are stale at their next `up` and say so. `up --recreate`
+  materializes them confined. The old objects are reclaimed by the next
+  `rm` sweep once nothing references them.
+- **Rollback:** reverting the change restores the old adapters. Objects made
+  under the new adapters are never referenced and get swept.
+
+## Open Questions
+
+- Which backends are `bytes` and which `version` (C7), for the qualified mise
+  and pixi versions. Decided by Group 0, not here.
+- Whether mise plugin backends (`asdf:`, `vfox:`) need the plugin repository
+  as an extra allowed host when it isn't in the lock. Measured in Group 0.
+- Whether a confined `mise install` needs the GitHub API for any locked
+  backend, and therefore `api.github.com` with a broker for rate limits.

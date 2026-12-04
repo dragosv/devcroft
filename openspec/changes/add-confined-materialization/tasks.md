@@ -1,0 +1,51 @@
+## 0. Measurement gate (record results in `evidence/`, on macOS ARM64 and Linux ARM64)
+
+- [ ] 0.1 For each mise backend in the env-provider spec and each pixi dependency kind, record what the lock pins: URL and checksum for every installed artifact (`bytes`), or the version only (`version`). Also record which hosts a locked install contacts beyond the lock's URLs. This fixes the C7 classification and the C3 per-backend host lists.
+- [ ] 0.2 Run `mise install --locked` and `pixi install --locked` under a draft materialization policy (staging write only, proxy egress only, empty `HOME`, keychain services denied on macOS). For each backend, record whether it succeeds, which paths and hosts are refused, and whether keychain denial makes the installer fail, hang or skip.
+- [ ] 0.3 Measure cold and warm `up` time for one mise and one pixi sample, host-side install against confined install.
+
+## 1. Confined materialization
+
+- [ ] 1.1 Add `policy.for_materialization()` with the C2 filesystem grants, the C3 host list and the keychain denial on macOS. Give every rule an origin, and add `materialization:<provider>` and `materialization:<provider>:<backend>` to the origin table in `docs/invariants.md`.
+- [ ] 1.2 Add the `__materialize` process: a re-exec that applies the plan with `self_restrict`, relays egress to a proxy started for it (with `strict_connect_auth` and `strict_filter` set), and runs the installer with an allowlisted environment.
+- [ ] 1.3 Inject `[[credentials.broker]]` headers in the materialization proxy for the hosts the lock needs. Log authentication failures as `requested=`.
+- [ ] 1.4 Add host-side sealing (C4) in `src/provider/artifacts.rs`: verify, remove write permission, record the digest, and rename atomically under the store lock. Remove a failed staging directory.
+- [ ] 1.5 Reuse `src/lifecycle/attribution.rs` for materialization failures (layer `provider`, exit 3, refused paths and hosts named, pointing to `devcroft logs`).
+- [ ] 1.6 Render the materialization context in `policy --render`, and keep `why`, `doctor` and `status` consistent with it.
+
+## 2. mise
+
+- [ ] 2.1 Switch `src/provider/mise.rs` to confined materialization and bump `ADAPTER` to `mise-confined-1`. Remove the host-side install path.
+- [ ] 2.2 Admit every backend and bare registry names resolved by the lock. Keep requiring a lock entry per selected tool, and HTTPS URLs without credentials or fragments.
+- [ ] 2.3 Admit `postinstall` and `install_env`. Keep refusing options that disable TLS verification, name a credential or point a path outside the project.
+- [ ] 2.4 Classify each tool's pin level from the 0.1 table. Print the single `up` warning for `version` tools, and show `pin:` per tool in `status` and `policy --render`.
+- [ ] 2.5 `doctor`: report the environment's or the runtime shell, never the host's `/bin/sh`. Name an unqualified target, and state that `mise run` is unavailable inside.
+
+## 3. pixi
+
+- [ ] 3.1 Switch `src/provider/pixi.rs` to confined materialization and bump `ADAPTER` to `pixi-confined-1`. Remove the host-side install path.
+- [ ] 3.2 Admit PyPI wheels and sdists, editable, path and VCS dependencies, and the project's own editable install. Hash the canonical project root into the object ID when the lock has in-tree dependencies (C5).
+- [ ] 3.3 Admit Conda post-link scripts and any HTTPS channel. Remove the two-host restriction. Keep refusing disabled TLS verification and URLs with credentials or fragments.
+- [ ] 3.4 Classify pin levels as in 2.4, and update `doctor`'s scope text.
+
+## 4. Targets
+
+- [ ] 4.1 Add CI qualification rows for x64 macOS, x64 glibc Linux and musl Linux. Each row materializes a real mise and pixi project confined, passes a build in the sandbox, and runs the sentinel suite.
+- [ ] 4.2 Admit each target in code only after its row passes. Until then, refuse it by name.
+
+## 5. Tests
+
+- [ ] 5.1 Sentinel suite: tools and packages whose executables, post-install steps, post-link scripts and build backends write a marker in the caller's home. After `up`, no marker exists, and the in-prefix writes are present.
+- [ ] 5.2 Denial tests: writing another store object, reaching an underived host and reading the caller's home are each refused and named. Each has a permitted control in the same run.
+- [ ] 5.3 Credential tests: a keychain credential for a channel host is not presented (macOS). A brokered private channel works, and its value appears nowhere in the object, log or environment.
+- [ ] 5.4 End to end: `node = "24"` through core mise, a `cargo:` tool built from source with a declared `rust`, the default pixi pyproject layout with a PyPI dependency, and the existing `http:` and Conda samples, each on macOS and Linux.
+- [ ] 5.5 Sealing tests: an escaping symlink, a setuid file and an interrupted install are never published.
+
+## 6. Amend other changes and the docs
+
+- [ ] 6.1 `add-mise-provider`: amend "Locked mise resolution", "Host-side mise sees tools only" and "Host-side materialization executes nothing it downloaded" in its env-provider spec to point to confined materialization, and update its config and cli requirements that state the `http:`-only profile.
+- [ ] 6.2 `add-pixi-provider`: amend "Strict Pixi binary materialization" and "Host-side Pixi runs isolated and executes nothing it downloaded" in its env-provider spec, and update its cli support-scope requirement.
+- [ ] 6.3 Close `add-mise-aqua-github-backends` as superseded. Its measurement gate is task 0.1, and its `doctor` shell requirement is task 2.5.
+- [ ] 6.4 Note in `add-mise-daemons` that real servers (`postgresql`, `redis`) are admitted through this change.
+- [ ] 6.5 Update `docs/decisions.md` (the mise and pixi entries, moving them from narrow profiles to confined materialization), `docs/known-gaps.md` (replace both narrow-profile entries with what remains: tasks, `version`-pinned tools and project-keyed objects), `README.md`'s providers table, `openspec/config.yaml`, the mise and pixi samples, and `docs/threat-model.md` if materialization changes what the isolation backs.
+- [ ] 6.6 If a crate is added, regenerate `THIRD-PARTY-LICENSES.md`.
