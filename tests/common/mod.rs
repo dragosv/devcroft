@@ -337,11 +337,13 @@ impl ProviderFixture for DevboxRow {
 /// The swift row: the artifact tier's representative in the matrix, and
 /// the only row whose environment is the host's toolchain rather than a
 /// store. macOS only, like the provider.
+#[cfg(feature = "research-swift-provider")]
 pub struct SwiftRow {
     root: PathBuf,
     sandbox: String,
 }
 
+#[cfg(feature = "research-swift-provider")]
 impl ProviderFixture for SwiftRow {
     fn name(&self) -> &'static str {
         "swift"
@@ -580,6 +582,7 @@ fn setup_devbox(tag: &str) -> Result<Box<dyn ProviderFixture>, Unavailable> {
 /// `xcode-select`, and the fixture is three files. Unavailable off macOS
 /// — the provider refuses there by design — and where the toolchain does
 /// not answer `swift -print-target-info`, which is resolution's own probe.
+#[cfg(feature = "research-swift-provider")]
 fn setup_swift(tag: &str) -> Result<Box<dyn ProviderFixture>, Unavailable> {
     if !cfg!(target_os = "macos") {
         return Err(Unavailable("the swift provider is macOS-only".into()));
@@ -969,6 +972,8 @@ const ROWS: &[(&str, SetupFn)] = &[
     ("nix", setup_nix),
     ("flox", setup_flox),
     ("devbox", setup_devbox),
+    // Only in a research build (`exclude-swift-from-standard-build`).
+    #[cfg(feature = "research-swift-provider")]
     ("swift", setup_swift),
     // Only under `test-support`, because it drives `up` through the
     // injection seam. A default `cargo test` does not have this row at all,
@@ -989,7 +994,7 @@ const DEFAULT_ROW: &str = "nix";
 /// row's outcome.
 ///
 /// Selection: `DEVCROFT_TEST_PROVIDER` unset → the default row;
-/// `nix|flox|devbox|swift` → that row; `all` → every row, skipping the ones this
+/// `nix|flox|devbox` (and `swift` in a research build) → that row; `all` → every row, skipping the ones this
 /// host cannot set up.
 ///
 /// **No fallback, ever.** A row that cannot be set up is reported as
@@ -1073,7 +1078,7 @@ pub fn for_each_row(tag: &str, body: impl Fn(&mut dyn ProviderFixture)) {
                          It will not fall back to something cheaper behind your back; \
                          select another row explicitly with \
                          DEVCROFT_TEST_PROVIDER=test (no Nix needed, with --features \
-                         test-support) or flox|devbox|swift|all."
+                         test-support) or flox|devbox|all."
                     );
                 }
                 // One line, whatever the provider printed: flox's errors

@@ -385,7 +385,8 @@ mod tests {
             ProviderKind::Nix,
             ProviderKind::Devbox,
             ProviderKind::Devenv,
-            ProviderKind::Swift,
+            ProviderKind::Mise,
+            ProviderKind::Pixi,
         ] {
             let out = render_provisioning(&compiled.for_provisioning(&[]), Some(kind));
             assert!(out.contains("provisioning.package_manager: none"), "{out}");
@@ -394,7 +395,8 @@ mod tests {
                 "{kind:?}: {out}"
             );
             let daemon = out.contains("authority:  the Nix daemon");
-            assert_eq!(daemon, kind != ProviderKind::Swift, "{kind:?}: {out}");
+            let artifact_tier = matches!(kind, ProviderKind::Mise | ProviderKind::Pixi);
+            assert_eq!(daemon, !artifact_tier, "{kind:?}: {out}");
         }
         let runtime = render(&compiled);
         let allow = runtime.split("filesystem.read:").next().unwrap();

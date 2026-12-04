@@ -109,15 +109,17 @@ pub fn select(flag: Option<&Path>, config: &UserConfig) -> Result<Option<Layer>,
 /// More than one is refused rather than guessed: the configuration's
 /// `provider` key is how to say which.
 pub fn detect_provider(dir: &Path) -> Result<ProviderKind, ProviderError> {
-    const MARKERS: [(&str, ProviderKind); 5] = [
+    const MARKERS: &[(&str, ProviderKind)] = &[
         (".flox", ProviderKind::Flox),
         ("devenv.nix", ProviderKind::Devenv),
         ("devbox.json", ProviderKind::Devbox),
         ("flake.nix", ProviderKind::Nix),
+        #[cfg(feature = "research-swift-provider")]
         ("Package.swift", ProviderKind::Swift),
     ];
     let found: Vec<(&str, ProviderKind)> = MARKERS
-        .into_iter()
+        .iter()
+        .copied()
         .filter(|(marker, _)| dir.join(marker).exists())
         .collect();
     match found.as_slice() {
@@ -125,7 +127,11 @@ pub fn detect_provider(dir: &Path) -> Result<ProviderKind, ProviderError> {
         [] => Err(ProviderError::ToolsLayer(format!(
             "{}: holds no flox, devenv, devbox or nix environment (looked for {})",
             dir.display(),
-            MARKERS.map(|(m, _)| m).join(", ")
+            MARKERS
+                .iter()
+                .map(|(m, _)| *m)
+                .collect::<Vec<_>>()
+                .join(", ")
         ))),
         several => Err(ProviderError::ToolsLayer(format!(
             "{}: holds more than one environment ({}); say which with `provider` in \
@@ -344,7 +350,9 @@ mod tests {
     }
 
     /// `tooling` spec: "Artifact-tier layer rejected", before anything
-    /// resolves.
+    /// resolves. Swift is the one artifact-tier provider detection knows,
+    /// and only a research build has it.
+    #[cfg(feature = "research-swift-provider")]
     #[test]
     fn an_artifact_tier_layer_is_refused() {
         let dir = tempdir("artifact");

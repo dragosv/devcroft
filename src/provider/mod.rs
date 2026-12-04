@@ -17,6 +17,9 @@ pub(crate) mod flox;
 pub(crate) mod mise;
 mod nix;
 mod pixi;
+/// The native macOS Swift provider: outside the standard build
+/// (`exclude-swift-from-standard-build`), kept for research only.
+#[cfg(feature = "research-swift-provider")]
 pub mod swift;
 mod validate;
 
@@ -26,6 +29,7 @@ pub use flox::FloxProvider;
 pub use mise::diagnose as diagnose_mise;
 pub use nix::NixProvider;
 pub use pixi::diagnose as diagnose_pixi;
+#[cfg(feature = "research-swift-provider")]
 pub use swift::SwiftProvider;
 pub use validate::{normalize_provider_name, validate_provider};
 
@@ -392,6 +396,12 @@ pub enum ProviderError {
     NotYetSupported { name: String, reason: &'static str },
     /// `env.provider` names something devcroft has no record of at all.
     Unknown { name: String },
+    /// `env.provider = "swift"` in a standard build: the native macOS Swift
+    /// provider grants the host's Xcode or Command Line Tools tree, whose
+    /// `usr/bin` would become executable inside the sandbox, so it is left
+    /// out of the standard build (`exclude-swift-from-standard-build`).
+    /// Never a fallback to another provider.
+    NativeSwiftExcluded,
     /// The provider binary (e.g. `flox`, `nix`) is not on `PATH`.
     MissingBinary {
         provider: &'static str,
@@ -464,9 +474,18 @@ impl fmt::Display for ProviderError {
             ProviderError::Unknown { name } => {
                 write!(
                     f,
-                    "unknown provider `{name}`; devcroft supports `flox`, `nix`, `devbox`, and `swift` in this release"
+                    "unknown provider `{name}`; devcroft supports `flox`, `nix`, `devbox`, \
+                     `devenv`, `mise` and `pixi`"
                 )
             }
+            ProviderError::NativeSwiftExcluded => write!(
+                f,
+                "provider `swift` is not in this build: the native macOS Swift provider uses \
+                 the host's Xcode or Command Line Tools, whose shell and utilities would run \
+                 inside the sandbox, and devcroft keeps host shells and userland out; for a \
+                 portable Swift package, use `provider = \"nix\"` or `provider = \"flox\"` \
+                 with a Swift toolchain from the lock"
+            ),
             ProviderError::CoveredByQualifiedProvider { provider, reason } => write!(
                 f,
                 "provider `{provider}` is refused for this project: {reason}"
@@ -568,6 +587,7 @@ pub enum ProviderKind {
     Nix,
     Devbox,
     Devenv,
+    #[cfg(feature = "research-swift-provider")]
     Swift,
     Mise,
     Pixi,
@@ -588,6 +608,7 @@ impl ProviderKind {
             "nix" => Ok(ProviderKind::Nix),
             "devbox" => Ok(ProviderKind::Devbox),
             "devenv" => Ok(ProviderKind::Devenv),
+            #[cfg(feature = "research-swift-provider")]
             "swift" => Ok(ProviderKind::Swift),
             "mise" => Ok(ProviderKind::Mise),
             "pixi" => Ok(ProviderKind::Pixi),
@@ -609,6 +630,7 @@ impl ProviderKind {
             ProviderKind::Nix => "nix",
             ProviderKind::Devbox => "devbox",
             ProviderKind::Devenv => "devenv",
+            #[cfg(feature = "research-swift-provider")]
             ProviderKind::Swift => "swift",
             ProviderKind::Mise => "mise",
             ProviderKind::Pixi => "pixi",
@@ -661,6 +683,7 @@ impl ProviderKind {
                             shell — `enterShell` runs in provisioning",
                 authority: DAEMON,
             },
+            #[cfg(feature = "research-swift-provider")]
             ProviderKind::Swift => ResolutionReach {
                 runs: "`swift -print-target-info`, `xcode-select -p`, `xcrun`",
                 evaluates: "no project file: Package.swift is not opened",
@@ -684,7 +707,9 @@ impl ProviderKind {
             | ProviderKind::Nix
             | ProviderKind::Devbox
             | ProviderKind::Devenv => Tier::Closure,
-            ProviderKind::Swift | ProviderKind::Mise | ProviderKind::Pixi => Tier::Artifact,
+            ProviderKind::Mise | ProviderKind::Pixi => Tier::Artifact,
+            #[cfg(feature = "research-swift-provider")]
+            ProviderKind::Swift => Tier::Artifact,
         }
     }
 
@@ -697,10 +722,11 @@ impl ProviderKind {
     /// it with its reason, and the host files it reaches are recorded
     /// `native:<provider>` rather than warned about one by one.
     pub fn native(self) -> Option<&'static str> {
-        match self {
-            ProviderKind::Swift => Some(SWIFT_NATIVE_REASON),
-            _ => None,
+        #[cfg(feature = "research-swift-provider")]
+        if self == ProviderKind::Swift {
+            return Some(SWIFT_NATIVE_REASON);
         }
+        None
     }
 }
 
@@ -709,6 +735,7 @@ impl ProviderKind {
 /// provider's own shim is `#!/bin/sh`, and `codesign` lives in `/usr/bin`.
 /// Apple-signed binaries strip `DYLD_*`, so a toolchain that is native
 /// for some names and devcroft's for others is not possible on macOS.
+#[cfg(feature = "research-swift-provider")]
 pub const SWIFT_NATIVE_REASON: &str = "Xcode's toolchain runs the host's /bin/sh (xcrun runs      `sh -c` and reads /var/select/sh) and its signing tools live in /usr/bin, so this      sandbox uses the host's shell and userland rather than devcroft's runtime";
 
 impl Provider for ProviderKind {
@@ -718,6 +745,7 @@ impl Provider for ProviderKind {
             ProviderKind::Nix => NixProvider.resolve(project_root),
             ProviderKind::Devbox => DevboxProvider.resolve(project_root),
             ProviderKind::Devenv => DevenvProvider.resolve(project_root),
+            #[cfg(feature = "research-swift-provider")]
             ProviderKind::Swift => SwiftProvider.resolve(project_root),
             ProviderKind::Mise => mise::resolve(project_root, false),
             ProviderKind::Pixi => pixi::resolve(project_root),
@@ -857,6 +885,7 @@ pub fn services_declared_by_flox(project_root: &Path) -> Vec<String> {
 /// and would be accepted by `up`. That is the safe direction — `init`
 /// suggests the *stronger* provider, and the user can still choose
 /// `swift` themselves.
+#[cfg(feature = "research-swift-provider")]
 pub fn swift_package_needs_apple_platforms(project_root: &Path) -> bool {
     !swift::scan_apple_evidence(project_root).is_empty()
 }
@@ -872,6 +901,7 @@ pub fn manifest_fingerprint(provider: &str, project_root: &Path) -> Result<Strin
         ProviderKind::Nix => nix::flake_fingerprint(project_root),
         ProviderKind::Devbox => devbox::devbox_fingerprint(project_root),
         ProviderKind::Devenv => devenv::devenv_fingerprint(project_root),
+        #[cfg(feature = "research-swift-provider")]
         ProviderKind::Swift => swift::package_fingerprint(project_root),
         ProviderKind::Mise => mise::fingerprint(project_root),
         ProviderKind::Pixi => pixi::fingerprint(project_root),
@@ -894,16 +924,17 @@ mod tier_tests {
 
     /// The tier is a fact each provider states, so the test states it
     /// per provider rather than asserting a rule that would pass a
-    /// wrong implementation. `swift` being the only `Artifact` is the
-    /// whole content of the distinction today.
+    /// wrong implementation.
     #[test]
     fn every_provider_reports_its_tier() {
         assert_eq!(ProviderKind::Flox.tier(), Tier::Closure);
         assert_eq!(ProviderKind::Nix.tier(), Tier::Closure);
         assert_eq!(ProviderKind::Devbox.tier(), Tier::Closure);
-        assert_eq!(ProviderKind::Swift.tier(), Tier::Artifact);
+        assert_eq!(ProviderKind::Mise.tier(), Tier::Artifact);
+        assert_eq!(ProviderKind::Pixi.tier(), Tier::Artifact);
     }
 
+    #[cfg(feature = "research-swift-provider")]
     #[test]
     fn swift_dispatches_by_name_and_keeps_its_own_origin_token() {
         assert_eq!(

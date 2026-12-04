@@ -21,6 +21,10 @@
 //! or quietly skipping the whole file to avoid saying so, are both worse
 //! than stating it.
 
+// Only a research build has the native swift provider
+// (`exclude-swift-from-standard-build`).
+#![cfg(feature = "research-swift-provider")]
+
 use std::process::Command;
 
 /// A usable toolchain **on macOS**. The platform is part of the

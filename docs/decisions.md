@@ -519,12 +519,14 @@ What `add-own-userland` decided (owner, 2026-11-22):
 - **An absolute path resolves as its name does** (rule B). In a nix sandbox
   `/bin/ls` is the closure's GNU `ls`, not the runtime's, so one sandbox
   never runs two implementations of one name.
-- **One declared exception, native mode**, for a provider that cannot work
-  any other way and states why. swift is the only one: Xcode's `xcrun` runs
-  `sh -c` and reads `/var/select/sh`, and Apple-signed binaries strip
-  `DYLD_*`, so a half-native toolchain is not possible. Its host files are
-  recorded `native:swift`. A manifest cannot reproduce this one file at a
-  time: granting `/usr/bin/grep` to a non-native sandbox is refused.
+- **No native mode in a standard build.** Native mode was a declared
+  exception for a provider that cannot work any other way and states why.
+  swift was the only one: Xcode's `xcrun` runs `sh -c` and reads
+  `/var/select/sh`, and Apple-signed binaries strip `DYLD_*`, so a
+  half-native toolchain is not possible. That is why it is out of the
+  standard build (the following swift entry). A manifest cannot reproduce
+  native mode one file at a time: granting `/usr/bin/grep` to a sandbox is
+  refused.
 - **Until the runtime has a shell**, an environment without one gets the
   host's from one common layer, never from a provider's private copy, and
   it is recorded `host:` and warned about.
@@ -595,13 +597,23 @@ The same reasoning applies to any single-ecosystem toolchain manager —
 nvm, pyenv, rbenv, sdkman, ghcup. mise qualifies where they do not
 precisely because it spans ecosystems and can deliver utilities too.
 
-### Shipped despite failing the test: swift (Xcode / Command Line Tools)
+### Excluded from standard builds: swift (Xcode / Command Line Tools)
 
-**Property that fails:** 3 (immutable-capable shared store).
+**Properties that fail:** 3 (immutable-capable shared store), and the
+standard runtime's rule that a sandbox never runs the host's shell or
+userland.
 
-The only provider devcroft ships that does not pass all six criteria,
-recorded here rather than under a rejection so the test keeps meaning
-something. Adopted by owner decision.
+**Status (`exclude-swift-from-standard-build`):** the provider compiles only
+behind the non-default `research-swift-provider` feature. A standard build,
+which every release and `cargo install devcroft` is, refuses
+`provider = "swift"` at layer `config` (exit code 2) and names nix and flox
+for a portable Swift package. It never falls back to another provider, and
+`init` never writes `swift`. The provider was first shipped by owner
+decision; it is excluded because granting the Xcode or Command Line Tools
+tree makes its `usr/bin` executable inside the sandbox, so one binary would
+carry two incompatible promises. The analysis that follows is the record of
+that provider, kept for research and for a future Swift profile that meets
+the rule.
 
 **Read the name carefully: this provider resolves a *toolchain*, not a
 package manager.** It is backed by Xcode or the Command Line Tools, and

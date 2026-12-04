@@ -62,7 +62,7 @@ changes only when one of those does.
 | `closure:<path>` | inside the provider's closure (the Nix store), pinned by its lock |
 | `provider:<name>:<path>` | inside an artifact provider's own install (mise, pixi) |
 | `runtime:gen-<N>:<path>` | devcroft's runtime, at the generation the sandbox started with; `path` is the link whose name selects the utility |
-| `native:<provider>:<path>` | a host file in a sandbox whose provider declares native mode (swift), on purpose and with a stated reason |
+| `native:<provider>:<path>` | a host file in a sandbox whose provider declares native mode, on purpose and with a stated reason; no provider in a standard build does |
 | `host:<path>` | a host file — not reproducible at this level |
 | `absent (not present)` | nothing by that name on `PATH`, or no file at that path |
 | `absent (refused by policy)` | the file exists on the host and the policy does not grant it (macOS) |
@@ -117,12 +117,14 @@ to `$DEVENV_DOTFILE/run` or `$DEVENV_RUNTIME`.
 
 ## Native mode
 
-One provider runs on the host's shell and userland on purpose: swift, whose
-toolchain runs the host's `/bin/sh` (`xcrun` runs `sh -c` and reads
-`/var/select/sh`) and whose signing tools live in `/usr/bin`. `up`, `status`
-and `policy --render` say so with that reason, and its host files are
-recorded `native:swift` rather than warned about one by one. No other
-provider declares it.
+No provider in a standard build runs on the host's shell and userland. The
+native swift provider did, on purpose: its toolchain runs the host's
+`/bin/sh` (`xcrun` runs `sh -c` and reads `/var/select/sh`) and its signing
+tools live in `/usr/bin`. It now compiles only behind the non-default
+`research-swift-provider` feature, and a standard build refuses
+`provider = "swift"` at layer `config`. In such a research build, `up`,
+`status` and `policy --render` state the reason, and its host files are
+recorded `native:swift` rather than warned about one by one.
 
 A manifest cannot do the same one file at a time: a `filesystem.allow` or
 `filesystem.read` entry naming a base name directly under a host `bin`
@@ -147,7 +149,6 @@ Measured 2026-11-22 on macOS arm64, by name, in real sandboxes:
 | flox | a bash from the closure's requisites | none |
 | devenv | bash (bash-interactive) from its environment | GNU coreutils, grep, sed, gawk, findutils, measured 2026-11-28 on a project declaring only `ripgrep` and `jq` |
 | mise, pixi | the environment's own `sh` if any, else the runtime's | only what the environment installs |
-| swift | the host's (native mode) | the host's `/usr/bin` (native mode) |
 
 Since generation 1, every name the environment does not supply and the
 runtime carries resolves to the runtime by name (`runtime:gen-N`), after the
@@ -157,7 +158,7 @@ what the environment supplies before that.
 On Linux (measured 2026-11-22, aarch64) the same holds by name for nix,
 devbox and flox, and devenv supplies the full GNU userland as nix does, even
 for a project that declares only two unrelated packages. `hostname` is absent
-everywhere: coreutils does not ship it. No sandbox but swift's resolves a base name to the host.
+everywhere: coreutils does not ship it. No sandbox resolves a base name to the host.
 
 By absolute path, a base name runs what it resolves to by name. On Linux the
 view, a fleet agent's included, holds a link for each at `/bin` and

@@ -17,8 +17,7 @@ cargo build --locked
 
 The [devcontainer configuration](.devcontainer/devcontainer.json) documents
 the Linux setup, including the Nix daemon and the cgroup delegation that fleet
-tests need. Validate Seatbelt behavior, and anything Swift or Xcode, on a macOS
-host.
+tests need. Validate Seatbelt behavior on a macOS host.
 
 Most integration tests need an environment provider (flox, nix, devbox,
 devenv, mise or pixi) that can actually build. An installed provider binary
@@ -64,8 +63,8 @@ row, so a plain `cargo test` stays realistic:
 
   Backend-dependent cases still need a working backend. This row doesn't
   qualify a real provider or stand in for a cold CLI start.
-- **With a real provider:** name the row you want to qualify (`nix`, `flox`,
-  `devbox` or `swift`):
+- **With a real provider:** name the row you want to qualify (`nix`, `flox`
+  or `devbox`):
 
   ```sh
   DEVCROFT_TEST_PROVIDER=nix cargo test --locked -- --nocapture

@@ -18,6 +18,16 @@ fn main() {
     // command surface is unchanged and `devcroft ls` is still unknown.
     devcroft::runtime::applets::dispatch_argv0();
     let args: Vec<String> = std::env::args().collect();
+    // `exclude-swift-from-standard-build` S1: a research build says, on
+    // every command a person types, that it is not the product.
+    #[cfg(feature = "research-swift-provider")]
+    if !args.get(1).is_some_and(|c| c.starts_with("__")) {
+        eprintln!(
+            "devcroft: RESEARCH BUILD (research-swift-provider): this binary includes the native \
+             macOS swift provider, which runs the host's shell and userland inside a sandbox; \
+             it does not meet devcroft's contract and is not a release"
+        );
+    }
     match args.get(1).map(String::as_str) {
         Some("__keeper") => {
             let fd: RawFd = args
@@ -706,8 +716,11 @@ fn cli_init(args: &[String]) -> i32 {
     // mise ranks after every closure provider for the same reason: it is
     // artifact tier, and a project that has a closure environment keeps it.
     //
-    // **`swift` ranks last among the six, and the ordering is the whole
-    // of the care taken here.** It is the one provider devcroft ships
+    // A standard build never selects `swift`: the native provider is a
+    // research build's only (`exclude-swift-from-standard-build`), and a
+    // bare Package.swift keeps `flox` with advice below. In a research
+    // build, **`swift` ranks last among the six, and the ordering is the
+    // whole of the care taken here.** It is the one provider devcroft ships
     // that fails the qualification test (`docs/decisions.md` §1), so a
     // project that has *any* closure environment keeps it: a Swift
     // package with a `.flox/` beside it still gets `flox`. Only a project
@@ -734,8 +747,11 @@ fn cli_init(args: &[String]) -> i32 {
     // (`provider::swift`'s gate). The scan executes nothing, which is the
     // reason `init` uses it rather than the fuller `dump-package` check.
     let has_swift_package = cwd.join("Package.swift").is_file();
+    #[cfg(feature = "research-swift-provider")]
     let swift_needs_apple =
         has_swift_package && devcroft::provider::swift_package_needs_apple_platforms(&cwd);
+    #[cfg(not(feature = "research-swift-provider"))]
+    let swift_needs_apple = false;
     let provider = if has_flox {
         "flox"
     } else if has_devbox {
@@ -862,6 +878,20 @@ fn cli_init(args: &[String]) -> i32 {
     } else if has_pixi {
         println!(
             "devcroft: found a pixi workspace; artifact tier, Conda packages from public channels only (PyPI dependencies are refused). Run `pixi lock` and `devcroft doctor` before `devcroft up`. Tasks are not runnable by name inside the sandbox."
+        );
+    } else if has_swift_package && cfg!(not(feature = "research-swift-provider")) {
+        // The standard build has no native Swift provider to offer, and
+        // falls back to none: the manifest keeps `flox`, and says how to
+        // give the package a toolchain from a lock.
+        println!(
+            "devcroft: found a SwiftPM package (Package.swift); this devcroft has no native \
+             Swift provider, because it would run the host's Xcode, shell and utilities \
+             inside the sandbox."
+        );
+        println!(
+            "devcroft: the manifest keeps `provider = \"flox\"`: run `flox init` and add a \
+             Swift toolchain (`flox install swift`), or write a flake.nix with one and set \
+             `provider = \"nix\"`."
         );
     } else if has_swift_package && !swift_needs_apple {
         // A portable Swift package: a closure provider serves it, and
@@ -1804,6 +1834,22 @@ fn doctor_listening_sockets() {
 /// them; `[FAIL]` findings (missing/incompatible backend or provider)
 /// do, since nothing works without those.
 fn cli_doctor() -> i32 {
+    // A manifest that is there but does not parse is a configuration
+    // error, not "no devcroft.toml found": reporting every provider for it
+    // would probe tools the project cannot use (a standard build must not
+    // run `swift` or `xcrun` for `provider = "swift"`).
+    if let Some(path) = std::env::current_dir()
+        .ok()
+        .and_then(|cwd| devcroft::config::discover(&cwd).ok())
+    {
+        let parsed = std::fs::read_to_string(&path)
+            .map_err(|e| e.to_string())
+            .and_then(|text| devcroft::config::parse(&text).map_err(|e| e.to_string()));
+        if let Err(e) = parsed {
+            eprintln!("devcroft doctor: config: {}: {e}", path.display());
+            return 2;
+        }
+    }
     println!("devcroft doctor");
     println!();
 
@@ -1983,6 +2029,7 @@ fn doctor_provider() -> bool {
             "nix" => doctor_nix_provider(true),
             "devbox" => doctor_devbox_provider(true),
             "devenv" => doctor_devenv_provider(true),
+            #[cfg(feature = "research-swift-provider")]
             "swift" => doctor_swift_provider(true),
             "mise" => doctor_mise_provider(),
             "pixi" => doctor_pixi_provider(),
@@ -2264,6 +2311,7 @@ fn doctor_devbox_provider(required: bool) -> bool {
 /// On Linux this arm reports the provider as unavailable on the platform
 /// and stops — a missing-toolchain failure there would send the user to
 /// install a Swift that this provider would not use.
+#[cfg(feature = "research-swift-provider")]
 fn doctor_swift_provider(required: bool) -> bool {
     if !cfg!(target_os = "macos") {
         if required {
@@ -2593,6 +2641,7 @@ fn print_tier(provider: &str) {
 /// runs their build is the kind this project refuses to leave silent.
 /// The note names the file so the reader can open it — it is a
 /// twelve-line shell script — and the two flags, so nobody has to.
+#[cfg(feature = "research-swift-provider")]
 fn print_swift_shim_note(provider: &str, project_root: &std::path::Path) {
     if provider != "swift" {
         return;
@@ -2855,6 +2904,7 @@ fn cli_up(args: &[String]) -> i32 {
             print_tier(&manifest.env.provider);
             print_tools_layer(&manifest, tools.as_ref(), outcome);
             print_credential_disclosure(&manifest);
+            #[cfg(feature = "research-swift-provider")]
             print_swift_shim_note(&manifest.env.provider, &project_root);
             warn_if_activation_hook_ran(&manifest);
             if outcome != devcroft::lifecycle::UpOutcome::AlreadyUp {

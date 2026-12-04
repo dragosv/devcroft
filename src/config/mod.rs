@@ -405,8 +405,8 @@ impl fmt::Display for ConfigError {
                 "`filesystem.{field}` grants `{path}`, the host's own `{name}`; a sandbox \
                  gets `{name}` from its environment or from devcroft's runtime, never from \
                  the host one file at a time. Add `{name}` to the environment to pin your \
-                 own; only a provider that declares native mode (swift) runs on the host's \
-                 userland (docs/base-runtime.md)"
+                 own; only a provider that declares native mode runs on the host's userland, \
+                 and no provider in a standard build does (docs/base-runtime.md)"
             ),
             ConfigError::Parse(e) => write!(f, "invalid TOML: {e}"),
             ConfigError::UnknownKey { path, suggestion } => {
@@ -674,6 +674,7 @@ mod tests {
         for (provider, path) in [
             ("flox", "/usr/bin/python3"),
             ("flox", "/opt/tools/grep"),
+            #[cfg(feature = "research-swift-provider")]
             ("swift", "/usr/bin/grep"),
         ] {
             parse(&manifest(provider, "read", path))

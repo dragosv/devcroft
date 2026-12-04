@@ -24,12 +24,20 @@ const VERSION_MANAGERS: &[&str] = &[
 /// and policy rule origins. `devbox` and `devenv` have exactly one name
 /// each — unlike `nix`, no alias is invented for either (config spec:
 /// "devbox provider value", "devenv provider value").
-/// `swift` has exactly one name. No `swiftpm`/`spm` aliases are invented:
-/// it is the one provider devcroft ships that *fails* the qualification
-/// test in `docs/decisions.md` §1, and a reader auditing which projects
-/// took that trade should be able to grep for a single string.
+/// `swift` is accepted only by a research build: the standard build
+/// refuses it with [`ProviderError::NativeSwiftExcluded`]. It has exactly
+/// one name either way; no `swiftpm`/`spm` aliases are invented.
 const SUPPORTED: &[&str] = &[
-    "flox", "nix", "flake", "flakes", "devbox", "devenv", "swift", "mise", "pixi",
+    "flox",
+    "nix",
+    "flake",
+    "flakes",
+    "devbox",
+    "devenv",
+    #[cfg(feature = "research-swift-provider")]
+    "swift",
+    "mise",
+    "pixi",
 ];
 
 const NOT_YET_SUPPORTED: &[(&str, &str)] = &[(
@@ -42,6 +50,9 @@ const NOT_YET_SUPPORTED: &[(&str, &str)] = &[(
 pub fn validate_provider(name: &str) -> Result<(), ProviderError> {
     if SUPPORTED.contains(&name) {
         return Ok(());
+    }
+    if name == "swift" {
+        return Err(ProviderError::NativeSwiftExcluded);
     }
     if OUT_OF_SCOPE.contains(&name) {
         return Err(ProviderError::OutOfScope {
@@ -105,9 +116,19 @@ mod tests {
         assert_eq!(normalize_provider_name("flox"), "flox");
     }
 
+    #[cfg(feature = "research-swift-provider")]
     #[test]
-    fn swift_is_accepted() {
+    fn swift_is_accepted_by_a_research_build() {
         assert!(validate_provider("swift").is_ok());
+    }
+
+    #[cfg(not(feature = "research-swift-provider"))]
+    #[test]
+    fn swift_is_refused_by_name_in_a_standard_build() {
+        let err = validate_provider("swift").unwrap_err();
+        assert!(matches!(err, ProviderError::NativeSwiftExcluded), "{err:?}");
+        let msg = err.to_string();
+        assert!(msg.contains("nix") && msg.contains("flox"), "{msg}");
     }
 
     /// The aliases a reader would guess must stay unknown, so the

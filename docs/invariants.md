@@ -122,9 +122,11 @@ only `manifest:<key>`. devcroft writes the others:
 | `runtime:gen-N` | devcroft's own utility directory (`add-own-userland`) |
 
 The base-runtime record beside the policy has its own provenance kinds, among
-them `runtime:gen-N` and `native:<provider>`. The latter exists only for the
-one provider that declares native mode with a reason (swift), whose host
-userland is stated once rather than warned about per name.
+them `runtime:gen-N` and `native:<provider>`. The latter exists only for a
+provider that declares native mode with a reason, whose host userland is
+stated once rather than warned about per name. No provider in a standard
+build declares it; the native swift provider, the only one that did, compiles
+only behind the `research-swift-provider` feature.
 
 Nothing goes to the backend that `policy --render` can't show. Baseline
 denials always win, including the denial of devcroft's own data directory.

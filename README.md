@@ -166,9 +166,9 @@ your host. An **artifact** environment is checksum-pinned but links against
 host libraries. No provider's activation hook runs on your host. See
 [the decisions](docs/decisions.md) for each provider and each rejection.
 
-This release still has a native macOS `swift` provider that uses your Xcode
-and host tools. It's being removed from standard builds, so don't start a
-project on it; use nix or flox for Swift.
+There's no native macOS `swift` provider: it would run your Xcode, shell and
+utilities inside the sandbox. For Swift, use nix or flox with a Swift
+toolchain in the lock.
 
 ## Commands
 

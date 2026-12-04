@@ -54,6 +54,12 @@ include = ["/src/**/*.rs", "/src/runtime/redirect.c", "/src/runtime/redirect_tem
 # of a default build, so the published binary contains no way to drive `up`
 # with a provider no manifest could name.
 test-support = []
+# Off by default, and never in a release (`exclude-swift-from-standard-build`):
+# the native macOS Swift provider grants the host's Xcode or Command Line
+# Tools tree, so a sandbox would run the host's shell and userland. Kept
+# in-tree for research only; a build with it prints that it does not meet
+# devcroft's contract.
+research-swift-provider = []
 
 [dependencies]
 base64 = "0.22.1"

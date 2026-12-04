@@ -3,6 +3,15 @@
 A minimal SwiftPM executable, used as devcroft's `env.provider = "swift"`
 sample.
 
+**A standard devcroft build refuses this sample.** The native swift
+provider grants the host's Xcode or Command Line Tools tree, so a sandbox
+would run the host's shell and utilities. It compiles only behind the
+non-default `research-swift-provider` Cargo feature
+(`exclude-swift-from-standard-build`), and a build with that feature prints
+that it is not a release. For a portable Swift package, use nix or flox with
+a Swift toolchain in the lock. The rest of this README describes the
+provider in a research build.
+
 ## Why this sample imports AppKit
 
 devcroft's `swift` provider **refuses a package that a closure-tier

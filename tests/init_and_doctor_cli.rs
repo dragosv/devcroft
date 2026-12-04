@@ -1181,6 +1181,7 @@ fn the_top_level_command_surface_stays_closed() {
 /// The alternative here is not a better provider — it is a `devcroft.toml`
 /// naming `flox` for a project that has no flox environment, which fails
 /// on the first `up`.
+#[cfg(feature = "research-swift-provider")]
 #[test]
 fn init_detects_a_swiftpm_package() {
     let dir = scratch_project("swiftpkg");
@@ -1274,6 +1275,7 @@ fn init_prefers_every_closure_provider_over_a_swift_package() {
 /// keeps `flox`, because writing `provider = "swift"` here would generate
 /// a manifest that `up` then refuses — the refusal is correct, but meeting
 /// it after `init` reported success is a worse way to learn it.
+#[cfg(feature = "research-swift-provider")]
 #[test]
 fn init_keeps_flox_for_a_portable_swift_package() {
     let dir = scratch_project("swiftportable");
@@ -1336,6 +1338,7 @@ fn init_keeps_flox_when_the_apple_import_is_guarded() {
 /// A Mac app whose Swift is entirely portable still needs Apple platforms
 /// to be *produced*, so `init` selects `swift` on the project artifact —
 /// the case that a source-only rule got wrong.
+#[cfg(feature = "research-swift-provider")]
 #[test]
 fn init_selects_swift_for_an_apple_deliverable_with_portable_sources() {
     let dir = scratch_project("swiftbundle");
@@ -1366,6 +1369,7 @@ fn init_selects_swift_for_an_apple_deliverable_with_portable_sources() {
 /// SDK, and under Xcode the accepted-and-readable license — and never
 /// reports the generic flox line for a swift project, which is what it
 /// did before the arm existed.
+#[cfg(feature = "research-swift-provider")]
 #[test]
 fn doctor_on_a_swift_project_reports_the_toolchain_and_its_preconditions() {
     if !devcroft::policy::backend_supported() {

@@ -27,7 +27,7 @@ table of their own, so cargo doesn't pull them into devcroft's workspace.
 | [mise-sample](mise-sample/) | mise | A locked Go build from `http:` tools |
 | [pixi-sample](pixi-sample/) | pixi | Python and numpy from conda-forge |
 | [pixi-go-sample](pixi-go-sample/) | pixi | A Go service with its whole toolchain from pixi |
-| [swift-spm-sample](swift-spm-sample/) | swift | A SwiftPM package on macOS, the only artifact-tier sample with no shared store |
+| [swift-spm-sample](swift-spm-sample/) | swift (research builds only) | A SwiftPM package on macOS; a standard build refuses its provider |
 
 ## Coding agents
 
@@ -80,8 +80,8 @@ These matter when you add a sample or touch the code it exercises:
 - **`devbox-services-sample` runs the hardest service of any sample.** Its
   Postgres needed non-root sessions and identity files written into the view.
   It's Linux only, because Postgres needs `shmget` and Seatbelt refuses it.
-- **`swift-spm-sample` differs on purpose.** Read its README before you copy
-  anything from it. Its `import AppKit` is load-bearing: a Foundation-only
-  package draws advice to use a closure provider instead.
+- **`swift-spm-sample` needs a research build.** A standard build refuses
+  `provider = "swift"`. It runs only with `--features research-swift-provider`,
+  and its README explains why. Don't copy anything from it into a project.
 - **`kotlin-ktor-sample` was `gvisor-kotlin-sample`.** It was renamed when the
   hardened tier was removed, and its `isolation = "hardened"` key was dropped.

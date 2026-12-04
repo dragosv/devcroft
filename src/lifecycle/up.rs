@@ -134,6 +134,7 @@ pub fn up(
     // *whole* of what this function does that `up_with_provider` does not —
     // see that function's doc for why the split is drawn exactly here.
     let provider = ProviderKind::from_name(&manifest.env.provider).map_err(UpError::Provider)?;
+    #[cfg(feature = "research-swift-provider")]
     advise_or_refuse_swift_without_apple_evidence(manifest, project_root)?;
     if manifest.env.provider == "flox"
         && let Some(warning) = crate::provider::flox::profile_warning(project_root)
@@ -156,6 +157,7 @@ pub fn up(
 /// explicit `provider = "swift"` should be honoured as written, and a
 /// heuristic should advise. The injection seam (`up_with_provider`)
 /// bypasses this on purpose — a test row is not a manifest choice.
+#[cfg(feature = "research-swift-provider")]
 fn advise_or_refuse_swift_without_apple_evidence(
     manifest: &Manifest,
     project_root: &Path,

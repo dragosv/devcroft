@@ -55,6 +55,10 @@ above when that is the answer.
 
 ## Eight Swift sandboxes cost eight builds
 
+**Research builds only.** A standard build has no swift provider and
+refuses `provider = "swift"` (`exclude-swift-from-standard-build`); this
+entry records the provider behind the `research-swift-provider` feature.
+
 The closure tier's headline property — "eight sandboxes of one project
 cost one build, because they share a content-addressed store" — is **false
 for `env.provider = "swift"`**.
@@ -482,12 +486,13 @@ small library into every process it starts in the sandbox, which redirects an
 exec of a base name's absolute path (`/bin/sh`, `/usr/bin/env`, `/bin/ls`) to
 the file that name resolves to on the sandbox's `PATH`. `#!` scripts,
 `system()` and `popen()` follow. `devcroft policy --render` lists where each
-resolves ([base-runtime.md](base-runtime.md)). Native-mode sandboxes (swift)
-run the host's files and have no redirect.
+resolves ([base-runtime.md](base-runtime.md)). A native-mode sandbox, which
+only a research build's swift provider makes, runs the host's files and has
+no redirect.
 
 The redirect is compatibility, not a boundary: where it is lost, the policy
-decides, so the exec fails with `EPERM`. That holds for every provider but
-swift's native mode: flox, mise and pixi measured 2026-11-27. Measured
+decides, so the exec fails with `EPERM`. That holds for every provider in a
+standard build: flox, mise and pixi measured 2026-11-27. Measured
 2026-11-23, macOS 15.8.3 arm64, unless noted:
 
 | What loses it | Example |
@@ -898,6 +903,10 @@ under that name.
 
 ## `swift build` in a sandbox needed three things the manifest had to declare — now none
 
+**Research builds only.** A standard build has no swift provider and
+refuses `provider = "swift"` (`exclude-swift-from-standard-build`); this
+entry records the provider behind the `research-swift-provider` feature.
+
 An earlier version of this entry listed what a project had to put in its
 own manifest before `env.provider = "swift"` would build: two Darwin
 per-user directories granted read-write (`/var/folders/…/T` and `…/C`,
@@ -1185,7 +1194,7 @@ Everything outside it is refused by name rather than approximated.
   runtimes were not.
 - **No host userland.** A sandbox has what `[tools]` declares plus a shell.
   On Linux there is no `grep` or `sed` unless a tool provides one. macOS
-  grants `/bin` for the shell, as swift does.
+  grants `/bin` for the shell.
 - **`mise run` is unavailable inside.** The host mise binary and its task
   runner are not granted, so `[tasks]` is carried nowhere. Run the command
   directly. `doctor` says so.
