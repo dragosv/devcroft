@@ -26,8 +26,21 @@ def entry(out, name, data=b"", mode=stat.S_IFDIR | 0o755, ino=1, major=0, minor=
     out.write(b"\0" * (-out.tell() % 4))
 
 
+def runtime_names():
+    """The native runtime's utilities and the base names, read from the Rust
+    source the guest runtime is built from, so the lists cannot drift."""
+    import re
+    repo = ROOT.parent.parent
+    applets = re.findall(r'\(a_\w+, uu_\w+, "([a-z]+)"\)', (repo / "src/runtime/applets.rs").read_text())
+    names_src = (repo / "src/runtime/names.rs").read_text()
+    block = names_src[names_src.index("pub const BASE_NAMES"):]
+    block = block[:block.index("];")]
+    base = re.findall(r'"([a-z]+)"', block)
+    return applets + ["sh"], base
+
+
 def build(out_dir, arch, zig, keeper=None, busybox=None, workload=False, nix=False, adaptable=False, setup=False, agents=False, pid1_exit_probe=False,
-          setup_fault_probe=False, remote_ssh=False, cache_boundary_probe=False):
+          setup_fault_probe=False, remote_ssh=False, cache_boundary_probe=False, runtime=None):
     if nix and not workload:
         raise ValueError('Nix fixture requires the workload block devices')
     if pid1_exit_probe and (not keeper or not nix or agents or adaptable):
@@ -84,7 +97,20 @@ def build(out_dir, arch, zig, keeper=None, busybox=None, workload=False, nix=Fal
             entry(archive, name, ino=ino)
         entry(archive, "guest-keeper", keeper.read_bytes(), stat.S_IFREG | 0o755, ino=13)
         entry(archive, "bin/busybox", busybox.read_bytes(), stat.S_IFREG | 0o755, ino=14)
-        for ino, name in enumerate(["sh", "cat", "sleep", "printf", "stty", "env", "test", "wc", "head", "kill", "mkdir", "rm", "nc", "cp", "find", "sha256sum", "sort", "xargs", "grep", "cmp", "tr", "sync", "uname", "sed", "awk", "ln", "mv", "install", "tar", "cut", "tail"], 50):
+        busybox_links = ["sh", "cat", "sleep", "printf", "stty", "env", "test", "wc", "head", "kill", "mkdir", "rm", "nc", "cp", "find", "sha256sum", "sort", "xargs", "grep", "cmp", "tr", "sync", "uname", "sed", "awk", "ln", "mv", "install", "tar", "cut", "tail"]
+        if runtime:
+            # devcroft's runtime replaces busybox for every base name it has;
+            # a base name it lacks is absent, as natively, unless the
+            # environment supplies it. Other busybox applets stay.
+            provided, base = runtime_names()
+            busybox_links = [n for n in busybox_links if n not in base]
+            entry(archive, "guest-runtime", runtime.read_bytes(), stat.S_IFREG | 0o755, ino=200)
+            entry(archive, "runtime", ino=201)
+            for ino, name in enumerate(provided, 202):
+                entry(archive, f"runtime/{name}", b"/guest-runtime", stat.S_IFLNK | 0o777, ino=ino)
+            for ino, name in enumerate(provided, 302):
+                entry(archive, f"bin/{name}", f"/runtime/{name}".encode(), stat.S_IFLNK | 0o777, ino=ino)
+        for ino, name in enumerate(busybox_links, 50):
             entry(archive, f"bin/{name}", b"busybox", stat.S_IFLNK | 0o777, ino=ino)
         entry(archive, "private/credential", b"guest-private-sentinel\n", stat.S_IFREG | 0o600, ino=30)
         entry(archive, "bin/readonly-data", b"runtime-read-control\n", stat.S_IFREG | 0o644, ino=32)
@@ -116,6 +142,9 @@ def build(out_dir, arch, zig, keeper=None, busybox=None, workload=False, nix=Fal
     if pid1_exit_probe:
         result['pid1_exit_probe'] = True
         result['pid1_exit_probe_schema'] = 2
+    if runtime:
+        result["runtime"] = {"binary_sha256": hashlib.sha256(runtime.read_bytes()).hexdigest(),
+                             "names": runtime_names()[0]}
     if keeper:
         result.update(fixture="stage-b-real-keeper", nono="0.77.0",
                       keeper_sha256=hashlib.sha256(keeper.read_bytes()).hexdigest(),

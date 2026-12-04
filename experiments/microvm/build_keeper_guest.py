@@ -29,6 +29,8 @@ def main():
     parser.add_argument('--remote-ssh-fixture', action='store_true',
                         help='separate trusted Remote-SSH guest whose keeper adds fixed port 9091')
     parser.add_argument('--out', type=Path, help='separate guest artifacts; preserve earlier measured images')
+    parser.add_argument('--runtime', action='store_true',
+                        help="add devcroft's base runtime (guest-runtime) in place of busybox for the base names")
     args = parser.parse_args()
     if args.pid1_exit_probe and (not args.nix or not args.out or args.agents or args.adaptable):
         parser.error('--pid1-exit-probe requires --nix --out and excludes --agents/--adaptable')
@@ -100,19 +102,32 @@ def main():
         busybox = out / "busybox"
         busybox.write_bytes(archive.extractfile(members[0]).read())
     keeper = target_dir / "aarch64-unknown-linux-musl/release/devcroft-guest-keeper"
+    runtime_bin = None
+    if args.runtime:
+        rcrate = ROOT / "guest-runtime"
+        subprocess.run(["cargo", "build", "--manifest-path", str(rcrate / "Cargo.toml"), "--locked",
+                        "--target", "aarch64-unknown-linux-musl", "--release",
+                        "--target-dir", str(rcrate / "target")], check=True, env=env, timeout=1800)
+        runtime_bin = rcrate / "target/aarch64-unknown-linux-musl/release/devcroft-guest-runtime"
     build(out, "aarch64", zig, keeper=keeper, busybox=busybox, workload=args.workload, nix=args.nix,
           adaptable=args.adaptable, setup=args.setup_window, agents=args.agents,
           pid1_exit_probe=args.pid1_exit_probe, setup_fault_probe=args.setup_fault_probe,
-          remote_ssh=args.remote_ssh_fixture)
+          remote_ssh=args.remote_ssh_fixture, runtime=runtime_bin)
     receipt = json.loads((out / "guest.json").read_text())
     sources = [*sorted((ROOT.parent.parent / "src/keeper").glob("*.rs")),
                ROOT.parent.parent / "src/ssh/server.rs", ROOT.parent.parent / "src/ssh/sftp.rs",
                *sorted((crate / "src").glob("*.rs")), crate / "Cargo.toml", crate / "Cargo.lock",
                crate / "zig-linker.sh", crate / "zig-ar.sh", ROOT / "build_keeper_guest.py",
-               ROOT / "build_guest.py", ROOT / "guest/init.c"]
+               ROOT / "build_guest.py", ROOT / "guest/init.c",
+               ROOT.parent.parent / "src/runtime/names.rs", ROOT.parent.parent / "src/runtime/targets.rs"]
     sources.extend([ROOT / 'fixtures/ssh-consumption-windows.json', ROOT / 'freeze_ssh_sources.py', *sorted(expected)])
     if args.adaptable:
         sources.extend([ROOT / 'fixtures/adaptable-recipe-aarch64.json', ROOT / 'adaptable/recipe.py'])
+    if args.runtime:
+        repo = ROOT.parent.parent
+        sources.extend([repo / 'src/runtime/applets.rs', repo / 'src/runtime/sh.rs',
+                        ROOT / 'guest-runtime/Cargo.toml', ROOT / 'guest-runtime/Cargo.lock',
+                        ROOT / 'guest-runtime/src/main.rs'])
     receipt["sources"] = {str(p.relative_to(ROOT.parent.parent)): hashlib.sha256(p.read_bytes()).hexdigest()
                           for p in sources}
     receipt["busybox_package"] = pin

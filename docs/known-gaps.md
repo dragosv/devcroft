@@ -772,6 +772,7 @@ against `/bin/sh`:
 | `(…) &` and `{ …; } &` | silently lost when the shell exits first: `(sleep 0.2; touch f) & echo d` never writes `f` (0 of 20; `/bin/sh` 20 of 20; 2026-12-19). With a `wait` after it, it finishes |
 | `${#s}` | counts bytes, not characters: `ăîș` is 6 (2026-12-19) |
 | `wait PID`, `kill PID`, `kill -0 PID` | measured on `brush-core` 0.5.0 with a PID obtained otherwise: `wait PID` returned 99 and `kill PID` was refused (`kill -TERM PID` worked); not remeasured, since 0.6.0 still offers no PID |
+| `cmd 2>&1` for an external command | **stderr is not redirected**: it stays on the shell's stderr (observed 2026-11-29 on `brush-core` 0.5.0 natively on macOS and in a VM-mode guest; not remeasured on 0.6.0) |
 
 Generation 3 fixed what generation 2 (`brush-core` 0.5.0, 2026-11-24) got
 wrong: an `IFS` that is not whitespace no longer splits literal words or loses

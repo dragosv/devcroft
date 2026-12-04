@@ -11,6 +11,15 @@ mod sftp;
 #[path = "ssh_server.rs"]
 mod ssh_server;
 
+/// The base names and rule B's targets, the native runtime's own files
+/// (`align-vm-runtime-with-native` 5.5).
+#[allow(dead_code)]
+#[path = "../../../../src/runtime/names.rs"]
+mod runtime_names;
+#[allow(dead_code)]
+#[path = "../../../../src/runtime/targets.rs"]
+mod runtime_targets;
+
 #[allow(dead_code)]
 mod runtime {
     pub mod redirect {

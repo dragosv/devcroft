@@ -33,6 +33,24 @@ impl TempHarness {
             .unwrap_or(0);
         let root =
             std::env::temp_dir().join(format!("dc-vm-cli-{tag}-{}-{nanos}", std::process::id()));
+        Self::at(root)
+    }
+
+    /// A harness whose root is short enough for a native sandbox's unix
+    /// sockets (macOS `SUN_LEN`, 104 bytes), which the per-user `TMPDIR`
+    /// under `/var/folders` is not.
+    fn new_short(tag: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(0);
+        Self::at(PathBuf::from(format!(
+            "/private/tmp/dc-{tag}-{:x}{nanos:x}",
+            std::process::id()
+        )))
+    }
+
+    fn at(root: PathBuf) -> Self {
         let home = root.join("home");
         let xdg_config = root.join("xdg-config");
         fs::create_dir_all(&home).unwrap();
@@ -57,6 +75,31 @@ impl TempHarness {
             cmd.env(k, v);
         }
         cmd.output().expect("execute devcroft binary")
+    }
+
+    /// `run_in` with `input` on the command's stdin (a piped, non-terminal
+    /// session, as a script would drive `devcroft shell`).
+    fn run_in_with_stdin(&self, cwd: &Path, args: &[&str], input: &str) -> Output {
+        use std::io::Write as _;
+        let mut child = Command::new(devcroft_bin())
+            .args(args)
+            .current_dir(cwd)
+            .env("HOME", &self.home)
+            .env("XDG_CONFIG_HOME", &self.xdg_config)
+            .env_remove("DEVCROFT_VM_MANIFEST")
+            .env_remove("DEVCROFT_VM_ROLLBACK")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("execute devcroft binary");
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(input.as_bytes())
+            .expect("write stdin");
+        child.wait_with_output().expect("wait for devcroft")
     }
 
     /// Accept the project's VM egress hosts and forwarded names, as a user
@@ -330,6 +373,8 @@ fn vm_ssh_config_gates_on_trusted_editor_grant_and_preserves_native_default() {
         shares: Vec::new(),
         provider_env: BTreeMap::new(),
         store_disk: None,
+        provenance: Vec::new(),
+        shell: None,
     };
     fs::write(
         ctrl.join("vm-cli.json"),
@@ -835,10 +880,11 @@ fn real_libkrun_vm_egress_proxy_and_brokered_credentials_e2e() {
         String::from_utf8_lossy(&denied_host.stdout),
         String::from_utf8_lossy(&denied_host.stderr)
     );
-    let denied_out = String::from_utf8_lossy(&denied_host.stdout);
+    let denied_out = stdout_and_stderr(&denied_host);
     assert!(
         denied_out.contains("403"),
-        "expected 403 for example.com, got: {denied_out}"
+        "expected 403 for example.com, got: {denied_out}\nstderr: {}",
+        String::from_utf8_lossy(&denied_host.stderr)
     );
 
     // Brokered request with wrong placeholder -> refused before reaching upstream.
@@ -860,7 +906,7 @@ fn real_libkrun_vm_egress_proxy_and_brokered_credentials_e2e() {
         String::from_utf8_lossy(&wrong_broker.stdout),
         String::from_utf8_lossy(&wrong_broker.stderr)
     );
-    let wrong_broker_out = String::from_utf8_lossy(&wrong_broker.stdout).to_ascii_lowercase();
+    let wrong_broker_out = stdout_and_stderr(&wrong_broker).to_ascii_lowercase();
     assert!(
         wrong_broker_out.contains("401") || wrong_broker_out.contains("403"),
         "expected 401/403 for wrong broker placeholder, got: {wrong_broker_out}"
@@ -890,7 +936,7 @@ fn real_libkrun_vm_egress_proxy_and_brokered_credentials_e2e() {
         String::from_utf8_lossy(&valid_broker.stdout),
         String::from_utf8_lossy(&valid_broker.stderr)
     );
-    let valid_broker_raw = String::from_utf8_lossy(&valid_broker.stdout);
+    let valid_broker_raw = stdout_and_stderr(&valid_broker);
     let valid_broker_lower = valid_broker_raw.to_ascii_lowercase();
     assert!(
         !valid_broker_raw.contains(real_secret),
@@ -925,7 +971,7 @@ fn real_libkrun_vm_egress_proxy_and_brokered_credentials_e2e() {
         String::from_utf8_lossy(&allow_http.stdout),
         String::from_utf8_lossy(&allow_http.stderr)
     );
-    let allow_out = String::from_utf8_lossy(&allow_http.stdout);
+    let allow_out = stdout_and_stderr(&allow_http);
     let allow_lower = allow_out.to_ascii_lowercase();
     assert!(
         allow_lower.contains("http/1.1") && !allow_lower.contains("devcroft: egress denied"),
@@ -1807,6 +1853,17 @@ fn local_bundle(h: &TempHarness, kernel: &str, guest_dir: &str) -> Option<PathBu
     Some(manifest_path)
 }
 
+/// Both streams of a guest command. The runtime's `sh` (brush) does not apply
+/// `2>&1` to external commands (`docs/known-gaps.md`), so a check must not rely
+/// on it to find what `wget -S` prints on stderr.
+fn stdout_and_stderr(out: &std::process::Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
 fn exec_sh(h: &TempHarness, cwd: &Path, script: &str) -> (i32, String, String) {
     let out = h.run_in(cwd, &["exec", "--", "/bin/sh", "-c", script], &[]);
     (
@@ -2032,12 +2089,42 @@ fn real_libkrun_vm_nix_environment_comes_from_the_project_flake_e2e() {
         String::from_utf8_lossy(&up.stderr)
     );
     assert!(up_out.contains("environment: nix flake"), "{up_out}");
-    eprintln!(
-        "first up --vm: {}",
-        up_out
-            .lines()
-            .find(|l| l.contains("environment:"))
-            .unwrap_or("")
+    for line in up_out
+        .lines()
+        .filter(|l| l.contains("environment:") || l.contains("shell:") || l.contains("base names"))
+    {
+        eprintln!("first up --vm: {line}");
+    }
+    // The shell comes from the flake's closure, as native resolution would
+    // pick it, and the base names are reported by provenance kind.
+    let shell_line = up_out
+        .lines()
+        .find(|l| l.starts_with("devcroft: shell: "))
+        .unwrap_or_else(|| panic!("no shell line: {up_out}"));
+    assert!(shell_line.contains("/nix/store/"), "{shell_line}");
+    assert!(
+        up_out.contains("devcroft: base names by name: "),
+        "{up_out}"
+    );
+    let (code, out, err) = exec_sh(
+        &h,
+        &proj,
+        "echo \"$SHELL\"; case \":$PATH:\" in *:/usr/bin:*|*:/bin:*) echo base-on-path;; esac",
+    );
+    assert_eq!(code, 0, "{err}");
+    let mut lines = out.lines();
+    let shell = lines.next().unwrap_or("");
+    assert!(shell.starts_with("/nix/store/"), "{out}");
+    assert!(shell_line.ends_with(shell), "{shell_line} vs {out}");
+    assert_eq!(lines.next(), None, "guest image base is on PATH: {out}");
+    // `devcroft shell` starts that shell, as native `shell` starts the one
+    // recorded at `up`.
+    let sh = h.run_in_with_stdin(&proj, &["shell"], "readlink /proc/$$/exe\nexit\n");
+    let sh_out = String::from_utf8_lossy(&sh.stdout);
+    assert!(
+        sh_out.trim().starts_with("/nix/store/") && sh_out.contains("bash"),
+        "shell did not start the closure shell: {sh_out}\nstderr: {}",
+        String::from_utf8_lossy(&sh.stderr)
     );
 
     let (code, out, err) = exec_sh(
@@ -2071,4 +2158,241 @@ fn real_libkrun_vm_nix_environment_comes_from_the_project_flake_e2e() {
         String::from_utf8_lossy(&up2.stderr)
     );
     assert!(String::from_utf8_lossy(&up2.stdout).contains("(reused in"));
+}
+
+/// `(name or absolute path, kind, path)` per line of a `base.runtime`
+/// section of `policy --render`, native or VM: `ls (by name)` is keyed `ls`.
+fn parse_base_runtime(render: &str) -> BTreeMap<String, (String, String)> {
+    let mut out = BTreeMap::new();
+    let Some(section) = render.split("\nbase.runtime ").nth(1) else {
+        return out;
+    };
+    for line in section.lines().skip(1) {
+        let Some(line) = line.strip_prefix("  ") else {
+            break;
+        };
+        let Some((lookup, prov)) = line.split_once("  ") else {
+            continue;
+        };
+        let lookup = lookup.trim_end_matches(" (by name)").to_owned();
+        let prov = prov.trim();
+        let kind = prov.split([':', ' ']).next().unwrap_or("").to_owned();
+        let path = prov.rsplit(':').next().unwrap_or("").to_owned();
+        let path = if kind == "absent" {
+            String::new()
+        } else {
+            path
+        };
+        out.insert(lookup, (kind, path));
+    }
+    out
+}
+
+/// `align-vm-runtime-with-native` 5.5: one project, brought up natively and
+/// then in a VM, records the same provenance kind for every base name in
+/// both lookup forms, and every entry of the VM record is what runs in the
+/// guest.
+#[test]
+fn real_libkrun_vm_base_runtime_matches_native_for_the_same_project_e2e() {
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let m = repo_root.join("experiments/microvm");
+    let helper = m.join("libkrun/target/debug/devcroft-krun-spike");
+    let kernel = m.join("artifacts/kernel-virtiofs/Image");
+    let initramfs = m.join("artifacts/stage-b-store/initramfs.cpio");
+    let runtime = m.join("artifacts/stage-b-store/runtime.img");
+    let prep = m.join("artifacts/prep/prep.img");
+    let seed = m.join("artifacts/prep/store.seed.img");
+    let name = "real_libkrun_vm_base_runtime_matches_native_for_the_same_project_e2e";
+    if ![&helper, &kernel, &initramfs, &runtime, &prep, &seed]
+        .iter()
+        .all(|p| p.is_file())
+    {
+        eprintln!("skipping {name}: artifacts absent");
+        return;
+    }
+    if std::env::var_os("DEVCROFT_E2E_NETWORK").is_none() {
+        eprintln!("skipping {name}: set DEVCROFT_E2E_NETWORK=1 (downloads from cache.nixos.org)");
+        return;
+    }
+    if !devcroft::policy::backend_supported() || !devcroft::provider::host_can_build_nix_closures()
+    {
+        eprintln!(
+            "skipping {name}: the native half needs a sandbox backend and a usable Nix store"
+        );
+        return;
+    }
+    let mut h = TempHarness::new_short("par");
+    h.sandbox_to_cleanup = Some("parityproj".into());
+    let proj = h.root.join("parityproj");
+    write_project_manifest(&proj, "parityproj", "nix");
+    fs::copy(m.join("nix/flake.lock"), proj.join("flake.lock")).unwrap();
+    fs::write(
+        proj.join("flake.nix"),
+        r#"{
+  inputs.nixpkgs.url = "github:NixOS/nixpkgs/0e251e24a4f24e036a084b6b4b2d2491af4167f4";
+  outputs = { self, nixpkgs }:
+    let shell = system:
+      let pkgs = import nixpkgs { inherit system; };
+      in pkgs.mkShellNoCC { packages = [ pkgs.hello ]; };
+    in {
+      devShells.aarch64-darwin.default = shell "aarch64-darwin";
+      devShells.aarch64-linux.default = shell "aarch64-linux";
+    };
+}
+"#,
+    )
+    .unwrap();
+    let proj = fs::canonicalize(&proj).unwrap();
+
+    // Native.
+    let up = h.run_in(&proj, &["up"], &[]);
+    assert_eq!(
+        up.status.code(),
+        Some(0),
+        "native up failed\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&up.stdout),
+        String::from_utf8_lossy(&up.stderr)
+    );
+    let render = h.run_in(&proj, &["policy", "--render"], &[]);
+    let native = parse_base_runtime(&String::from_utf8_lossy(&render.stdout));
+    assert!(
+        !native.is_empty(),
+        "no native base.runtime: {}",
+        String::from_utf8_lossy(&render.stdout)
+    );
+    let rm = h.run_in(&proj, &["rm", "--yes"], &[]);
+    assert_eq!(
+        rm.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&rm.stderr)
+    );
+
+    // VM.
+    let inst = h.run_in(
+        &proj,
+        &[
+            "runtime",
+            "install-local",
+            "--helper",
+            helper.to_str().unwrap(),
+            "--kernel",
+            kernel.to_str().unwrap(),
+            "--initramfs",
+            initramfs.to_str().unwrap(),
+            "--runtime",
+            runtime.to_str().unwrap(),
+            "--prep-image",
+            prep.to_str().unwrap(),
+            "--store-seed",
+            seed.to_str().unwrap(),
+            "--version",
+            "parity-e2e-1",
+        ],
+        &[],
+    );
+    assert_eq!(
+        inst.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&inst.stderr)
+    );
+    let up = h.run_in(&proj, &["up", "--vm"], &[]);
+    assert_eq!(
+        up.status.code(),
+        Some(0),
+        "up --vm failed\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&up.stdout),
+        String::from_utf8_lossy(&up.stderr)
+    );
+    let render = h.run_in(&proj, &["policy", "--render"], &[]);
+    let vm = parse_base_runtime(&String::from_utf8_lossy(&render.stdout));
+
+    // The same kind for every base name, in both lookup forms.
+    let mut differences = Vec::new();
+    for (lookup, (kind, path)) in &native {
+        match vm.get(lookup) {
+            Some((vm_kind, _)) if vm_kind == kind => {}
+            Some((vm_kind, vm_path)) => differences.push(format!(
+                "{lookup}: native {kind}:{path}, VM {vm_kind}:{vm_path}"
+            )),
+            None => differences.push(format!("{lookup}: native {kind}, not in the VM record")),
+        }
+    }
+    for lookup in vm.keys().filter(|k| !native.contains_key(*k)) {
+        differences.push(format!("{lookup}: in the VM record only"));
+    }
+    let count = |r: &BTreeMap<String, (String, String)>| {
+        let mut c: BTreeMap<&str, usize> = BTreeMap::new();
+        for (kind, _) in r.values() {
+            *c.entry(kind).or_default() += 1;
+        }
+        format!("{c:?}")
+    };
+    eprintln!("parity: native {}, VM {}", count(&native), count(&vm));
+    assert!(
+        differences.is_empty(),
+        "native and VM disagree:\n{}",
+        differences.join("\n")
+    );
+
+    // Every VM entry is what runs in the guest: by name, the first
+    // executable on `PATH` is the recorded file; by absolute path, it
+    // executes exactly when the record says it resolves.
+    let mut script = String::from("exec </dev/null\n");
+    for (lookup, (kind, path)) in &vm {
+        let recorded = if kind == "absent" {
+            "/nonexistent"
+        } else {
+            path
+        };
+        if lookup.starts_with('/') {
+            let n = lookup.rsplit('/').next().unwrap();
+            let args = match n {
+                "sh" => "-c true",
+                "nohup" => "true",
+                _ => "--version",
+            };
+            script.push_str(&format!(
+                "{lookup} {args} >/dev/null 2>/dev/null; rc=$?; \
+                 if [ '{lookup}' -ef '{recorded}' ]; then same=1; else same=0; fi; \
+                 echo \"{lookup}|$rc|$same\"\n"
+            ));
+        } else {
+            script.push_str(&format!(
+                "p=; o=$IFS; IFS=:; for d in $PATH; do \
+                 if [ -z \"$p\" ] && [ -f \"$d/{lookup}\" ] && [ -x \"$d/{lookup}\" ]; then p=\"$d/{lookup}\"; fi; \
+                 done; IFS=$o; \
+                 if [ -n \"$p\" ] && [ \"$p\" -ef '{recorded}' ]; then same=1; else same=0; fi; \
+                 echo \"{lookup}|$p|$same\"\n"
+            ));
+        }
+    }
+    let (code, out, err) = exec_sh(&h, &proj, &script);
+    assert_eq!(code, 0, "{err}");
+    let mut mismatches = Vec::new();
+    for line in out.lines() {
+        let mut f = line.splitn(3, '|');
+        let (Some(lookup), Some(seen), Some(same)) = (f.next(), f.next(), f.next()) else {
+            continue;
+        };
+        let resolves = vm.get(lookup).is_some_and(|(k, _)| k != "absent");
+        let ran = if lookup.starts_with('/') {
+            !matches!(seen, "126" | "127")
+        } else {
+            !seen.is_empty()
+        };
+        if ran != resolves || (ran && same != "1") {
+            mismatches.push(format!(
+                "{lookup}: recorded {:?}, the guest saw {seen:?} (same file: {same})",
+                vm.get(lookup)
+            ));
+        }
+    }
+    assert_eq!(out.lines().count(), vm.len(), "probe output: {out}\n{err}");
+    assert!(
+        mismatches.is_empty(),
+        "the VM record does not match what runs:\n{}",
+        mismatches.join("\n")
+    );
 }

@@ -273,7 +273,141 @@ fn unescape_mount_path(field: &str) -> std::path::PathBuf {
     std::path::PathBuf::from(std::ffi::OsString::from_vec(out))
 }
 
+/// Variables native `up` sets for itself rather than taking from the dev
+/// shell: the sandbox's own HOME and scratch, and builder bookkeeping.
+const NATIVE_OWNED: [&str; 9] = [
+    "HOME",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "TEMPDIR",
+    "PWD",
+    "OLDPWD",
+    "SHLVL",
+    "NIX_BUILD_TOP",
+];
+
+/// Adopt the project's environment the preparation VM captured beside its
+/// store (`/nix/.devcroft-env.json`, `nix print-dev-env --json`), as a native
+/// keeper adopts the provider's environment: every session, SSH included,
+/// inherits it. `PATH` is the provider's, then devcroft's runtime; the shell
+/// is the first `sh` on that `PATH` inside the store, else the runtime's
+/// (`align-vm-runtime-with-native` 5.2-5.3). Runs single-threaded, before
+/// any thread or restriction.
+fn adopt_provider_environment() -> io::Result<()> {
+    let runtime_dir = std::path::Path::new("/runtime");
+    let mut path = String::new();
+    if let Ok(raw) = std::fs::read("/nix/.devcroft-env.json") {
+        let doc: serde_json::Value = serde_json::from_slice(&raw)
+            .map_err(|e| io::Error::other(format!("provider environment: {e}")))?;
+        if let Some(vars) = doc.get("variables").and_then(|v| v.as_object()) {
+            for (name, var) in vars {
+                if var.get("type").and_then(|t| t.as_str()) != Some("exported")
+                    || NATIVE_OWNED.contains(&name.as_str())
+                {
+                    continue;
+                }
+                let Some(value) = var.get("value").and_then(|v| v.as_str()) else {
+                    continue;
+                };
+                if name == "PATH" {
+                    path = value.to_owned();
+                } else {
+                    // SAFETY: `run` calls this first, single-threaded, before any thread starts.
+                    unsafe { std::env::set_var(name, value) };
+                }
+            }
+        }
+        eprintln!("guest keeper: adopted the provider environment from /nix/.devcroft-env.json");
+    }
+    if runtime_dir.is_dir() {
+        // Without a prepared environment, a bundle's toolchain at /usr/bin is
+        // the environment (the path `align-vm-runtime-with-native` 4.4 retires).
+        if path.is_empty() && std::path::Path::new("/toolchain/usr/bin").is_dir() {
+            path = "/usr/bin".to_owned();
+        }
+        let full = if path.is_empty() {
+            "/runtime".to_owned()
+        } else {
+            format!("{path}:/runtime")
+        };
+        let shell = full
+            .split(':')
+            .map(|dir| std::path::Path::new(dir).join("sh"))
+            .find(|candidate| {
+                std::fs::canonicalize(candidate).is_ok_and(|real| {
+                    real.starts_with("/nix/store") || candidate.starts_with(runtime_dir)
+                })
+            })
+            .unwrap_or_else(|| runtime_dir.join("sh"));
+        // SAFETY: `run` calls this first, single-threaded, before any thread starts.
+        unsafe {
+            std::env::set_var("PATH", &full);
+            std::env::set_var("DEVCROFT_SHELL", &shell);
+            std::env::set_var("SHELL", &shell);
+        }
+        eprintln!("guest keeper: shell {}", shell.display());
+        if path != "/usr/bin" {
+            link_absolute_names(&full, &shell)?;
+        }
+    } else if !path.is_empty() {
+        // SAFETY: `run` calls this first, single-threaded, before any thread starts.
+        unsafe { std::env::set_var("PATH", &path) };
+    }
+    Ok(())
+}
+
+/// Rule B in the guest (`add-own-userland` D4), as a native view writes it
+/// (`runtime::namespace`): `/bin/<name>` and `/usr/bin/<name>` for every base
+/// name are the target its bare name resolves to on the session `PATH` (the
+/// shell for `sh`), or absent when it has none, so an absolute path cannot
+/// run something the name would not. The image's own entries for base names
+/// are replaced. A directory that is a link elsewhere (a bundle toolchain's
+/// `/usr`) is left alone. Runs before restriction, on the guest's own root.
+fn link_absolute_names(path: &str, shell: &std::path::Path) -> io::Result<()> {
+    use std::path::{Path, PathBuf};
+    let runtime_dir = Path::new("/runtime");
+    let grants = [PathBuf::from("/nix/store"), runtime_dir.to_path_buf()];
+    let targets: std::collections::BTreeMap<String, PathBuf> = crate::runtime_targets::compute(
+        crate::runtime_names::BASE_NAMES,
+        path,
+        shell,
+        Some(runtime_dir),
+        &grants,
+    )
+    .into_iter()
+    .collect();
+    let mut linked = 0;
+    for dir in ["/bin", "/usr/bin"] {
+        let dir = Path::new(dir);
+        if dir.ancestors().any(|a| a.is_symlink()) {
+            continue;
+        }
+        std::fs::create_dir_all(dir)?;
+        for name in crate::runtime_names::BASE_NAMES {
+            let at = dir.join(name);
+            match std::fs::symlink_metadata(&at) {
+                Ok(meta) if meta.is_dir() => continue,
+                Ok(_) => std::fs::remove_file(&at)?,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+            if let Some(target) = targets.get(*name) {
+                std::os::unix::fs::symlink(target, &at)?;
+                linked += 1;
+            }
+        }
+    }
+    eprintln!(
+        "guest keeper: rule B: {linked} absolute-path entries for {} of {} base names",
+        targets.len(),
+        crate::runtime_names::BASE_NAMES.len()
+    );
+    Ok(())
+}
+
 pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
+    adopt_provider_environment()?;
     let listener = UnixListener::bind(SOCKET)?;
     let transport = vsock_listener(1025)?;
     let seed = crate::bootstrap::read("/dev/vdb")?;
@@ -320,6 +454,17 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
         .allow_path("/proc", AccessMode::Read)?
         .set_signal_mode(SignalMode::AllowSameSandbox)
         .block_network();
+    if std::path::Path::new("/runtime").is_dir() {
+        // devcroft's runtime: its links and the binary they name, read and
+        // executed, never written, as a native sandbox's runtime directory.
+        caps = caps
+            .allow_path("/runtime", AccessMode::Read)?
+            .allow_file("/guest-runtime", AccessMode::Read)?;
+    }
+    if std::path::Path::new("/usr/bin").is_dir() && !std::path::Path::new("/usr").is_symlink() {
+        // Rule B's `/usr/bin` entries, read and executed like `/bin`'s.
+        caps = caps.allow_path("/usr/bin", AccessMode::Read)?;
+    }
     for (store, mode) in store_mounts()? {
         caps = caps.allow_path(&store, mode)?;
         eprintln!(
