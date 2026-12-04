@@ -132,8 +132,15 @@ fn a_hook_denied_a_path_it_needs_is_told_which_and_by_what() {
         msg.contains(&format!("{}: not granted by any rule", config.display())),
         "the denied path and the rule must be named: {msg}"
     );
-    // What the hook itself saw is kept, so the two can be matched up.
-    assert!(msg.contains("No such file or directory"), "{msg}");
+    // What the hook itself saw is kept, so the two can be matched up. On
+    // Linux the mount view leaves the real home out, so the read finds
+    // nothing; on macOS Seatbelt sees the file and refuses it.
+    let seen = if cfg!(target_os = "macos") {
+        "Operation not permitted"
+    } else {
+        "No such file or directory"
+    };
+    assert!(msg.contains(&format!("the script saw \"{seen}\"")), "{msg}");
 }
 
 #[test]

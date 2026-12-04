@@ -225,6 +225,9 @@ fn process_tier_blocks_cross_process_signals_and_proc_reads() {
         } else {
             ("Operation not permitted", "Permission denied")
         };
+        // Only Linux reads `/proc` below (macOS has none to refuse).
+        #[cfg(not(target_os = "linux"))]
+        let _ = read_refusal;
 
         // Attack 1: kill() across the PID space.
         let out = Command::new(devcroft_bin)

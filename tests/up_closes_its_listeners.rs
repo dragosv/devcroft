@@ -21,6 +21,8 @@
 //! selected. Linux only: it maps this process's fds to socket paths through
 //! `/proc/net/unix`.
 
+#![cfg(target_os = "linux")]
+
 mod common;
 
 use common::for_each_row;
@@ -29,7 +31,6 @@ use devcroft::lifecycle::{StatePaths, UpOptions, UpOutcome, down};
 /// Socket inodes bound at `path`, from this network namespace's table.
 /// `up` binds in the caller, before any namespace, so the caller's table
 /// has them.
-#[cfg(target_os = "linux")]
 fn inodes_bound_at(path: &std::path::Path) -> Vec<String> {
     let table = std::fs::read_to_string("/proc/net/unix").unwrap();
     let path = path.to_string_lossy();
@@ -44,7 +45,6 @@ fn inodes_bound_at(path: &std::path::Path) -> Vec<String> {
 }
 
 /// This process's fds that refer to one of `inodes`.
-#[cfg(target_os = "linux")]
 fn own_fds_on(inodes: &[String]) -> Vec<String> {
     std::fs::read_dir("/proc/self/fd")
         .unwrap()
@@ -61,7 +61,6 @@ fn own_fds_on(inodes: &[String]) -> Vec<String> {
         .collect()
 }
 
-#[cfg(target_os = "linux")]
 #[test]
 fn an_in_process_up_leaves_no_listener_open_in_its_caller() {
     if !devcroft::policy::backend_supported() {
