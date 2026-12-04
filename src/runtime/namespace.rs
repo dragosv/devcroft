@@ -10,34 +10,15 @@ use super::BASE_NAMES;
 /// The namespace directory's name under a sandbox's artifact directory.
 pub const DIR: &str = "ns";
 
-/// The target of every base name that has one. `sh` is the resolved shell;
-/// any other name is its first executable hit on the sandbox's `PATH` that
-/// lies inside a grant. A runtime hit stays the runtime's link, never the
-/// binary it points at: the link's name is what selects the utility.
+/// The target of every base name that has one (`runtime::targets::compute`,
+/// which the VM guest keeper shares).
 pub fn compute(
     path: &str,
     shell: &Path,
     runtime_dir: Option<&Path>,
     grants: &[PathBuf],
 ) -> Vec<(String, PathBuf)> {
-    let target = |name: &str| -> Option<PathBuf> {
-        if name == "sh" {
-            return Some(shell.to_path_buf());
-        }
-        path.split(':').filter(|d| !d.is_empty()).find_map(|dir| {
-            let candidate = Path::new(dir).join(name);
-            if runtime_dir == Some(Path::new(dir)) {
-                return candidate.symlink_metadata().is_ok().then_some(candidate);
-            }
-            let real = candidate.canonicalize().ok()?;
-            (is_executable_file(&real) && grants.iter().any(|g| real.starts_with(g)))
-                .then_some(real)
-        })
-    };
-    BASE_NAMES
-        .iter()
-        .filter_map(|n| Some(((*n).to_owned(), target(n)?)))
-        .collect()
+    super::targets::compute(BASE_NAMES, path, shell, runtime_dir, grants)
 }
 
 /// What a Linux view holds for the runtime, built from [`compute`]'s answer.
@@ -120,11 +101,6 @@ impl RuntimeView {
             writable: self.writable.iter().map(|p| f(p)).collect(),
         }
     }
-}
-
-fn is_executable_file(p: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
 #[cfg(test)]

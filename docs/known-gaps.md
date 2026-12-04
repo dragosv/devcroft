@@ -576,6 +576,7 @@ against `/bin/sh`:
 | an `EXIT` trap in a subshell | does not run |
 | `$!` and `jobs -p` | empty, so a script cannot get a background job's PID, and `wait $!` and `kill $!` do nothing useful |
 | `wait PID`, `kill PID`, `kill -0 PID` | measured on `brush-core` 0.5.0 with a PID obtained otherwise: `wait PID` returned 99 and `kill PID` was refused (`kill -TERM PID` worked); not remeasured, since 0.6.0 still offers no PID |
+| `cmd 2>&1` for an external command | **stderr is not redirected**: it stays on the shell's stderr (observed 2026-11-29 on `brush-core` 0.5.0 natively on macOS and in a VM-mode guest; not remeasured on 0.6.0) |
 
 Generation 3 fixed what generation 2 (`brush-core` 0.5.0, 2026-11-24) got
 wrong: an `IFS` that is not whitespace no longer splits literal words or loses

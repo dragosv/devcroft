@@ -116,6 +116,142 @@ pub struct VmCliMetadata {
     /// The project's prepared Nix store, mounted read-only at `/nix`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store_disk: Option<PathBuf>,
+    /// Where each base name resolves in the guest, recorded at `up` as native
+    /// records it (`docs/base-runtime.md`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provenance: Vec<GuestProvenance>,
+    /// The shell sessions and SSH logins use in the guest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<String>,
+}
+
+/// One base name, one lookup form, and where it resolved in the guest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuestProvenance {
+    pub name: String,
+    /// `by-name`, or the absolute path looked up.
+    pub form: String,
+    /// `closure:<path>`, `runtime:gen-<N>:<path>`, `image:<path>` or `absent`.
+    pub kind: String,
+}
+
+/// The guest script that resolves every base name by `PATH` (never a shell
+/// builtin) and by absolute path, printing `name<TAB>form<TAB>path<TAB>real`.
+fn provenance_probe_script() -> String {
+    let mut s = String::from("set +e\n");
+    for name in crate::runtime::BASE_NAMES {
+        s.push_str(&format!(
+            "p=; o=$IFS; IFS=:; for d in $PATH; do if [ -x \"$d/{name}\" ]; then p=\"$d/{name}\"; break; fi; done; IFS=$o; \
+             printf '%s\\t%s\\t%s\\t%s\\n' {name} by-name \"$p\" \"$([ -n \"$p\" ] && realpath \"$p\" 2>/dev/null)\"\n"
+        ));
+        for abs in crate::runtime::absolute_paths(name) {
+            s.push_str(&format!(
+                "if [ -e {abs} ]; then printf '%s\\t%s\\t%s\\t%s\\n' {name} {abs} {abs} \"$(realpath {abs} 2>/dev/null)\"; \
+                 else printf '%s\\t%s\\t\\t\\n' {name} {abs}; fi\n"
+            ));
+        }
+    }
+    s
+}
+
+/// Classify one probe line as native classifies a resolution.
+fn classify_guest_resolution(path: &str, real: &str) -> String {
+    if path.is_empty() {
+        return "absent (not present)".to_owned();
+    }
+    if real.starts_with("/nix/store/") {
+        return format!("closure:{real}");
+    }
+    if real == "/guest-runtime" {
+        return format!("runtime:gen-{}:{path}", crate::runtime::GENERATION);
+    }
+    format!("image:{}", if real.is_empty() { path } else { real })
+}
+
+fn parse_provenance(raw: &str) -> Vec<GuestProvenance> {
+    raw.lines()
+        .filter_map(|line| {
+            let mut f = line.split('\t');
+            let (name, form, path, real) =
+                (f.next()?, f.next()?, f.next()?, f.next().unwrap_or(""));
+            Some(GuestProvenance {
+                name: name.to_owned(),
+                form: form.to_owned(),
+                kind: classify_guest_resolution(path, real),
+            })
+        })
+        .collect()
+}
+
+/// Run the provenance probe in a ready guest; the shell is read from the
+/// keeper's environment as the guest resolved it.
+fn probe_guest_provenance(
+    keeper_socket: &Path,
+    cwd: &Path,
+) -> Result<(Vec<GuestProvenance>, Option<String>), VmCliError> {
+    let script = format!(
+        "{}printf 'SHELL\\t%s\\n' \"$SHELL\"\n",
+        provenance_probe_script()
+    );
+    let client = VmKeeperClient::new(keeper_socket, Duration::from_secs(30));
+    let mut session = client
+        .open_session(crate::keeper::protocol::SpawnRequest {
+            cmd: "/bin/sh".to_owned(),
+            args: vec!["-c".to_owned(), script],
+            cwd: cwd.to_string_lossy().into_owned(),
+            env: BTreeMap::new(),
+            pty: None,
+        })
+        .map_err(|e| VmCliError::layered(e.layer(), e.to_string()))?;
+    session
+        .close_stdin()
+        .map_err(|e| VmCliError::layered(e.layer(), e.to_string()))?;
+    let mut out = Vec::new();
+    loop {
+        match session
+            .read_frame()
+            .map_err(|e| VmCliError::layered(e.layer(), e.to_string()))?
+        {
+            crate::keeper::protocol::Frame::Stdout(b) if out.len() < 1 << 20 => {
+                out.extend_from_slice(&b)
+            }
+            crate::keeper::protocol::Frame::Exit(_) => break,
+            _ => {}
+        }
+    }
+    let text = String::from_utf8_lossy(&out);
+    let shell = text
+        .lines()
+        .find_map(|l| l.strip_prefix("SHELL\t"))
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let records = text
+        .lines()
+        .filter(|l| !l.starts_with("SHELL\t"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Ok((parse_provenance(&records), shell))
+}
+
+/// One line per provenance kind, for `up` and `status`.
+pub fn provenance_summary(records: &[GuestProvenance]) -> String {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for r in records.iter().filter(|r| r.form == "by-name") {
+        let kind = r.kind.split(':').next().unwrap_or("");
+        *counts
+            .entry(if kind.starts_with("absent") {
+                "absent"
+            } else {
+                kind
+            })
+            .or_default() += 1;
+    }
+    counts
+        .iter()
+        .map(|(k, n)| format!("{n} {k}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// The directories a native sandbox of this project writes, created as native
@@ -195,8 +331,9 @@ impl VmCliInstance {
 /// the loopback proxy URLs and brokered credential placeholders/endpoints when
 /// the host egress proxy is active).
 pub fn vm_session_env(instance: &VmCliInstance) -> BTreeMap<String, String> {
-    let mut env = instance.meta.provider_env.clone();
-    env.extend(instance.meta.direct_env.clone());
+    // The provider's environment is the guest keeper's own (it adopts what
+    // preparation captured), so sessions inherit it, PATH included.
+    let mut env = instance.meta.direct_env.clone();
     if !instance.meta.egress_allow.is_empty() && instance.meta.proxy_process.is_some() {
         for (k, v) in crate::proxy::client_env(VM_GUEST_EGRESS_PROXY_PORT, "") {
             env.insert(k, v);
@@ -1541,6 +1678,13 @@ pub fn up_vm_instance(
         last_stop: None,
     };
 
+    // Where every base name resolves in this guest, as native records it.
+    let probe_cwd = shares
+        .iter()
+        .find(|s| s.role == ShareRole::Workspace)
+        .map(|s| s.host_path.clone())
+        .unwrap_or_else(|| PathBuf::from(CANONICAL_GUEST_WORKSPACE));
+    let (provenance, guest_shell) = probe_guest_provenance(&endpoints.keeper_socket, &probe_cwd)?;
     let cli_meta = VmCliMetadata {
         schema: VM_CLI_META_SCHEMA_V1,
         sandbox_name: sandbox_name.to_owned(),
@@ -1569,6 +1713,8 @@ pub fn up_vm_instance(
             .map(|s| super::prepare_vm::session_provider_env(&s.env))
             .unwrap_or_default(),
         store_disk: prepared.as_ref().map(|s| s.disk.clone()),
+        provenance,
+        shell: guest_shell,
     };
 
     save_vm_state(&vm_state_path(&endpoints.controller_dir), &state)?;
@@ -2304,7 +2450,44 @@ pub fn render_vm_policy_plan(
     for name in direct_credentials {
         let _ = writeln!(out, "  credential-clear-env: {name}");
     }
+    if let Some(inst) = existing.as_ref().filter(|i| !i.meta.provenance.is_empty()) {
+        render_guest_base_runtime(&mut out, &inst.meta.provenance, inst.meta.shell.as_deref());
+    }
     Ok(out)
+}
+
+/// The guest's base-runtime record, in the lines native `policy --render`
+/// prints for a native sandbox (`policy::render`), so the two can be read,
+/// and compared, side by side.
+fn render_guest_base_runtime(out: &mut String, records: &[GuestProvenance], shell: Option<&str>) {
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "base.runtime (revision {}; where shell and userland resolve in the guest):",
+        crate::runtime::BASE_NAMES_REVISION
+    );
+    if let Some(shell) = shell {
+        let _ = writeln!(out, "  shell: {shell}");
+    }
+    for r in records {
+        let lookup = if r.form == "by-name" {
+            format!("{} (by name)", r.name)
+        } else {
+            r.form.clone()
+        };
+        let _ = writeln!(out, "  {lookup:<24} {}", r.kind);
+    }
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for r in records {
+        let kind = r.kind.split([':', ' ']).next().unwrap_or("");
+        *counts.entry(kind).or_default() += 1;
+    }
+    let totals = counts
+        .iter()
+        .map(|(k, n)| format!("{k} {n}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let _ = writeln!(out, "  totals: {totals}");
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2520,6 +2703,32 @@ pub fn explain_vm_why_path(shares: &[HelperShare], path: &str, op: &str) -> VmWh
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn guest_resolutions_are_classified_as_native_classifies_them() {
+        let raw = "sh\tby-name\t/nix/store/abc-bash/bin/sh\t/nix/store/abc-bash/bin/bash\n\
+                   ls\tby-name\t/runtime/ls\t/guest-runtime\n\
+                   grep\tby-name\t\t\n\
+                   nc\t/bin/nc\t/bin/nc\t/bin/busybox";
+        let records = parse_provenance(raw);
+        assert_eq!(records[0].kind, "closure:/nix/store/abc-bash/bin/bash");
+        assert_eq!(
+            records[1].kind,
+            format!("runtime:gen-{}:/runtime/ls", crate::runtime::GENERATION)
+        );
+        assert_eq!(records[2].kind, "absent (not present)");
+        assert_eq!(records[3].kind, "image:/bin/busybox");
+        assert_eq!(
+            provenance_summary(&records),
+            "1 absent, 1 closure, 1 runtime"
+        );
+        // Every base name is probed by name and at each absolute path.
+        let script = provenance_probe_script();
+        for name in crate::runtime::BASE_NAMES {
+            assert!(script.contains(&format!(" {name} by-name ")), "{name}");
+        }
+        assert!(script.contains("/usr/bin/env"));
+    }
+
     #[test]
     fn sessions_start_in_the_host_directory_when_the_project_is_shared() {
         let root = manifest_project("cwd", "[sandbox]\nname = \"t\"\n");
