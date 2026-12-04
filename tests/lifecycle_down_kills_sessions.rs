@@ -60,7 +60,16 @@ fn down_terminates_a_live_session_process_not_just_the_keeper() {
                 // Prints its own pid first, in the sandbox's numbering: the
                 // sandbox may have a PID namespace of its own
                 // (`add-up-pid-namespace`), so it is translated below.
-                args: vec!["-c".to_string(), "echo $$; sleep 100".to_string()],
+                //
+                // `exec`, so the session is one process from here on. With
+                // `sleep` forked instead, `down` lands while the shell is
+                // still spawning it, and a signal to a process group
+                // reaches only the members that exist at that instant: the
+                // `sleep` being created missed the SIGTERM and lived until
+                // the keeper's SIGKILL at the end of its grace (measured on
+                // macOS, 2 of 3 runs on the test row). That is the grace
+                // working, not a leak, but it is not what this test times.
+                args: vec!["-c".to_string(), "echo $$; exec sleep 100".to_string()],
                 cwd: project_root.to_str().unwrap().to_string(),
                 env: BTreeMap::new(),
                 pty: None,
