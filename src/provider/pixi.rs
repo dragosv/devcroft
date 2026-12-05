@@ -707,14 +707,14 @@ pub(crate) fn resolve(root: &Path) -> Result<Resolution, ProviderError> {
     let id: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
     let object = store.join(&id);
     let _lock = artifacts::lock(&store.join(format!(".{id}.lock")), true)?;
-    let receipt = object.join("complete.sha256");
+    let receipt = object.join(artifacts::RECEIPT);
     let prefix = object.join(".pixi/envs").join(&input.environment);
     let env = isolated_env(&store)?;
     let manifest_arg = object.join(&input.manifest);
     let manifest_arg = manifest_arg.to_string_lossy();
     if !receipt.exists() {
         if object.exists() {
-            std::fs::remove_dir_all(&object).map_err(io(&object))?;
+            artifacts::remove_object(&object).map_err(io(&object))?;
         }
         std::fs::create_dir_all(&object).map_err(io(&object))?;
         let staged_manifest = object.join(&input.manifest);

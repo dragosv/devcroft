@@ -22,7 +22,9 @@ The materialization policy SHALL grant write access only to the staging
 directory of the object being built and a scoped temporary directory. It
 SHALL grant read access only to the staged inputs, the recorded provider
 binary, devcroft's runtime, the host loader and libc family, and, when the
-lock has editable or path dependencies, the project directory read-only. It
+lock has editable or path dependencies, the project directory read-only. The
+staging directory is the object's own final path, unpublished until its
+receipt exists. It
 SHALL NOT grant the caller's home, other store objects, other staging
 directories, `/usr/bin` or the host's `PATH`.
 
@@ -74,11 +76,14 @@ that route through its own settings, never by rewriting the lock, and a
 
 ### Requirement: Objects are sealed host-side
 devcroft SHALL publish an object only after the installer exits 0 and a
-host-side check finds: no symlink resolving outside the object, no setuid,
-setgid or device file, and staged lock and manifest copies byte-identical to
-the inputs. Publication SHALL remove write permission, record the object's
-digest and move it into place atomically under the store lock. A failed or
-rejected staging directory SHALL be removed and never referenced.
+host-side check of its installed content finds: no symlink resolving outside
+it or to nothing, no setuid, setgid, device, FIFO or socket file, no
+hard-linked file with a link outside the object, and staged lock and manifest
+copies byte-identical to the inputs. Publication SHALL remove write
+permission from the content, record its digest, and publish the object by
+atomically renaming its receipt into place under the object's lock. An object
+without a receipt SHALL never be referenced. A failed or rejected object
+SHALL be removed.
 
 #### Scenario: Installer leaves an escaping symlink
 - **WHEN** an installer creates a symlink that resolves outside its object

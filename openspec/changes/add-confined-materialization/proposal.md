@@ -16,8 +16,8 @@ authenticated channels and the remaining host targets.
 
 - **Confined materialization.** `mise install --locked` and
   `pixi install --locked` run in a process restricted before it starts, like
-  confined provisioning. It can write only to a staging directory for the
-  object being built. Its egress goes through a proxy that allows only the hosts
+  confined provisioning. It can write only to the object being built,
+  which stays unpublished until devcroft seals it. Its egress goes through a proxy that allows only the hosts
   the lock and the backend need. It has an empty `HOME` and no access to the
   caller's credentials, and on macOS that includes the keychain. devcroft seals
   the result into the store on the host side. Installing no longer runs

@@ -141,7 +141,7 @@ pub(crate) fn sweep_unreferenced(
         let entry = entry.map_err(err)?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if is_object_id(&name) && !references.contains(&name) {
-            std::fs::remove_dir_all(entry.path()).map_err(err)?;
+            remove_object(&entry.path()).map_err(err)?;
         } else if name
             .strip_prefix('.')
             .and_then(|n| n.strip_suffix(".lock"))
@@ -239,6 +239,207 @@ pub(crate) fn installed_digest(provider: &str, root: &Path) -> Result<String, Pr
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect())
+}
+
+/// The name of an object's receipt: its content digest, written last. An
+/// object without one is unpublished, whatever else it holds.
+pub(crate) const RECEIPT: &str = "complete.sha256";
+
+/// Removes an object, published or not. A sealed object's content is
+/// read-only, and a directory without write permission can't have its
+/// entries unlinked, so write permission is restored first. Symlinks are
+/// never followed.
+pub(crate) fn remove_object(path: &Path) -> std::io::Result<()> {
+    fn writable(path: &Path) -> std::io::Result<()> {
+        let metadata = std::fs::symlink_metadata(path)?;
+        if !metadata.is_dir() {
+            return Ok(());
+        }
+        let mode = metadata.permissions().mode();
+        if mode & 0o200 == 0 {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode | 0o700))?;
+        }
+        for entry in std::fs::read_dir(path)? {
+            writable(&entry?.path())?;
+        }
+        Ok(())
+    }
+    match writable(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        other => other?,
+    }
+    std::fs::remove_dir_all(path)
+}
+
+// `Seal` and `seal` are called by the providers once they materialize
+// confined (`add-confined-materialization` 2.1, 3.1).
+/// What a confined installer left, checked and published host-side
+/// (`add-confined-materialization` C4).
+#[allow(dead_code)]
+pub(crate) struct Seal<'a> {
+    pub provider: &'a str,
+    /// The object, built in place at its final path: an installed prefix
+    /// embeds its absolute path (Conda's prefix replacement), so it can't be
+    /// moved after installing. Unpublished until the receipt exists.
+    pub object: &'a Path,
+    /// The installed content inside it: what is checked, made read-only and
+    /// digested, and what sandboxes are granted.
+    pub content: &'a Path,
+    /// The staged copies of the inputs, with the bytes each must still hold.
+    pub inputs: &'a [(PathBuf, &'a [u8])],
+}
+
+/// Checks `seal.content`, makes it read-only, and publishes `seal.object`
+/// by renaming its receipt into place. The caller holds the object's
+/// exclusive lock, which `_lock` stands for. Returns the digest. On any
+/// refusal nothing is published; the caller discards the object
+/// ([`remove_object`]).
+#[allow(dead_code)]
+pub(crate) fn seal(seal: &Seal<'_>, _lock: &StoreLock) -> Result<String, ProviderError> {
+    let Seal {
+        provider,
+        object,
+        content,
+        inputs,
+    } = *seal;
+    let refuse = |what: String| fail(provider, format!("{what}; no object was published"));
+    for (path, expected) in inputs {
+        if std::fs::read(path).ok().as_deref() != Some(*expected) {
+            return Err(refuse(format!(
+                "the installer changed its input {}",
+                path.display()
+            )));
+        }
+    }
+    let content_root = content
+        .canonicalize()
+        .map_err(|e| refuse(format!("{}: {e}", content.display())))?;
+    let object_root = object
+        .canonicalize()
+        .map_err(|e| refuse(format!("{}: {e}", object.display())))?;
+    if !content_root.starts_with(&object_root) {
+        return Err(refuse(format!(
+            "{} is not inside its object",
+            content.display()
+        )));
+    }
+
+    // Hard-linked files: every link must be inside the object, or a write
+    // elsewhere would change a published file (and making this one
+    // read-only would change the other).
+    let mut linked: std::collections::BTreeMap<(u64, u64), (u64, u64, PathBuf)> =
+        Default::default();
+    check_tree(provider, &content_root, &content_root, &mut linked)?;
+    if linked.values().any(|(seen, nlink, _)| seen < nlink) {
+        count_links(&object_root, &content_root, &mut linked)
+            .map_err(|e| refuse(format!("{}: {e}", object.display())))?;
+    }
+    if let Some((_, _, path)) = linked.values().find(|(seen, nlink, _)| seen < nlink) {
+        return Err(refuse(format!(
+            "{} is hard-linked to a file outside its object",
+            path.display()
+        )));
+    }
+
+    read_only(&content_root).map_err(|e| refuse(format!("{}: {e}", content.display())))?;
+    let digest = installed_digest(provider, &content_root)?;
+    let pending = object.join("complete.pending");
+    let receipt = object.join(RECEIPT);
+    std::fs::write(&pending, &digest)
+        .and_then(|()| std::fs::rename(&pending, &receipt))
+        .map_err(|e| refuse(format!("{}: {e}", receipt.display())))?;
+    Ok(digest)
+}
+
+/// Refuses setuid and setgid files, special files, and symlinks that dangle
+/// or resolve outside `root`; records each hard-linked file.
+#[allow(dead_code)]
+fn check_tree(
+    provider: &str,
+    path: &Path,
+    root: &Path,
+    linked: &mut std::collections::BTreeMap<(u64, u64), (u64, u64, PathBuf)>,
+) -> Result<(), ProviderError> {
+    use std::os::unix::fs::MetadataExt;
+    let refuse = |what: &str| {
+        fail(
+            provider,
+            format!("{} {what}; no object was published", path.display()),
+        )
+    };
+    let metadata = std::fs::symlink_metadata(path).map_err(|e| refuse(&e.to_string()))?;
+    let kind = metadata.file_type();
+    if kind.is_symlink() {
+        match path.canonicalize() {
+            Ok(target) if target.starts_with(root) => {}
+            Ok(target) => {
+                return Err(refuse(&format!(
+                    "is a symlink resolving outside its object, to {}",
+                    target.display()
+                )));
+            }
+            Err(_) => return Err(refuse("is a symlink that resolves to nothing")),
+        }
+    } else if kind.is_dir() {
+        for entry in std::fs::read_dir(path).map_err(|e| refuse(&e.to_string()))? {
+            let entry = entry.map_err(|e| refuse(&e.to_string()))?;
+            check_tree(provider, &entry.path(), root, linked)?;
+        }
+    } else if kind.is_file() {
+        if metadata.mode() & 0o6000 != 0 {
+            return Err(refuse("is setuid or setgid"));
+        }
+        if metadata.nlink() > 1 {
+            linked
+                .entry((metadata.dev(), metadata.ino()))
+                .or_insert((0, metadata.nlink(), path.to_path_buf()))
+                .0 += 1;
+        }
+    } else {
+        return Err(refuse("is a device, FIFO or socket"));
+    }
+    Ok(())
+}
+
+/// Counts the links of the recorded files found in the rest of the object.
+#[allow(dead_code)]
+fn count_links(
+    path: &Path,
+    content: &Path,
+    linked: &mut std::collections::BTreeMap<(u64, u64), (u64, u64, PathBuf)>,
+) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    if path == content {
+        return Ok(());
+    }
+    let metadata = std::fs::symlink_metadata(path)?;
+    if metadata.is_dir() {
+        for entry in std::fs::read_dir(path)? {
+            count_links(&entry?.path(), content, linked)?;
+        }
+    } else if metadata.is_file()
+        && let Some(entry) = linked.get_mut(&(metadata.dev(), metadata.ino()))
+    {
+        entry.0 += 1;
+    }
+    Ok(())
+}
+
+/// Removes write permission from everything under `path`, directories
+/// last, never following a symlink.
+#[allow(dead_code)]
+fn read_only(path: &Path) -> std::io::Result<()> {
+    let metadata = std::fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() {
+        return Ok(());
+    }
+    if metadata.is_dir() {
+        for entry in std::fs::read_dir(path)? {
+            read_only(&entry?.path())?;
+        }
+    }
+    let mode = metadata.permissions().mode() & !0o222;
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
 
 /// What a native executable asks the loader for, read from its headers:
@@ -415,5 +616,142 @@ mod tests {
                 .contains("escapes")
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A fresh object with `content/bin/tool` and a staged input, under a
+    /// scratch store.
+    struct Built {
+        dir: PathBuf,
+        object: PathBuf,
+        content: PathBuf,
+        input: PathBuf,
+    }
+    impl Drop for Built {
+        fn drop(&mut self) {
+            let _ = remove_object(&self.dir);
+        }
+    }
+    fn built() -> Built {
+        let dir = std::env::temp_dir().join(format!(
+            "devcroft-seal-{}-{:x}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        let object = dir.join("store").join("a".repeat(64));
+        let content = object.join("prefix");
+        std::fs::create_dir_all(content.join("bin")).unwrap();
+        std::fs::write(content.join("bin/tool"), "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(
+            content.join("bin/tool"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink("tool", content.join("bin/alias")).unwrap();
+        let input = object.join("pixi.lock");
+        std::fs::write(&input, "locked").unwrap();
+        let dir = dir.canonicalize().unwrap();
+        let object = dir.join("store").join("a".repeat(64));
+        Built {
+            content: object.join("prefix"),
+            input: object.join("pixi.lock"),
+            object,
+            dir,
+        }
+    }
+    fn seal_it(b: &Built) -> Result<String, ProviderError> {
+        let lock = lock(&b.dir.join(".obj.lock"), true).unwrap();
+        seal(
+            &Seal {
+                provider: "t",
+                object: &b.object,
+                content: &b.content,
+                inputs: &[(b.input.clone(), b"locked".as_slice())],
+            },
+            &lock,
+        )
+    }
+    fn refused(b: &Built, needle: &str) {
+        let err = seal_it(b).unwrap_err().to_string();
+        assert!(err.contains(needle), "{err}");
+        assert!(err.contains("no object was published"), "{err}");
+        assert!(!b.object.join(RECEIPT).exists());
+    }
+
+    #[test]
+    fn a_clean_object_is_published_read_only_and_can_still_be_removed() {
+        let b = built();
+        let digest = seal_it(&b).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(b.object.join(RECEIPT)).unwrap(),
+            digest
+        );
+        assert_eq!(installed_digest("t", &b.content).unwrap(), digest);
+        for path in [
+            b.content.clone(),
+            b.content.join("bin"),
+            b.content.join("bin/tool"),
+        ] {
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o222, 0, "{} is writable", path.display());
+        }
+        assert!(std::fs::write(b.content.join("bin/new"), "x").is_err());
+        // The sweep removes it like any unreferenced object.
+        sweep_unreferenced("t", &b.dir.join("store"), &BTreeSet::new()).unwrap();
+        assert!(!b.object.exists());
+    }
+
+    #[test]
+    fn an_escaping_or_dangling_symlink_is_never_published() {
+        let b = built();
+        std::os::unix::fs::symlink("/bin/sh", b.content.join("bin/escape")).unwrap();
+        refused(&b, "resolving outside its object");
+        let b = built();
+        std::os::unix::fs::symlink("../../pixi.lock", b.content.join("bin/lock")).unwrap();
+        refused(&b, "resolving outside its object");
+        let b = built();
+        std::os::unix::fs::symlink("missing", b.content.join("bin/dangling")).unwrap();
+        refused(&b, "resolves to nothing");
+    }
+
+    #[test]
+    fn setuid_setgid_and_special_files_are_never_published() {
+        for mode in [0o4755, 0o2755] {
+            let b = built();
+            std::fs::set_permissions(
+                b.content.join("bin/tool"),
+                std::fs::Permissions::from_mode(mode),
+            )
+            .unwrap();
+            refused(&b, "setuid or setgid");
+        }
+        let b = built();
+        let fifo =
+            std::ffi::CString::new(b.content.join("bin/pipe").as_os_str().as_encoded_bytes())
+                .unwrap();
+        // SAFETY: a NUL-terminated path this test owns.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o644) }, 0);
+        refused(&b, "device, FIFO or socket");
+    }
+
+    #[test]
+    fn a_hard_link_is_published_only_when_every_link_is_inside_the_object() {
+        // Control: a package cache inside the object, linked into the prefix.
+        let b = built();
+        std::fs::create_dir_all(b.object.join("cache")).unwrap();
+        std::fs::write(b.object.join("cache/lib"), "shared").unwrap();
+        std::fs::hard_link(b.object.join("cache/lib"), b.content.join("lib")).unwrap();
+        seal_it(&b).unwrap();
+
+        let b = built();
+        std::fs::write(b.dir.join("outside"), "host").unwrap();
+        std::fs::hard_link(b.dir.join("outside"), b.content.join("lib")).unwrap();
+        refused(&b, "hard-linked to a file outside its object");
+    }
+
+    #[test]
+    fn a_changed_input_is_never_published() {
+        let b = built();
+        std::fs::write(&b.input, "rewritten").unwrap();
+        refused(&b, "changed its input");
     }
 }

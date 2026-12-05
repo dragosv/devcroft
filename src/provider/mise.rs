@@ -752,9 +752,9 @@ pub(crate) fn resolve(root: &Path, skip_hooks: bool) -> Result<Resolution, Provi
     let store = store_root()?;
     let object = store.join(&id);
     let _lock = artifacts::lock(&store.join(format!(".{id}.lock")), true)?;
-    let receipt = object.join("complete.sha256");
+    let receipt = object.join(artifacts::RECEIPT);
     if !receipt.exists() && object.exists() {
-        std::fs::remove_dir_all(&object).map_err(|e| fail(e.to_string()))?;
+        artifacts::remove_object(&object).map_err(|e| fail(e.to_string()))?;
     }
     std::fs::create_dir_all(&object).map_err(|e| fail(e.to_string()))?;
     let env = isolated_env(&object)?;

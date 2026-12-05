@@ -593,8 +593,9 @@ impl KeychainDenial {
 #[derive(Debug, Clone)]
 pub struct MaterializationGrants {
     pub provider: &'static str,
-    /// The object being built: the only directory written, with the
-    /// installer's isolated `HOME`, cache and state inside it.
+    /// The object being built, at its final path and unpublished until its
+    /// receipt exists: the only directory written, with the installer's
+    /// isolated `HOME`, cache and state inside it.
     pub staging: String,
     /// Its scoped temporary directory.
     pub temp: String,
@@ -1497,9 +1498,9 @@ mod tests {
     fn materialization_grants(keychain: KeychainDenial) -> MaterializationGrants {
         MaterializationGrants {
             provider: "pixi",
-            staging: "/store/pixi/.staging/obj".into(),
-            temp: "/store/pixi/.staging/obj.tmp".into(),
-            inputs: vec!["/store/pixi/.staging/obj.inputs".into()],
+            staging: "/store/pixi/obj".into(),
+            temp: "/store/pixi/obj.tmp".into(),
+            inputs: vec!["/store/pixi/obj.inputs".into()],
             installer: "/opt/bin/pixi".into(),
             runtime: Some((3, "/rt/gen-3".into())),
             host_libraries: vec!["/usr/lib/libSystem.B.dylib".into()],
@@ -1545,10 +1546,7 @@ mod tests {
             .filter(|a| a.origin != Origin::Baseline)
             .map(|a| a.value.as_str())
             .collect();
-        assert_eq!(
-            writable,
-            ["/store/pixi/.staging/obj", "/store/pixi/.staging/obj.tmp"]
-        );
+        assert_eq!(writable, ["/store/pixi/obj", "/store/pixi/obj.tmp"]);
         // Baseline denials still win.
         assert!(
             m.filesystem_deny

@@ -88,8 +88,10 @@ access to the object it is about to activate.
 The materialization policy grants:
 
 - **Write:**
-  - `store/<provider>/.staging/<object-id>/`, which holds the object being
-    built, its isolated `HOME`, the cache and the state directories;
+  - the staging directory: the object being built, at its final path
+    `store/<provider>/<object-id>/` and unpublished until its receipt exists
+    (C4). It holds the installed content, the installer's isolated `HOME`,
+    its cache and its state directories;
   - a scoped `TMPDIR`.
 - **Read:**
   - the staged byte copies of the project inputs (the derived mise
@@ -160,17 +162,37 @@ added later if Group 0 finds a backend whose hosts can't be derived.
 
 ### C4. Sealing: the host side verifies, then publishes
 
-When the installer exits 0, the host side checks the staging directory:
+The object is built in place, at its final path, because an installed
+prefix can't be moved: Conda's prefix replacement writes the prefix's
+absolute path into scripts and binaries at install time, and both providers
+already build in place for that reason. So publication is the receipt, not a
+rename of the directory. An object without `complete.sha256` is unpublished,
+whatever else it holds: no sandbox references it, and the next `up` removes
+and rebuilds it.
 
-- **No escaping links:** no symlink resolves outside the object.
-- **No special files:** no setuid or setgid bits, no device nodes.
+When the installer exits 0, the host side checks the installed content (the
+pixi prefix, mise's `data/installs`), holding the object's exclusive lock:
+
+- **No escaping links:** no symlink resolves outside the content, or to
+  nothing.
+- **No special files:** no setuid or setgid bits, no device nodes, FIFOs or
+  sockets.
+- **No shared inodes:** a hard-linked file is admitted only when every link
+  is inside the object, such as a package cache kept in the object.
+  Otherwise a write elsewhere would change a published file.
 - **No writes elsewhere:** the staged lock and manifest copies are
   byte-identical to the inputs.
 
-Then it removes write permission recursively, writes `complete.sha256` and
-renames the directory into place under the store lock. The rename is
-atomic. A failed or partial install never becomes visible. On failure, the
-staging directory is removed and the attributed error is reported.
+Then it removes write permission from the content, digests it, writes
+`complete.pending` and renames it to `complete.sha256`. That rename is the
+atomic publication. A failed or partial install never becomes visible. On
+failure, the object is removed and the attributed error is reported.
+Removing an object, at a failure or in `rm`'s sweep, restores write
+permission first, since a read-only directory's entries can't be unlinked.
+
+The rest of the object stays writable host-side, for the provider's own
+bookkeeping after publication (pixi's script placeholders). Sandboxes are
+granted the content alone.
 
 Because the installer runs confined, there's no "executes nothing it
 downloaded" requirement. A tool may run its own post-install step, and a
