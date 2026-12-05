@@ -79,6 +79,13 @@ different authority:
 `policy --render` shows it as a third context, after runtime and
 provisioning.
 
+For pixi, `pixi shell-hook` runs confined on every `up`, under the same
+policy, because its text depends on which project activation scripts exist.
+Its output goes to a file in the object's root, and the prefix stays sealed.
+pixi's package cache lives inside the object, since the installer writes
+nothing else; pixi hard-links packages from it into the prefix, which
+sealing admits because every link is inside the object.
+
 For mise, the environment capture runs confined too: `mise env --json`
 runs in a second `__materialize` process under the same policy, right after
 `mise install --locked`, and its output is kept with the object as
@@ -109,6 +116,14 @@ The materialization policy grants:
     `provider:<name>`);
   - devcroft's runtime and shell;
   - the host loader and libc family, the same grants the runtime gets;
+  - host files an installer measurably needs, named per provider and
+    platform with origin `provider:<name>`: pixi's `/usr/bin/codesign` on
+    macOS, which re-signs every Mach-O file it links (measured at task 3.1;
+    the install fails without it). Never a session's;
+  - on Linux, the host's system CA bundle with origin `trust-store`, named
+    in `SSL_CERT_FILE`, as a session gets it. pixi is a static binary that
+    loads the system's roots and panics without them (measured at task
+    3.1);
   - **only if the lock has editable or path dependencies:** the project
     directory, read-only (C5).
 - **Never granted:**

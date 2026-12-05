@@ -347,6 +347,15 @@ fn path_denial(
             };
             (false, denied(target, Op::Read)?)
         }
+        // A path the host lacks, in a directory the host lacks too, fails
+        // whatever the policy says: Seatbelt answers it with `EPERM` (pixi's
+        // optional `/etc/pixi/config.toml`, which it only logs).
+        Errno::Access
+            if !on_host(Path::new(path))
+                && Path::new(path).parent().is_none_or(|d| !on_host(d)) =>
+        {
+            return None;
+        }
         Errno::Access => match denied(path, Op::Read) {
             Some(origin) => (false, origin),
             None => (true, denied(path, Op::Write)?),
@@ -837,6 +846,22 @@ mod tests {
         assert!(
             msg.contains("materialization has none, since the lock names no host"),
             "{msg}"
+        );
+    }
+
+    /// pixi logs an optional system config it can't open, and goes on: the
+    /// host has neither the file nor its directory, so the failure that
+    /// followed is not the policy's.
+    #[test]
+    fn a_path_the_host_lacks_entirely_is_not_blamed_on_the_policy() {
+        let found = of("ERROR failed to read config file: failed to open file \
+                        `/etc/pixi/config.toml`: Operation not permitted (os error 1)\n");
+        assert_eq!(found, [], "{found:?}");
+        // Control: in a directory the host has, it is still named.
+        let found = of("touch: /opt/new: Operation not permitted\n");
+        assert_eq!(
+            found.iter().map(path).collect::<Vec<_>>(),
+            [("/opt/new", false)]
         );
     }
 }

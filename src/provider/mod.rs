@@ -660,11 +660,12 @@ impl ProviderKind {
         match self {
             ProviderKind::Pixi => ResolutionReach {
                 runs: "`pixi install --locked` and `pixi shell-hook` (text) on a byte copy of the \
-                       manifest and lock, under an environment devcroft builds",
+                       manifest and lock, confined, under an environment devcroft builds; \
+                       host-side, only `pixi --version`",
                 evaluates: "the lock, as data; Conda packages only, from public channels; \
                             activation runs in confined provisioning",
                 authority: None,
-                confined: false,
+                confined: true,
             },
             ProviderKind::Mise => ResolutionReach {
                 runs: "`mise install --locked` and `mise env --json` on a derived tools-only \
@@ -767,7 +768,7 @@ impl Provider for ProviderKind {
             #[cfg(feature = "research-swift-provider")]
             ProviderKind::Swift => SwiftProvider.resolve(project_root),
             ProviderKind::Mise => mise::resolve(project_root, false, None),
-            ProviderKind::Pixi => pixi::resolve(project_root),
+            ProviderKind::Pixi => pixi::resolve(project_root, None),
         }
     }
 }
@@ -867,6 +868,7 @@ impl ProviderEntry for ProviderKind {
     ) -> Result<Resolution, ProviderError> {
         match self {
             ProviderKind::Mise => mise::resolve(project_root, skip_hooks, Some(materialization)),
+            ProviderKind::Pixi => pixi::resolve(project_root, Some(materialization)),
             ProviderKind::Devenv => DevenvProvider.resolve_scoped(project_root, sandbox_paths),
             _ => Provider::resolve(self, project_root),
         }

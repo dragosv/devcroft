@@ -477,6 +477,128 @@ fn read_only(path: &Path) -> std::io::Result<()> {
 /// Never runs anything, since `ldd` executes the binary's interpreter.
 /// Scripts and non-native files yield nothing; unqualified binary formats
 /// fail closed.
+/// The host libraries a confined installer's binary itself loads. On macOS every system
+/// library and framework is in the dyld shared cache, under the baseline's
+/// `/usr/lib` and `/System/Library` read grants, so nothing is added; a
+/// library elsewhere (a package manager's prefix) is refused by name rather
+/// than granted. On Linux, the qualified loader and libc family.
+pub(crate) fn installer_libraries(
+    provider: &str,
+    binary: &Path,
+) -> Result<Vec<String>, ProviderError> {
+    if cfg!(target_os = "macos") {
+        for needed in header_dependencies(provider, binary)? {
+            if !(needed.starts_with("/usr/lib/") || needed.starts_with("/System/Library/")) {
+                return Err(fail(
+                    provider,
+                    format!(
+                        "{} needs {needed}, outside the system libraries the confined \
+                     installer may load",
+                        binary.display()
+                    ),
+                ));
+            }
+        }
+        return Ok(Vec::new());
+    }
+    library_grants(provider, &[], vec![binary.to_path_buf()])
+}
+
+/// The host libraries `queue`'s binaries load, transitively, from the
+/// qualified set; a dependency one of `installed` satisfies is followed
+/// instead. Anything else is refused by name.
+pub(crate) fn library_grants(
+    provider: &str,
+    installed: &[PathBuf],
+    mut queue: Vec<PathBuf>,
+) -> Result<Vec<String>, ProviderError> {
+    let mut grants: Vec<String> = Vec::new();
+    let mut visited = std::collections::BTreeSet::new();
+    while let Some(binary) = queue.pop() {
+        if !visited.insert(binary.clone()) {
+            continue;
+        }
+        for needed in header_dependencies(provider, &binary)? {
+            let basename = Path::new(&needed)
+                .file_name()
+                .and_then(|p| p.to_str())
+                .ok_or_else(|| {
+                    fail(
+                        provider,
+                        format!("{}: invalid dependency {needed}", binary.display()),
+                    )
+                })?;
+            let local: Vec<_> = installed
+                .iter()
+                .filter(|p| p.file_name().is_some_and(|s| s == basename))
+                .collect();
+            if local.len() == 1 {
+                queue.push(local[0].to_path_buf());
+                continue;
+            }
+            #[cfg(target_os = "macos")]
+            {
+                if [
+                    "/usr/lib/libSystem.B.dylib",
+                    "/usr/lib/libc++.1.dylib",
+                    "/usr/lib/libresolv.9.dylib",
+                    "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
+                    "/System/Library/Frameworks/Security.framework/Versions/A/Security",
+                ]
+                .contains(&needed.as_str())
+                {
+                    // These OS libraries live in the dyld cache, not necessarily
+                    // as separate files. The baseline already exposes that cache.
+                    grants.push(if needed.starts_with("/usr/lib/") {
+                        "/usr/lib".into()
+                    } else {
+                        needed.split("/Versions/").next().unwrap().into()
+                    });
+                    continue;
+                }
+            }
+            #[cfg(target_os = "linux")]
+            {
+                let allowed = [
+                    "ld-linux-aarch64.so.1",
+                    "libc.so.6",
+                    "libm.so.6",
+                    "libdl.so.2",
+                    "libpthread.so.0",
+                    "libstdc++.so.6",
+                    "libgcc_s.so.1",
+                    "librt.so.1",
+                ];
+                if allowed.contains(&basename) {
+                    let candidate = if needed.starts_with('/') {
+                        PathBuf::from(&needed)
+                    } else {
+                        [
+                            "/lib/aarch64-linux-gnu",
+                            "/usr/lib/aarch64-linux-gnu",
+                            "/lib",
+                        ]
+                        .iter()
+                        .map(|p| Path::new(p).join(&needed))
+                        .find(|p| p.is_file())
+                        .unwrap_or_default()
+                    };
+                    if let Ok(real) = candidate.canonicalize() {
+                        grants.push(real.to_string_lossy().into_owned());
+                        queue.push(real);
+                        continue;
+                    }
+                }
+            }
+            return Err(fail(
+                provider,
+                format!("{} needs unqualified library {needed}", binary.display()),
+            ));
+        }
+    }
+    Ok(grants)
+}
+
 pub(crate) fn header_dependencies(
     provider: &str,
     path: &Path,

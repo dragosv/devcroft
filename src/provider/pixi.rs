@@ -1,10 +1,13 @@
 //! Locked, Conda-only pixi materialization (`add-pixi-provider`).
 //!
-//! Host-side pixi installs a byte copy of the project's manifest and lock into
-//! an immutable object under `~/.local/share/devcroft-artifacts/pixi/`, under
-//! an environment devcroft builds rather than inherits. Activation is emitted
-//! as text (measured inert, Group 0), its staging paths are rewritten to the
-//! project, and it runs once in confined provisioning.
+//! pixi installs a byte copy of the project's manifest and lock into an
+//! immutable object under `~/.local/share/devcroft-artifacts/pixi/`, confined
+//! (`add-confined-materialization` C1, `lifecycle::materialize`): it writes
+//! only that object, its package cache included, reaches only the lock's
+//! hosts, and never sees the caller's home or keychain. Activation is emitted
+//! as text by a confined `pixi shell-hook` on every `up`, its staging paths
+//! are rewritten to the project, and it runs once in confined provisioning.
+//! Host-side, pixi runs only `--version`.
 //!
 //! What Group 0 measured for pixi 0.84.2, and what follows from it:
 //! - installing a PyPI package runs the environment's own interpreter on the
@@ -27,7 +30,7 @@ use std::process::Command;
 use toml::Value;
 
 pub(crate) const PROVIDER: &str = "pixi";
-pub(crate) const ADAPTER: &str = "pixi-conda-1";
+pub(crate) const ADAPTER: &str = "pixi-confined-1";
 pub(crate) const QUALIFIED_VERSION: &str = "0.84.2";
 const LOCK_VERSION: i64 = 7;
 /// Package hosts whose channels need no credential. Any other host is
@@ -298,6 +301,45 @@ impl Input {
         })
     }
 
+    /// The hosts of every package URL in the selected environment's
+    /// solution for this target: what the materialization proxy allows (C3).
+    fn lock_hosts(&self) -> Result<Vec<String>, ProviderError> {
+        let target = target().ok_or_else(|| fail("this platform has not been qualified"))?;
+        let lock: Yaml =
+            serde_norway::from_slice(self.lock()?).map_err(|e| fail(format!("pixi.lock: {e}")))?;
+        let mut hosts: Vec<String> = Vec::new();
+        for entry in lock
+            .get("environments")
+            .and_then(|e| e.get(self.environment.as_str()))
+            .and_then(|e| e.get("packages"))
+            .and_then(|p| p.get(target))
+            .and_then(Yaml::as_sequence)
+            .into_iter()
+            .flatten()
+        {
+            let Some(url) = ["conda", "pypi"]
+                .iter()
+                .find_map(|k| entry.get(*k).and_then(Yaml::as_str))
+            else {
+                continue;
+            };
+            if let Some(host) = url
+                .strip_prefix("https://")
+                .and_then(|rest| rest.split(['/', '?', '#']).next())
+                .map(|a| {
+                    a.rsplit_once(':')
+                        .map_or(a, |(h, _)| h)
+                        .to_ascii_lowercase()
+                })
+                && !host.is_empty()
+                && !hosts.contains(&host)
+            {
+                hosts.push(host);
+            }
+        }
+        Ok(hosts)
+    }
+
     /// Everything about the lock that can be refused before pixi runs.
     fn check_lock(&self) -> Result<(), ProviderError> {
         let target = target().ok_or_else(|| {
@@ -553,6 +595,28 @@ fn isolated_env(store: &Path) -> Result<BTreeMap<String, String>, ProviderError>
     Ok(env)
 }
 
+/// The environment the confined installer runs under, all of it inside the
+/// object: its home, pixi's own home, and the package cache, which pixi
+/// hard-links into the prefix (sealing admits a link only inside the
+/// object). `PATH` and `TMPDIR` are `materialize::install`'s.
+fn object_env(object: &Path) -> Result<BTreeMap<String, String>, ProviderError> {
+    let mut env = BTreeMap::from([
+        ("PIXI_NO_CONFIG".to_owned(), "true".to_owned()),
+        ("PIXI_COLOR".to_owned(), "never".to_owned()),
+        ("PIXI_NO_PROGRESS".to_owned(), "true".to_owned()),
+    ]);
+    for (key, path) in [
+        ("HOME", object.join(".state/home")),
+        ("PIXI_HOME", object.join(".state/pixi-home")),
+        ("PIXI_CACHE_DIR", object.join(".cache")),
+        ("RATTLER_CACHE_DIR", object.join(".cache")),
+    ] {
+        std::fs::create_dir_all(&path).map_err(io(&path))?;
+        env.insert(key.to_owned(), path.to_string_lossy().into_owned());
+    }
+    Ok(env)
+}
+
 fn run(
     binary: &Path,
     args: &[&str],
@@ -616,7 +680,12 @@ fn checked_version(binary: &Path, store: &Path) -> Result<String, ProviderError>
 
 /// Replace every staging path that is not inside the prefix with the
 /// project root, and let the sandbox's own `PATH` follow the prefix's.
-fn rewrite_hook(text: &str, object: &Path, root: &Path) -> Result<String, ProviderError> {
+fn rewrite_hook(
+    text: &str,
+    object: &Path,
+    root: &Path,
+    installer_path: &str,
+) -> Result<String, ProviderError> {
     let staging = object.to_string_lossy();
     let keep = format!("{staging}/.pixi/");
     let mut out = String::with_capacity(text.len());
@@ -632,7 +701,7 @@ fn rewrite_hook(text: &str, object: &Path, root: &Path) -> Result<String, Provid
         rest = &tail[staging.len()..];
     }
     out.push_str(rest);
-    let host_tail = format!(":{}\"", capture::CANONICAL_PATH);
+    let host_tail = format!(":{installer_path}\"");
     let out = out
         .lines()
         .map(|line| {
@@ -681,13 +750,23 @@ fn sync_script_placeholders(input: &Input, object: &Path) -> Result<(), Provider
     std::fs::write(&record, placed.join("\n")).map_err(io(&record))
 }
 
-pub(crate) fn resolve(root: &Path) -> Result<Resolution, ProviderError> {
+pub(crate) fn resolve(
+    root: &Path,
+    materialization: Option<&super::Materialization<'_>>,
+) -> Result<Resolution, ProviderError> {
     let input = Input::load(root, true)?;
     let target = target().expect("checked by check_lock");
-    let binary = pixi_binary()?;
+    // The file the policy grants: never the directory a `PATH` entry
+    // links from.
+    let binary = pixi_binary()?
+        .canonicalize()
+        .map_err(|e| fail(e.to_string()))?;
     let store = artifacts::root(PROVIDER)?;
     let _lease = artifacts::lease(PROVIDER)?;
     let version = checked_version(&binary, &store)?;
+    let Some(ctx) = materialization else {
+        return Err(fail("pixi resolves only at `devcroft up`"));
+    };
 
     let lock = input.lock()?;
     let mut hash = Sha256::new();
@@ -706,52 +785,99 @@ pub(crate) fn resolve(root: &Path) -> Result<Resolution, ProviderError> {
     }
     let id: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
     let object = store.join(&id);
-    let _lock = artifacts::lock(&store.join(format!(".{id}.lock")), true)?;
+    let object_lock = artifacts::lock(&store.join(format!(".{id}.lock")), true)?;
     let receipt = object.join(artifacts::RECEIPT);
     let prefix = object.join(".pixi/envs").join(&input.environment);
-    let env = isolated_env(&store)?;
     let manifest_arg = object.join(&input.manifest);
-    let manifest_arg = manifest_arg.to_string_lossy();
+    let manifest_arg = manifest_arg.to_string_lossy().into_owned();
+    let grants = crate::policy::MaterializationGrants {
+        provider: PROVIDER,
+        staging: object.to_string_lossy().into_owned(),
+        temp: store
+            .join(format!(".{id}.tmp"))
+            .to_string_lossy()
+            .into_owned(),
+        inputs: Vec::new(),
+        installer: binary.to_string_lossy().into_owned(),
+        runtime: None,
+        host_libraries: artifacts::installer_libraries(PROVIDER, &binary)?,
+        // Measured (task 3.1, pixi 0.84.2): linking a Mach-O file re-signs it
+        // with this, by absolute path, and the install fails without it.
+        host_files: if cfg!(target_os = "macos") {
+            vec!["/usr/bin/codesign".to_owned()]
+        } else {
+            Vec::new()
+        },
+        trust_store: Vec::new(),
+        project_read: None,
+        lock_hosts: input.lock_hosts()?,
+        backend_hosts: Vec::new(),
+        broker_hosts: Vec::new(),
+        keychain: crate::policy::KeychainDenial::All,
+    };
+    let installer = |args: &[&str], stdout: Option<PathBuf>| -> Result<_, ProviderError> {
+        Ok(crate::lifecycle::Installer {
+            program: binary.clone(),
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+            env: object_env(&object)?,
+            stdout,
+        })
+    };
     if !receipt.exists() {
         if object.exists() {
             artifacts::remove_object(&object).map_err(io(&object))?;
         }
         std::fs::create_dir_all(&object).map_err(io(&object))?;
-        let staged_manifest = object.join(&input.manifest);
-        if let Some(parent) = staged_manifest.parent() {
-            std::fs::create_dir_all(parent).map_err(io(parent))?;
+        let installed = (|| {
+            let staged_manifest = object.join(&input.manifest);
+            if let Some(parent) = staged_manifest.parent() {
+                std::fs::create_dir_all(parent).map_err(io(parent))?;
+            }
+            std::fs::write(&staged_manifest, &input.manifest_bytes)
+                .map_err(io(&staged_manifest))?;
+            std::fs::write(object.join("pixi.lock"), lock).map_err(io(&object))?;
+            let mut inputs = vec![
+                (staged_manifest.clone(), input.manifest_bytes.as_slice()),
+                (object.join("pixi.lock"), lock),
+            ];
+            if let Some(config) = &input.config {
+                let path = object.join(".pixi/config.toml");
+                std::fs::create_dir_all(object.join(".pixi")).map_err(io(&object))?;
+                std::fs::write(&path, config).map_err(io(&path))?;
+                inputs.push((path, config.as_slice()));
+            }
+            let policy = crate::lifecycle::materialize::install(
+                ctx,
+                grants.clone(),
+                installer(
+                    &[
+                        "install",
+                        "--locked",
+                        "--environment",
+                        &input.environment,
+                        "--manifest-path",
+                        &manifest_arg,
+                    ],
+                    None,
+                )?,
+                &input.root,
+            )?;
+            artifacts::seal(
+                &artifacts::Seal {
+                    provider: PROVIDER,
+                    object: &object,
+                    content: &prefix,
+                    inputs: &inputs,
+                    policy: &policy,
+                },
+                &object_lock,
+            )
+            .map(|_| ())
+        })();
+        if installed.is_err() {
+            let _ = artifacts::remove_object(&object);
         }
-        std::fs::write(&staged_manifest, &input.manifest_bytes).map_err(io(&staged_manifest))?;
-        std::fs::write(object.join("pixi.lock"), lock).map_err(io(&object))?;
-        if let Some(config) = &input.config {
-            let path = object.join(".pixi/config.toml");
-            std::fs::create_dir_all(object.join(".pixi")).map_err(io(&object))?;
-            std::fs::write(&path, config).map_err(io(&path))?;
-        }
-        run(
-            &binary,
-            &[
-                "install",
-                "--locked",
-                "--environment",
-                &input.environment,
-                "--manifest-path",
-                &manifest_arg,
-            ],
-            &object,
-            &env,
-        )?;
-        if std::fs::read(object.join("pixi.lock")).map_err(io(&object))? != lock
-            || std::fs::read(&staged_manifest).map_err(io(&object))? != input.manifest_bytes
-        {
-            return Err(fail(
-                "locked installation rewrote the manifest or lock; no object was published",
-            ));
-        }
-        let digest = artifacts::installed_digest(PROVIDER, &prefix)?;
-        let pending = object.join("complete.pending");
-        std::fs::write(&pending, digest).map_err(io(&pending))?;
-        std::fs::rename(&pending, &receipt).map_err(io(&receipt))?;
+        installed?;
     } else if std::fs::read(&receipt).map_err(io(&receipt))?
         != artifacts::installed_digest(PROVIDER, &prefix)?.as_bytes()
     {
@@ -760,27 +886,40 @@ pub(crate) fn resolve(root: &Path) -> Result<Resolution, ProviderError> {
         )));
     }
 
+    // The hook text depends on which project scripts exist, so it is
+    // emitted on every `up`, confined like the install and under the same
+    // policy, into the object's root (the prefix stays sealed).
     sync_script_placeholders(&input, &object)?;
-    let hook = String::from_utf8(run(
-        &binary,
-        &[
-            "shell-hook",
-            "--shell",
-            "bash",
-            "--as-is",
-            "--no-completions",
-            "--change-ps1",
-            "false",
-            "--environment",
-            &input.environment,
-            "--manifest-path",
-            &manifest_arg,
-        ],
+    let hook_file = object.join(".devcroft-hook.sh");
+    crate::lifecycle::materialize::install(
+        ctx,
+        grants,
+        installer(
+            &[
+                "shell-hook",
+                "--shell",
+                "bash",
+                "--as-is",
+                "--no-completions",
+                "--change-ps1",
+                "false",
+                "--environment",
+                &input.environment,
+                "--manifest-path",
+                &manifest_arg,
+            ],
+            Some(hook_file.clone()),
+        )?,
+        &input.root,
+    )?;
+    let hook = String::from_utf8(std::fs::read(&hook_file).map_err(io(&hook_file))?)
+        .map_err(|e| fail(e.to_string()))?;
+    let hook = rewrite_hook(
+        &hook,
         &object,
-        &env,
-    )?)
-    .map_err(|e| fail(e.to_string()))?;
-    let hook = rewrite_hook(&hook, &object, &input.root)?;
+        &input.root,
+        &crate::lifecycle::materialize::runtime_path(&object).to_string_lossy(),
+    )?;
     let activation = format!(
         "cd {}\n{hook}\nunset PIXI_EXE\n",
         shell_quote(&input.root.to_string_lossy())
@@ -1321,9 +1460,9 @@ mod tests {
              export PIXI_PROJECT_MANIFEST=/s/pixi/aaaa/pixi.toml\n\
              . /s/pixi/aaaa/.pixi/envs/default/etc/conda/activate.d/x.sh\n\
              . /s/pixi/aaaa/scripts/a.sh\n",
-            capture::CANONICAL_PATH
+            "/s/pixi/.aaaa.runtime/runtime"
         );
-        let out = rewrite_hook(&hook, object, root).unwrap();
+        let out = rewrite_hook(&hook, object, root, "/s/pixi/.aaaa.runtime/runtime").unwrap();
         assert!(
             out.contains("export PATH=\"/s/pixi/aaaa/.pixi/envs/default/bin:${PATH}\""),
             "{out}"

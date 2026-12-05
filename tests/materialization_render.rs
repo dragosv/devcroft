@@ -95,6 +95,8 @@ fn record(object: &str) -> String {
             installer: "/opt/pixi/bin/pixi".into(),
             runtime: None,
             host_libraries: Vec::new(),
+            host_files: Vec::new(),
+            trust_store: Vec::new(),
             project_read: None,
             lock_hosts: vec!["conda.anaconda.org".into()],
             backend_hosts: vec![("pypi", "pypi.org".into())],

@@ -857,27 +857,6 @@ fn url_host(url: &str) -> Option<String> {
     (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
 
-/// The host libraries the mise binary itself loads. On macOS every system
-/// library and framework is in the dyld shared cache, under the baseline's
-/// `/usr/lib` and `/System/Library` read grants, so nothing is added; a
-/// library elsewhere (a package manager's prefix) is refused by name rather
-/// than granted. On Linux, the qualified loader and libc family.
-fn installer_libraries(binary: &Path) -> Result<Vec<String>, ProviderError> {
-    if cfg!(target_os = "macos") {
-        for needed in dependencies(binary)? {
-            if !(needed.starts_with("/usr/lib/") || needed.starts_with("/System/Library/")) {
-                return Err(fail(format!(
-                    "{} needs {needed}, outside the system libraries the confined \
-                     installer may load",
-                    binary.display()
-                )));
-            }
-        }
-        return Ok(Vec::new());
-    }
-    library_grants(&[], vec![binary.to_path_buf()])
-}
-
 /// Installs and captures the object confined, then seals it.
 #[allow(clippy::too_many_arguments)]
 fn materialize(
@@ -926,7 +905,9 @@ fn materialize(
         inputs: Vec::new(),
         installer: binary.to_string_lossy().into_owned(),
         runtime: None,
-        host_libraries: installer_libraries(binary)?,
+        host_libraries: artifacts::installer_libraries(PROVIDER, binary)?,
+        host_files: Vec::new(),
+        trust_store: Vec::new(),
         project_read: None,
         lock_hosts,
         backend_hosts,
@@ -977,10 +958,6 @@ fn materialize(
     Ok(())
 }
 
-fn dependencies(path: &Path) -> Result<Vec<String>, ProviderError> {
-    artifacts::header_dependencies(PROVIDER, path)
-}
-
 fn runtime_grants(installs: &Path) -> Result<Vec<String>, ProviderError> {
     let installed = installed_files(installs)?;
     let queue: Vec<_> = installed
@@ -988,7 +965,7 @@ fn runtime_grants(installs: &Path) -> Result<Vec<String>, ProviderError> {
         .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.permissions().mode() & 0o111 != 0))
         .cloned()
         .collect();
-    library_grants(&installed, queue)
+    artifacts::library_grants(PROVIDER, &installed, queue)
 }
 
 fn installed_files(installs: &Path) -> Result<Vec<PathBuf>, ProviderError> {
@@ -1007,97 +984,6 @@ fn installed_files(installs: &Path) -> Result<Vec<PathBuf>, ProviderError> {
     let mut installed = vec![];
     collect(installs, &mut installed)?;
     Ok(installed)
-}
-
-/// The host libraries `queue`'s binaries load, transitively, from the
-/// qualified set; a dependency one of `installed` satisfies is followed
-/// instead. Anything else is refused by name.
-fn library_grants(
-    installed: &[PathBuf],
-    mut queue: Vec<PathBuf>,
-) -> Result<Vec<String>, ProviderError> {
-    let mut grants: Vec<String> = Vec::new();
-    let mut visited = std::collections::BTreeSet::new();
-    while let Some(binary) = queue.pop() {
-        if !visited.insert(binary.clone()) {
-            continue;
-        }
-        for needed in dependencies(&binary)? {
-            let basename = Path::new(&needed)
-                .file_name()
-                .and_then(|p| p.to_str())
-                .ok_or_else(|| {
-                    fail(format!("{}: invalid dependency {needed}", binary.display()))
-                })?;
-            let local: Vec<_> = installed
-                .iter()
-                .filter(|p| p.file_name().is_some_and(|s| s == basename))
-                .collect();
-            if local.len() == 1 {
-                queue.push(local[0].to_path_buf());
-                continue;
-            }
-            #[cfg(target_os = "macos")]
-            {
-                if [
-                    "/usr/lib/libSystem.B.dylib",
-                    "/usr/lib/libc++.1.dylib",
-                    "/usr/lib/libresolv.9.dylib",
-                    "/System/Library/Frameworks/CoreFoundation.framework/Versions/A/CoreFoundation",
-                    "/System/Library/Frameworks/Security.framework/Versions/A/Security",
-                ]
-                .contains(&needed.as_str())
-                {
-                    // These OS libraries live in the dyld cache, not necessarily
-                    // as separate files. The baseline already exposes that cache.
-                    grants.push(if needed.starts_with("/usr/lib/") {
-                        "/usr/lib".into()
-                    } else {
-                        needed.split("/Versions/").next().unwrap().into()
-                    });
-                    continue;
-                }
-            }
-            #[cfg(target_os = "linux")]
-            {
-                let allowed = [
-                    "ld-linux-aarch64.so.1",
-                    "libc.so.6",
-                    "libm.so.6",
-                    "libdl.so.2",
-                    "libpthread.so.0",
-                    "libstdc++.so.6",
-                    "libgcc_s.so.1",
-                    "librt.so.1",
-                ];
-                if allowed.contains(&basename) {
-                    let candidate = if needed.starts_with('/') {
-                        PathBuf::from(&needed)
-                    } else {
-                        [
-                            "/lib/aarch64-linux-gnu",
-                            "/usr/lib/aarch64-linux-gnu",
-                            "/lib",
-                        ]
-                        .iter()
-                        .map(|p| Path::new(p).join(&needed))
-                        .find(|p| p.is_file())
-                        .unwrap_or_default()
-                    };
-                    if let Ok(real) = candidate.canonicalize() {
-                        grants.push(real.to_string_lossy().into_owned());
-                        queue.push(real);
-                        continue;
-                    }
-                }
-            }
-            return Err(fail(format!(
-                "{} needs unqualified library {needed}",
-                binary.display()
-            )));
-        }
-    }
-    Ok(grants)
 }
 
 #[cfg(test)]

@@ -26,7 +26,7 @@ macOS ARM64 was measured on 2026-12-04, in `evidence/lock-pins-*.json` and `evid
 
 ## 3. pixi
 
-- [ ] 3.1 Switch `src/provider/pixi.rs` to confined materialization and bump `ADAPTER` to `pixi-confined-1`. Remove the host-side install path. Seal with the policy `materialize::run` applied, and change pixi's `resolution_reach` as in 2.1.
+- [x] 3.1 Switch `src/provider/pixi.rs` to confined materialization and bump `ADAPTER` to `pixi-confined-1`. Remove the host-side install path. Seal with the policy `materialize::run` applied, and change pixi's `resolution_reach` as in 2.1. (`pixi install --locked` runs confined and the prefix is sealed; `pixi shell-hook` runs confined on every `up`. The package cache is inside the object. Measured: pixi needs `/usr/bin/codesign` on macOS and the system CA bundle on Linux, both granted to the installer alone (C2). Attribution no longer blames the policy for a path whose directory the host lacks too. `tests/pixi_provider_e2e.rs` passes on macOS ARM64 and Linux ARM64.)
 - [ ] 3.2 Admit PyPI wheels and sdists, editable, path and VCS dependencies, and the project's own editable install. Hash the canonical project root into the object ID when the lock has in-tree dependencies (C5).
 - [ ] 3.3 Admit Conda post-link scripts and any HTTPS channel. Remove the two-host restriction. Keep refusing disabled TLS verification and URLs with credentials or fragments.
 - [ ] 3.4 Classify pin levels as in 2.4, and update `doctor`'s scope text.

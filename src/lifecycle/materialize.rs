@@ -347,6 +347,24 @@ pub(crate) fn failure(
     ))
 }
 
+/// Where [`install`] puts devcroft's runtime for an installer building
+/// `staging`: beside the object, under its lock. Never in the state
+/// directory, whose parent the baseline denies, and never inside the object,
+/// which the installer writes.
+fn runtime_root(staging: &Path) -> PathBuf {
+    staging.with_file_name(format!(
+        ".{}.runtime",
+        staging.file_name().unwrap_or_default().to_string_lossy()
+    ))
+}
+
+/// The installer's whole `PATH` for an object at `staging`: the runtime's
+/// directory. A provider that captures an environment from the installer
+/// sees this as its tail, and replaces it.
+pub(crate) fn runtime_path(staging: &Path) -> PathBuf {
+    runtime_root(staging).join(crate::runtime::DIR)
+}
+
 /// Installs an artifact provider's object confined (C1), for `up`: runs
 /// `installer` under the materialization policy `grants` describe, with its
 /// output in the sandbox's log, and returns the policy it ran under, which
@@ -375,19 +393,22 @@ pub(crate) fn install(
             .create(ctx.state)
             .map_err(fail)?;
     }
-    // Beside the object, under its lock: never in the state directory,
-    // whose parent the baseline denies, and never inside the object, which
-    // the installer writes.
     let staging = PathBuf::from(&grants.staging);
-    let runtime_root = staging.with_file_name(format!(
-        ".{}.runtime",
-        staging.file_name().unwrap_or_default().to_string_lossy()
-    ));
+    let runtime_root = runtime_root(&staging);
     crate::runtime::materialize(&runtime_root, ctx.exe).map_err(fail)?;
-    let runtime = runtime_root.join(crate::runtime::DIR);
-    let runtime = runtime.to_string_lossy().into_owned();
+    let runtime = runtime_path(&staging).to_string_lossy().into_owned();
     grants.runtime = Some((crate::runtime::GENERATION, runtime.clone()));
     installer.env.insert("PATH".into(), runtime);
+    // Linux: the host's system CA bundle, named in `SSL_CERT_FILE`, as a
+    // session gets it (`crate::trust_store`). A static installer that loads
+    // the system's roots (pixi) finds none otherwise: measured, reqwest
+    // panics with "No CA certificates were loaded from the system". macOS
+    // installers use Security.framework instead.
+    if cfg!(target_os = "linux") {
+        let trust = crate::trust_store::resolve(&BTreeMap::new(), &[]);
+        grants.trust_store = trust.grants.clone();
+        trust.rewrite(&mut installer.env);
+    }
 
     let temp = PathBuf::from(&grants.temp);
     let _ = std::fs::remove_dir_all(&temp);

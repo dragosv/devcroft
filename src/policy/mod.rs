@@ -625,6 +625,13 @@ pub struct MaterializationGrants {
     pub runtime: Option<(u32, String)>,
     /// The host loader and libc family the installer and what it runs need.
     pub host_libraries: Vec<String>,
+    /// Host executables the installer runs itself, measured per provider and
+    /// platform: pixi's `/usr/bin/codesign` on macOS, which re-signs each
+    /// Mach-O file it links. The installer's only; never a session's.
+    pub host_files: Vec<String>,
+    /// The host's system CA bundle, for an installer whose TLS reads it
+    /// (pixi on Linux, measured), with origin `trust-store`.
+    pub trust_store: Vec<String>,
     /// The project directory, read-only, only when the lock has editable or
     /// path dependencies (C5).
     pub project_read: Option<String>,
@@ -863,7 +870,14 @@ impl CompiledPolicy {
             grants
                 .host_libraries
                 .iter()
+                .chain(&grants.host_files)
                 .map(|p| AnnotatedValue::new(p.clone(), Origin::Provider(provider))),
+        );
+        filesystem_read.extend(
+            grants
+                .trust_store
+                .iter()
+                .map(|p| AnnotatedValue::new(p.clone(), Origin::TrustStore)),
         );
         if let Some(project) = &grants.project_read {
             filesystem_read.push(AnnotatedValue::new(project.clone(), ours.clone()));
@@ -1528,6 +1542,8 @@ mod tests {
             installer: "/opt/bin/pixi".into(),
             runtime: Some((3, "/rt/gen-3".into())),
             host_libraries: vec!["/usr/lib/libSystem.B.dylib".into()],
+            host_files: Vec::new(),
+            trust_store: Vec::new(),
             project_read: None,
             lock_hosts: vec!["conda.anaconda.org".into(), "files.pythonhosted.org".into()],
             backend_hosts: vec![

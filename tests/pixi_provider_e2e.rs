@@ -259,6 +259,26 @@ fn locked_restore_activation_boundaries_sharing_and_reclamation() {
         assert!(!o.status.success(), "/usr/bin/{tool} ran: {}", text(&o));
     }
     let render = text(&devcroft(&a.0, &["policy", "--render"]));
+    // `add-confined-materialization` 3.1: the object was installed confined,
+    // its policy recorded and rendered after provisioning, with the lock's
+    // channel host, and nothing left beside the object.
+    assert!(store().join(&id).join("materialization.json").is_file());
+    let (session, section) = render
+        .split_once("\nmaterialization: (pixi's installer")
+        .unwrap_or_else(|| panic!("no materialization section: {render}"));
+    assert!(
+        section
+            .lines()
+            .any(|l| l.contains("conda.anaconda.org")
+                && l.trim_end().ends_with("materialization:pixi")),
+        "{section}"
+    );
+    assert!(render.contains("resolution: at `up`, confined"), "{render}");
+    // The installer's host tool is its own, never a session's.
+    assert!(!session.contains("/usr/bin/codesign"), "{session}");
+    for leftover in [format!(".{id}.tmp"), format!(".{id}.runtime")] {
+        assert!(!store().join(&leftover).exists(), "{leftover} was left");
+    }
     assert!(render.contains("provider:pixi"), "{render}");
     for line in render.lines() {
         let path = line.split_whitespace().next().unwrap_or("");

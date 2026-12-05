@@ -704,6 +704,8 @@ mod tests {
                 installer: "/opt/pixi/bin/pixi".into(),
                 runtime: None,
                 host_libraries: vec!["/usr/lib".into()],
+                host_files: Vec::new(),
+                trust_store: Vec::new(),
                 project_read: None,
                 lock_hosts: vec!["conda.anaconda.org".into()],
                 backend_hosts: vec![("pypi", "pypi.org".into())],
