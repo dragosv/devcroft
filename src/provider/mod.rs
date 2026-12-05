@@ -580,6 +580,10 @@ pub struct ResolutionReach {
     pub evaluates: &'static str,
     /// Package-manager authority it holds, if any.
     pub authority: Option<&'static str>,
+    /// Whether what it runs from the project's lock runs confined, under the
+    /// materialization policy (`add-confined-materialization` C1), rather
+    /// than host-side before any boundary exists.
+    pub confined: bool,
 }
 
 /// The validated, canonical provider names devcroft can actually resolve.
@@ -660,11 +664,14 @@ impl ProviderKind {
                 evaluates: "the lock, as data; Conda packages only, from public channels; \
                             activation runs in confined provisioning",
                 authority: None,
+                confined: false,
             },
             ProviderKind::Mise => ResolutionReach {
-                runs: "`mise install --locked`, `mise env --json` on a derived tools-only definition",
+                runs: "`mise install --locked` and `mise env --json` on a derived tools-only \
+                       definition, confined; host-side, only `mise --version`",
                 evaluates: "locked HTTP tool archives only; project env runs in confined provisioning",
                 authority: None,
+                confined: true,
             },
             ProviderKind::Flox => ResolutionReach {
                 runs: "`flox activate` on a copy of the environment with `[hook]` removed \
@@ -672,29 +679,34 @@ impl ProviderKind {
                 evaluates: "the manifest and lock, as data; no project shell — `[hook]` runs in \
                             provisioning, `[profile]` never",
                 authority: DAEMON,
+                confined: false,
             },
             ProviderKind::Nix => ResolutionReach {
                 runs: "`nix flake metadata`, then `nix print-dev-env --json` on the named devShell",
                 evaluates: "flake.nix, the repository's Nix, in Nix's own evaluator; no project \
                             shell — `shellHook` is returned as data and never run",
                 authority: DAEMON,
+                confined: false,
             },
             ProviderKind::Devbox => ResolutionReach {
                 runs: "`devbox shellenv --pure`",
                 evaluates: "devbox.json and devbox.lock, as data; `init_hook` never runs",
                 authority: DAEMON,
+                confined: false,
             },
             ProviderKind::Devenv => ResolutionReach {
                 runs: "`devenv build shell`, `devenv eval enterShell`, `devenv eval processes`",
                 evaluates: "devenv.nix, the repository's Nix, in Nix's own evaluator; no project \
                             shell — `enterShell` runs in provisioning",
                 authority: DAEMON,
+                confined: false,
             },
             #[cfg(feature = "research-swift-provider")]
             ProviderKind::Swift => ResolutionReach {
                 runs: "`swift -print-target-info`, `xcode-select -p`, `xcrun`",
                 evaluates: "no project file: Package.swift is not opened",
                 authority: None,
+                confined: false,
             },
         }
     }
@@ -754,10 +766,28 @@ impl Provider for ProviderKind {
             ProviderKind::Devenv => DevenvProvider.resolve(project_root),
             #[cfg(feature = "research-swift-provider")]
             ProviderKind::Swift => SwiftProvider.resolve(project_root),
-            ProviderKind::Mise => mise::resolve(project_root, false),
+            ProviderKind::Mise => mise::resolve(project_root, false, None),
             ProviderKind::Pixi => pixi::resolve(project_root),
         }
     }
+}
+
+/// What `up` hands a provider that materializes its object confined
+/// (`add-confined-materialization` C1): mise and pixi.
+pub struct Materialization<'a> {
+    /// The sandbox, named in an attributed failure's `devcroft logs`.
+    pub sandbox: &'a str,
+    /// The sandbox's compiled policy, whose baseline the materialization
+    /// policy keeps.
+    pub policy: &'a crate::policy::CompiledPolicy,
+    /// The sandbox's private state directory: the materialization proxy's
+    /// socket and log, the mount view's scratch and the runtime live here.
+    pub state: &'a Path,
+    /// The sandbox's log, which `devcroft logs` reads: the installer's output
+    /// goes here.
+    pub log: &'a Path,
+    /// devcroft's own binary, which runs `__materialize`.
+    pub exe: &'a Path,
 }
 
 /// Everything `up` needs from a provider, in one place.
@@ -796,6 +826,7 @@ pub trait ProviderEntry {
         project_root: &Path,
         _skip_hooks: bool,
         _sandbox_paths: Option<(&Path, &Path)>,
+        _materialization: &Materialization<'_>,
     ) -> Result<Resolution, ProviderError> {
         self.resolve(project_root)
     }
@@ -832,9 +863,10 @@ impl ProviderEntry for ProviderKind {
         project_root: &Path,
         skip_hooks: bool,
         sandbox_paths: Option<(&Path, &Path)>,
+        materialization: &Materialization<'_>,
     ) -> Result<Resolution, ProviderError> {
         match self {
-            ProviderKind::Mise => mise::resolve(project_root, skip_hooks),
+            ProviderKind::Mise => mise::resolve(project_root, skip_hooks, Some(materialization)),
             ProviderKind::Devenv => DevenvProvider.resolve_scoped(project_root, sandbox_paths),
             _ => Provider::resolve(self, project_root),
         }

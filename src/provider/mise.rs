@@ -1,5 +1,11 @@
 //! Locked, tools-only mise materialization. Original project code is parsed as
 //! data; its environment script is handed to confined provisioning.
+//!
+//! `mise install --locked` and `mise env --json` run confined
+//! (`add-confined-materialization` C1, `lifecycle::materialize`): the
+//! installer writes only its object, reaches only the lock's hosts, and
+//! never sees the caller's home. Host-side, mise runs only `--version`,
+//! with an empty configuration.
 use super::{ProviderError, Resolution, ServiceSupport, artifacts, capture};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -8,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use toml::Value;
 
-pub(crate) const ADAPTER: &str = "mise-http-2";
+pub(crate) const ADAPTER: &str = "mise-confined-1";
 pub(crate) const QUALIFIED_VERSION: &str = "2026.11.9";
 
 /// Read-only project diagnostics. Tool installation and activation are never
@@ -688,7 +694,11 @@ fn installed_digest(root: &Path) -> Result<String, ProviderError> {
     artifacts::installed_digest(PROVIDER, root)
 }
 
-pub(crate) fn resolve(root: &Path, skip_hooks: bool) -> Result<Resolution, ProviderError> {
+pub(crate) fn resolve(
+    root: &Path,
+    skip_hooks: bool,
+    materialization: Option<&super::Materialization<'_>>,
+) -> Result<Resolution, ProviderError> {
     let input = Input::load(root, skip_hooks)?;
     if target() == "unqualified" {
         return Err(fail(
@@ -701,6 +711,9 @@ pub(crate) fn resolve(root: &Path, skip_hooks: bool) -> Result<Resolution, Provi
         provider: "mise",
         hint: "devcroft doctor",
     })?;
+    // The file the policy grants: never the directory a `PATH` entry
+    // links from.
+    let binary = binary.canonicalize().map_err(|e| fail(e.to_string()))?;
     for path in &input.files {
         if !path.is_file() {
             return Err(fail(format!(
@@ -751,26 +764,23 @@ pub(crate) fn resolve(root: &Path, skip_hooks: bool) -> Result<Resolution, Provi
     let id: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
     let store = store_root()?;
     let object = store.join(&id);
-    let _lock = artifacts::lock(&store.join(format!(".{id}.lock")), true)?;
+    let lock = artifacts::lock(&store.join(format!(".{id}.lock")), true)?;
     let receipt = object.join(artifacts::RECEIPT);
-    if !receipt.exists() && object.exists() {
-        artifacts::remove_object(&object).map_err(|e| fail(e.to_string()))?;
-    }
-    std::fs::create_dir_all(&object).map_err(|e| fail(e.to_string()))?;
-    let env = isolated_env(&object)?;
     if !receipt.exists() {
-        std::fs::write(object.join("mise.toml"), &derived).map_err(|e| fail(e.to_string()))?;
-        std::fs::write(object.join("mise.lock"), &input.lock).map_err(|e| fail(e.to_string()))?;
-        run(&binary, &["install", "--locked"], &object, &env)?;
-        if read(&object.join("mise.lock"))? != input.lock {
-            return Err(fail(
-                "locked installation rewrote mise.lock; no object was published",
-            ));
+        let Some(ctx) = materialization else {
+            return Err(fail(format!(
+                "object {id} is not installed; `devcroft up` installs it"
+            )));
+        };
+        if object.exists() {
+            artifacts::remove_object(&object).map_err(|e| fail(e.to_string()))?;
         }
-        let digest = installed_digest(&object.join("data/installs"))?;
-        let pending = object.join("complete.pending");
-        std::fs::write(&pending, digest).map_err(|e| fail(e.to_string()))?;
-        std::fs::rename(pending, &receipt).map_err(|e| fail(e.to_string()))?;
+        std::fs::create_dir_all(&object).map_err(|e| fail(e.to_string()))?;
+        let installed = materialize(ctx, &binary, &input, &derived, &object, &store, &id, &lock);
+        if installed.is_err() {
+            let _ = artifacts::remove_object(&object);
+        }
+        installed?;
     } else if read(&receipt)? != installed_digest(&object.join("data/installs"))?.as_bytes() {
         return Err(fail(format!(
             "object {id} failed its content digest; remove its consumers and recreate it"
@@ -783,12 +793,11 @@ pub(crate) fn resolve(root: &Path, skip_hooks: bool) -> Result<Resolution, Provi
             "stored configuration differs from its recipe; refusing activation",
         ));
     }
+    // Captured confined, with the install, and kept with the object: it
+    // depends only on the object.
     let activated: BTreeMap<String, String> =
-        serde_json::from_slice(&run(&binary, &["env", "--json"], &object, &env)?)
+        serde_json::from_slice(&read(&object.join(ENV_CAPTURE))?)
             .map_err(|e| fail(format!("mise env JSON: {e}")))?;
-    if read(&object.join("mise.lock"))? != input.lock {
-        return Err(fail("environment capture rewrote mise.lock"));
-    }
     let installs = object.join("data/installs");
     let mut resolved = BTreeMap::new();
     let paths: Vec<_> = activated
@@ -833,11 +842,156 @@ pub(crate) fn resolve(root: &Path, skip_hooks: bool) -> Result<Resolution, Provi
     })
 }
 
+/// Where the confined `mise env --json` writes, in the object's root.
+const ENV_CAPTURE: &str = "env.json";
+
+/// The hosts a locked `http:` install reaches beyond the lock's URLs
+/// (`evidence/confined-install-macos-arm64.json`): GitHub serves a release
+/// download by redirecting to this host.
+const GITHUB_RELEASE_ASSETS: &str = "release-assets.githubusercontent.com";
+
+fn url_host(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit_once(':').map_or(authority, |(h, _)| h);
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
+/// The host libraries the mise binary itself loads. On macOS every system
+/// library and framework is in the dyld shared cache, under the baseline's
+/// `/usr/lib` and `/System/Library` read grants, so nothing is added; a
+/// library elsewhere (a package manager's prefix) is refused by name rather
+/// than granted. On Linux, the qualified loader and libc family.
+fn installer_libraries(binary: &Path) -> Result<Vec<String>, ProviderError> {
+    if cfg!(target_os = "macos") {
+        for needed in dependencies(binary)? {
+            if !(needed.starts_with("/usr/lib/") || needed.starts_with("/System/Library/")) {
+                return Err(fail(format!(
+                    "{} needs {needed}, outside the system libraries the confined \
+                     installer may load",
+                    binary.display()
+                )));
+            }
+        }
+        return Ok(Vec::new());
+    }
+    library_grants(&[], vec![binary.to_path_buf()])
+}
+
+/// Installs and captures the object confined, then seals it.
+#[allow(clippy::too_many_arguments)]
+fn materialize(
+    ctx: &super::Materialization<'_>,
+    binary: &Path,
+    input: &Input,
+    derived: &str,
+    object: &Path,
+    store: &Path,
+    id: &str,
+    lock: &artifacts::StoreLock,
+) -> Result<(), ProviderError> {
+    std::fs::write(object.join("mise.toml"), derived).map_err(|e| fail(e.to_string()))?;
+    std::fs::write(object.join("mise.lock"), &input.lock).map_err(|e| fail(e.to_string()))?;
+    let mut env = isolated_env(object)?;
+    // The caller's proxy and CA file are not the installer's: it reaches the
+    // network through the materialization proxy, and the CA file may be a
+    // path the policy does not grant.
+    for key in ["HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY", "SSL_CERT_FILE"] {
+        env.remove(key);
+    }
+    env.insert("MISE_YES".into(), "1".into());
+    let mut lock_hosts: Vec<String> = Vec::new();
+    for options in input.tools.values() {
+        if let Some(host) = options
+            .get("url")
+            .and_then(Value::as_str)
+            .and_then(url_host)
+            && !lock_hosts.contains(&host)
+        {
+            lock_hosts.push(host);
+        }
+    }
+    let backend_hosts = if lock_hosts.iter().any(|h| h == "github.com") {
+        vec![("http", GITHUB_RELEASE_ASSETS.to_owned())]
+    } else {
+        Vec::new()
+    };
+    let grants = crate::policy::MaterializationGrants {
+        provider: PROVIDER,
+        staging: object.to_string_lossy().into_owned(),
+        temp: store
+            .join(format!(".{id}.tmp"))
+            .to_string_lossy()
+            .into_owned(),
+        inputs: Vec::new(),
+        installer: binary.to_string_lossy().into_owned(),
+        runtime: None,
+        host_libraries: installer_libraries(binary)?,
+        project_read: None,
+        lock_hosts,
+        backend_hosts,
+        broker_hosts: Vec::new(),
+        keychain: crate::policy::KeychainDenial::DataProtectionOnly,
+    };
+    let project = input
+        .definition
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_default();
+    let installer = |args: &[&str], stdout: Option<PathBuf>| crate::lifecycle::Installer {
+        program: binary.to_path_buf(),
+        args: args.iter().map(|a| (*a).to_owned()).collect(),
+        env: env.clone(),
+        stdout,
+    };
+    let policy = crate::lifecycle::materialize::install(
+        ctx,
+        grants.clone(),
+        installer(&["install", "--locked"], None),
+        &project,
+    )?;
+    crate::lifecycle::materialize::install(
+        ctx,
+        grants,
+        installer(&["env", "--json"], Some(object.join(ENV_CAPTURE))),
+        &project,
+    )?;
+    if read(&object.join("mise.lock"))? != input.lock {
+        return Err(fail(
+            "locked installation rewrote mise.lock; no object was published",
+        ));
+    }
+    artifacts::seal(
+        &artifacts::Seal {
+            provider: PROVIDER,
+            object,
+            content: &object.join("data/installs"),
+            inputs: &[
+                (object.join("mise.toml"), derived.as_bytes()),
+                (object.join("mise.lock"), &input.lock),
+            ],
+            policy: &policy,
+        },
+        lock,
+    )?;
+    Ok(())
+}
+
 fn dependencies(path: &Path) -> Result<Vec<String>, ProviderError> {
     artifacts::header_dependencies(PROVIDER, path)
 }
 
 fn runtime_grants(installs: &Path) -> Result<Vec<String>, ProviderError> {
+    let installed = installed_files(installs)?;
+    let queue: Vec<_> = installed
+        .iter()
+        .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.permissions().mode() & 0o111 != 0))
+        .cloned()
+        .collect();
+    library_grants(&installed, queue)
+}
+
+fn installed_files(installs: &Path) -> Result<Vec<PathBuf>, ProviderError> {
     fn collect(root: &Path, out: &mut Vec<PathBuf>) -> Result<(), ProviderError> {
         for entry in std::fs::read_dir(root).map_err(|e| fail(e.to_string()))? {
             let entry = entry.map_err(|e| fail(e.to_string()))?;
@@ -852,11 +1006,16 @@ fn runtime_grants(installs: &Path) -> Result<Vec<String>, ProviderError> {
     }
     let mut installed = vec![];
     collect(installs, &mut installed)?;
-    let mut queue: Vec<_> = installed
-        .iter()
-        .filter(|p| std::fs::metadata(p).is_ok_and(|m| m.permissions().mode() & 0o111 != 0))
-        .cloned()
-        .collect();
+    Ok(installed)
+}
+
+/// The host libraries `queue`'s binaries load, transitively, from the
+/// qualified set; a dependency one of `installed` satisfies is followed
+/// instead. Anything else is refused by name.
+fn library_grants(
+    installed: &[PathBuf],
+    mut queue: Vec<PathBuf>,
+) -> Result<Vec<String>, ProviderError> {
     let mut grants: Vec<String> = Vec::new();
     let mut visited = std::collections::BTreeSet::new();
     while let Some(binary) = queue.pop() {

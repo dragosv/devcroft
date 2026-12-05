@@ -79,6 +79,15 @@ different authority:
 `policy --render` shows it as a third context, after runtime and
 provisioning.
 
+For mise, the environment capture runs confined too: `mise env --json`
+runs in a second `__materialize` process under the same policy, right after
+`mise install --locked`, and its output is kept with the object as
+`env.json`. It depends only on the object, so a later `up` reads it rather
+than running mise. Host-side, mise runs only `--version`, with an empty
+configuration. The installer's output goes to the sandbox's log, which `up`
+truncates before resolution, so `devcroft logs` shows it after a success
+as well as after a failure.
+
 *Alternative considered:* running the installer inside the provisioning
 process. Rejected, because the activation script would then inherit write
 access to the object it is about to activate.
@@ -114,8 +123,13 @@ The materialization policy grants:
       rather than merely ignored.
     - **mise** checks certificates through Security.framework. Denying
       `SecurityServer` or `trustd` breaks every download, and
-      `SSL_CERT_FILE` doesn't change that. Only `secd` and `security.agent`
-      are denied. mise links no keychain store. Its credential sources are
+      `SSL_CERT_FILE` doesn't change that. `nono` denies `SecurityServer`,
+      `securityd`, `keychaind`, `secd` and `security.agent` in every
+      profile, so mise's policy re-allows `com.apple.SecurityServer` alone,
+      as a rendered `mach_lookup.allow` rule with origin
+      `materialization:mise`, and denies `secd` and `security.agent`
+      explicitly. Measured at implementation (task 2.1): with that one
+      name re-allowed, a locked `http:` install over TLS succeeds. mise links no keychain store. Its credential sources are
       environment variables, files under `HOME` and an external `keyring`
       command, and the policy removes all three. That is re-checked for
       each qualified mise version.

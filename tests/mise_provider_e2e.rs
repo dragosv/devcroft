@@ -182,6 +182,24 @@ fn locked_restore_runtime_boundaries_sharing_and_reclamation() {
     }
     let render = text(&devcroft(&a.0, &["policy", "--render"]));
     assert!(render.contains("provider:mise"), "{render}");
+    // `add-confined-materialization` 2.1: the object was installed confined,
+    // and the policy it ran under is recorded with it and rendered: the
+    // lock's one host, and nothing left beside the object.
+    assert!(store().join(&id).join("materialization.json").is_file());
+    let section = render
+        .split("\nmaterialization: (mise's installer")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no materialization section: {render}"));
+    assert!(
+        section
+            .lines()
+            .any(|l| l.contains("dl.google.com") && l.trim_end().ends_with("materialization:mise")),
+        "{section}"
+    );
+    assert!(render.contains("resolution: at `up`, confined"), "{render}");
+    for leftover in [format!(".{id}.tmp"), format!(".{id}.runtime")] {
+        assert!(!store().join(&leftover).exists(), "{leftover} was left");
+    }
     // `env` by path is `env` by name, the runtime's, never the host's.
     {
         for env in ["env", "/usr/bin/env"] {

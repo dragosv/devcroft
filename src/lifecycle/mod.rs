@@ -13,7 +13,6 @@ pub mod hooks;
 // `pub(crate)`: the artifact providers run their installers through it.
 // Unused by a default build until they do (`add-confined-materialization`
 // 2.1 and 3.1); the test seam uses it meanwhile.
-#[cfg_attr(not(feature = "test-support"), allow(dead_code))]
 pub(crate) mod materialize;
 pub mod ports;
 mod state;

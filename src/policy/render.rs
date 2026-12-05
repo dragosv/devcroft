@@ -336,12 +336,21 @@ pub fn render_provisioning(
     if let Some(provider) = provider {
         let reach = provider.resolution_reach();
         let name = provider.static_name();
-        writeln!(
-            out,
-            "resolution: host-side at `up`, before any boundary exists, so not confined by \
-             this policy    provider:{name}"
-        )
-        .unwrap();
+        if reach.confined {
+            writeln!(
+                out,
+                "resolution: at `up`, confined by the materialization policy below, not by \
+                 this one    provider:{name}"
+            )
+            .unwrap();
+        } else {
+            writeln!(
+                out,
+                "resolution: host-side at `up`, before any boundary exists, so not confined by \
+                 this policy    provider:{name}"
+            )
+            .unwrap();
+        }
         writeln!(out, "  runs:       {}", reach.runs).unwrap();
         writeln!(out, "  evaluates:  {}", reach.evaluates).unwrap();
         writeln!(
@@ -438,7 +447,15 @@ pub fn render_materialization(policy: &CompiledPolicy, provider: &str) -> String
             &policy.unix_socket_bind,
         );
     }
-    // macOS: the keychain services the installer can't look up (C2).
+    // macOS: the keychain services re-allowed over the library's own
+    // denial, and those the installer can't look up (C2).
+    if !policy.mach_lookup_allow.is_empty() {
+        render_section(
+            &mut out,
+            "materialization.mach_lookup.allow",
+            &policy.mach_lookup_allow,
+        );
+    }
     if !policy.mach_lookup_deny.is_empty() {
         render_section(
             &mut out,
@@ -704,6 +721,7 @@ mod tests {
             .chain(&plan.filesystem_write_deny)
             .chain(&plan.unix_socket_bind)
             .chain(&plan.mach_lookup_deny)
+            .chain(&plan.mach_lookup_allow)
         {
             assert!(text.contains(value.as_str()), "{value} missing:\n{text}");
         }

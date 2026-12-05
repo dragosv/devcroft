@@ -17,7 +17,7 @@ macOS ARM64 was measured on 2026-12-04, in `evidence/lock-pins-*.json` and `evid
 
 ## 2. mise
 
-- [ ] 2.1 Switch `src/provider/mise.rs` to confined materialization and bump `ADAPTER` to `mise-confined-1`. Remove the host-side install path. Seal with the policy `materialize::run` applied, and change mise's `resolution_reach` in `policy --render` from host-side to confined.
+- [x] 2.1 Switch `src/provider/mise.rs` to confined materialization and bump `ADAPTER` to `mise-confined-1`. Remove the host-side install path. Seal with the policy `materialize::run` applied, and change mise's `resolution_reach` in `policy --render` from host-side to confined. (`materialize::install` runs `mise install --locked`, then `mise env --json` into `env.json`, both confined; the object is sealed with the applied policy. `up` hands the provider a `provider::Materialization` context. mise's TLS needs `com.apple.SecurityServer`, which `nono` denies by default, so the policy re-allows it as a rendered `mach_lookup.allow` rule (C2). `tests/mise_provider_e2e.rs` passes on macOS ARM64 and Linux ARM64, and now checks the record, the rendered host and that nothing is left beside the object.)
 - [ ] 2.2 Admit every backend and bare registry names resolved by the lock. Keep requiring a lock entry per selected tool, and HTTPS URLs without credentials or fragments.
 - [ ] 2.3 Admit `postinstall` and `install_env`. Keep refusing options that disable TLS verification, name a credential or point a path outside the project.
 - [ ] 2.4 Classify each tool's pin level from the 0.1 table. Print the single `up` warning for `version` tools, and show `pin:` per tool in `status` and `policy --render`.

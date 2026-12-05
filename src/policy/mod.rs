@@ -415,6 +415,13 @@ pub struct CompiledPolicy {
     /// Skipped when empty, so every other policy serializes as before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mach_lookup_deny: Vec<AnnotatedValue>,
+    /// macOS `mach-lookup` global names re-allowed over the library's own
+    /// keychain denial, which `nono` emits for every profile: only the
+    /// materialization context of an installer whose TLS needs them (mise's
+    /// `SecurityServer`, `add-confined-materialization` C2). Emitted before
+    /// [`Self::mach_lookup_deny`], so a name in both stays denied.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mach_lookup_allow: Vec<AnnotatedValue>,
     /// The backend setting `extends: "default"` used to supply implicitly
     /// under the exec-based process tier — see `SIGNAL_MODE`. Still
     /// meaningful under `use-nono-library`: `CapabilitySet::set_signal_mode`
@@ -553,6 +560,7 @@ pub fn compile(manifest: &Manifest) -> CompiledPolicy {
         filesystem_write_except: Vec::new(),
         credentials_broker: Vec::new(),
         mach_lookup_deny: Vec::new(),
+        mach_lookup_allow: Vec::new(),
         signal_mode: SIGNAL_MODE,
         base_runtime: None,
         sandbox_identity: None,
@@ -574,6 +582,16 @@ pub enum KeychainDenial {
 }
 
 impl KeychainDenial {
+    /// The `mach-lookup` global names re-allowed over `nono`'s keychain
+    /// denial, which covers `SecurityServer`, `securityd`, `keychaind`,
+    /// `secd` and `security.agent` in every profile.
+    pub fn allowed(self) -> &'static [&'static str] {
+        match self {
+            KeychainDenial::All => &[],
+            KeychainDenial::DataProtectionOnly => &["com.apple.SecurityServer"],
+        }
+    }
+
     /// The `mach-lookup` global names denied.
     pub fn services(self) -> &'static [&'static str] {
         match self {
@@ -902,6 +920,12 @@ impl CompiledPolicy {
             mach_lookup_deny: grants
                 .keychain
                 .services()
+                .iter()
+                .map(|s| AnnotatedValue::new(*s, ours.clone()))
+                .collect(),
+            mach_lookup_allow: grants
+                .keychain
+                .allowed()
                 .iter()
                 .map(|s| AnnotatedValue::new(*s, ours.clone()))
                 .collect(),

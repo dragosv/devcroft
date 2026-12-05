@@ -448,11 +448,28 @@ fn up_locked(
         );
     }
     let home = crate::services::artifact_dir(project_root, &manifest.sandbox.name).join("home");
+    // This run's log starts here: a confined installer (mise, pixi) writes
+    // to it first, then the provisioning process, then the keeper appends.
+    // Nothing runs for this sandbox yet: a healthy one returned above, and
+    // `--recreate` has stopped the old keeper. The state directory itself
+    // is created only when something is written into it (below, or by the
+    // installer), so a provider failure leaves none behind.
+    if paths.root.is_dir() {
+        std::fs::File::create(&paths.log)?;
+    }
+    let exe = keeper_exe()?;
     let mut resolution = provider
         .resolve_for_up(
             project_root,
             opts.skip_hooks,
             local_temp.as_deref().map(|temp| (temp, home.as_path())),
+            &crate::provider::Materialization {
+                sandbox: &manifest.sandbox.name,
+                policy: &policy::compile(manifest),
+                state: &paths.root,
+                log: &paths.log,
+                exe: &exe,
+            },
         )
         .map_err(UpError::Provider)?;
 
@@ -1707,9 +1724,13 @@ fn up_process(
         }
     }
 
-    // One truncation for both writers: the provisioning process (if any)
-    // writes the activation script's output here, then the keeper appends.
-    std::fs::File::create(&paths.log)?;
+    // The log was truncated before provider resolution: a confined
+    // installer's output, then the provisioning process's (if any), then the
+    // keeper's, all of this run. Created here when nothing installed.
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&paths.log)?;
     // The provider's activation script runs first, in its own process,
     // under the provisioning policy (`sandbox-provisioning` P2): its own
     // network allowlist, behind its own proxy, inheriting nothing from the

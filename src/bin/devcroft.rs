@@ -1057,6 +1057,7 @@ fn bind_probe_main(args: &[String]) -> i32 {
         // This probe is about TCP port binding; it creates no unix sockets.
         unix_socket_bind: Vec::new(),
         mach_lookup_deny: Vec::new(),
+        mach_lookup_allow: Vec::new(),
         // The only value `to_capability_set` accepts; anything else
         // panics there rather than silently meaning something.
         signal_mode: "isolated".to_string(),
@@ -2608,11 +2609,17 @@ fn print_provisioning_reach(manifest: &devcroft::config::Manifest) {
     } else {
         format!("a network of {} only", allow.join(", "))
     };
+    let resolution = match devcroft::provider::ProviderKind::from_name(&manifest.env.provider) {
+        Ok(kind) if kind.resolution_reach().confined => {
+            "Resolution ran confined too, under the materialization policy"
+        }
+        _ => "Resolution itself ran host-side",
+    };
     println!(
         "devcroft: provisioning: the activation script ran inside the sandbox, under its \
          filesystem policy and {network}, at the process tier: accident protection, not a \
-         boundary for code written to escape. Resolution itself ran host-side; \
-         `devcroft policy --render` shows what each reached."
+         boundary for code written to escape. {resolution}; `devcroft policy --render` shows \
+         what each reached."
     );
 }
 
@@ -5358,12 +5365,25 @@ fn materialize_main() -> ! {
             devcroft::proxy::server::relay_to_host_proxy(listener, socket_path);
         });
     }
-    let status = std::process::Command::new(&request.program)
+    let mut command = std::process::Command::new(&request.program);
+    command
         .args(&request.args)
         .env_clear()
         .envs(&request.env)
-        .stdin(std::process::Stdio::null())
-        .status();
+        .stdin(std::process::Stdio::null());
+    // Opened after restriction, so only a path the policy lets it write.
+    if let Some(path) = &request.stdout {
+        match std::fs::File::create(path) {
+            Ok(file) => {
+                command.stdout(file);
+            }
+            Err(e) => {
+                eprintln!("devcroft materialize: {}: {e}", path.display());
+                std::process::exit(127);
+            }
+        }
+    }
+    let status = command.status();
     match status {
         Ok(status) => std::process::exit(status.code().unwrap_or_else(|| {
             128 + std::os::unix::process::ExitStatusExt::signal(&status).unwrap_or(0)

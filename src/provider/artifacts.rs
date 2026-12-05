@@ -301,11 +301,8 @@ pub(crate) fn remove_object(path: &Path) -> std::io::Result<()> {
     std::fs::remove_dir_all(path)
 }
 
-// `Seal` and `seal` are called by the providers once they materialize
-// confined (`add-confined-materialization` 2.1, 3.1).
 /// What a confined installer left, checked and published host-side
 /// (`add-confined-materialization` C4).
-#[allow(dead_code)]
 pub(crate) struct Seal<'a> {
     pub provider: &'a str,
     /// The object, built in place at its final path: an installed prefix
@@ -327,7 +324,6 @@ pub(crate) struct Seal<'a> {
 /// exclusive lock, which `_lock` stands for. Returns the digest. On any
 /// refusal nothing is published; the caller discards the object
 /// ([`remove_object`]).
-#[allow(dead_code)]
 pub(crate) fn seal(seal: &Seal<'_>, _lock: &StoreLock) -> Result<String, ProviderError> {
     let Seal {
         provider,
@@ -390,7 +386,6 @@ pub(crate) fn seal(seal: &Seal<'_>, _lock: &StoreLock) -> Result<String, Provide
 
 /// Refuses setuid and setgid files, special files, and symlinks that dangle
 /// or resolve outside `root`; records each hard-linked file.
-#[allow(dead_code)]
 fn check_tree(
     provider: &str,
     path: &Path,
@@ -439,7 +434,6 @@ fn check_tree(
 }
 
 /// Counts the links of the recorded files found in the rest of the object.
-#[allow(dead_code)]
 fn count_links(
     path: &Path,
     content: &Path,
@@ -464,7 +458,6 @@ fn count_links(
 
 /// Removes write permission from everything under `path`, directories
 /// last, never following a symlink.
-#[allow(dead_code)]
 fn read_only(path: &Path) -> std::io::Result<()> {
     let metadata = std::fs::symlink_metadata(path)?;
     if metadata.file_type().is_symlink() {

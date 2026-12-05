@@ -80,6 +80,9 @@ pub struct CapabilityPlan {
     /// every plan but materialization's serializes as before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mach_lookup_deny: Vec<String>,
+    /// See [`CompiledPolicy::mach_lookup_allow`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mach_lookup_allow: Vec<String>,
     pub signal_mode: String,
 }
 
@@ -192,6 +195,11 @@ impl CompiledPolicy {
                 .iter()
                 .map(|a| a.value.clone())
                 .collect(),
+            mach_lookup_allow: self
+                .mach_lookup_allow
+                .iter()
+                .map(|a| a.value.clone())
+                .collect(),
             signal_mode: self.signal_mode.to_string(),
         }
     }
@@ -298,8 +306,16 @@ impl CapabilityPlan {
                 &self.filesystem_write_except,
             )?;
             caps = protect_local_temp(caps, self.local_temp.as_deref())?;
-            // After everything the library generates, so the denial wins
-            // under Seatbelt's last-rule-wins evaluation.
+            // After everything the library generates, so each rule wins
+            // under Seatbelt's last-rule-wins evaluation: the re-allowed
+            // names over the library's keychain denial, then the denials,
+            // so a name in both stays denied.
+            for service in &self.mach_lookup_allow {
+                caps = caps.platform_rule(format!(
+                    "(allow mach-lookup (global-name \"{}\"))",
+                    seatbelt_escape(std::path::Path::new(service))
+                ))?;
+            }
             for service in &self.mach_lookup_deny {
                 caps = caps.platform_rule(format!(
                     "(deny mach-lookup (global-name \"{}\"))",

@@ -39,6 +39,11 @@ pub struct Installer {
     /// The installer's whole environment. Nothing of the materialization
     /// process's own reaches it.
     pub env: BTreeMap<String, String>,
+    /// A file for the installer's standard output, instead of the log:
+    /// created inside the boundary, so it must be somewhere the policy lets
+    /// the installer write.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdout: Option<PathBuf>,
 }
 
 /// One confined installation, as the provider decided it.
@@ -232,6 +237,7 @@ pub(crate) fn run(req: Request<'_>) -> io::Result<Finished> {
             program: installer.program,
             args: installer.args,
             env,
+            stdout: installer.stdout,
         };
         let mut cmd = Command::new(exe);
         cmd.arg(ENTRY)
@@ -302,8 +308,6 @@ fn output_since(log: &Path, start: u64) -> String {
 /// with the rule that decided it, or else the end of the installer's output,
 /// and pointing to `devcroft logs`. `project` and the caller's home root the
 /// policy's relative spellings (`attribution::Roots`).
-// Called by the providers once they materialize confined (2.1, 3.1).
-#[allow(dead_code)]
 pub(crate) fn failure(
     provider: &str,
     finished: &Finished,
@@ -343,10 +347,99 @@ pub(crate) fn failure(
     ))
 }
 
+/// Installs an artifact provider's object confined (C1), for `up`: runs
+/// `installer` under the materialization policy `grants` describe, with its
+/// output in the sandbox's log, and returns the policy it ran under, which
+/// the provider seals with the object. A failed installation is attributed
+/// (C9). `grants.runtime` and the installer's `PATH` are filled in here:
+/// devcroft's runtime, materialized in the sandbox's state directory, and
+/// nothing of the host's `PATH`.
+pub(crate) fn install(
+    ctx: &crate::provider::Materialization<'_>,
+    mut grants: crate::policy::MaterializationGrants,
+    mut installer: Installer,
+    project: &Path,
+) -> Result<CompiledPolicy, crate::provider::ProviderError> {
+    use crate::provider::ProviderError;
+    use std::io::Write;
+    let provider = grants.provider;
+    let fail = |e: io::Error| ProviderError::Materialization(format!("{provider}: {e}"));
+    // `up` creates the state directory after resolution; an installation is
+    // the first thing written into it, and its log is what `devcroft logs`
+    // shows when it fails.
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(ctx.state)
+            .map_err(fail)?;
+    }
+    // Beside the object, under its lock: never in the state directory,
+    // whose parent the baseline denies, and never inside the object, which
+    // the installer writes.
+    let staging = PathBuf::from(&grants.staging);
+    let runtime_root = staging.with_file_name(format!(
+        ".{}.runtime",
+        staging.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    crate::runtime::materialize(&runtime_root, ctx.exe).map_err(fail)?;
+    let runtime = runtime_root.join(crate::runtime::DIR);
+    let runtime = runtime.to_string_lossy().into_owned();
+    grants.runtime = Some((crate::runtime::GENERATION, runtime.clone()));
+    installer.env.insert("PATH".into(), runtime);
+
+    let temp = PathBuf::from(&grants.temp);
+    let _ = std::fs::remove_dir_all(&temp);
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(&temp)
+            .map_err(fail)?;
+    }
+    // A record of what ran, so `devcroft logs` shows which output is the
+    // installer's. Attribution reads only what follows it.
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(ctx.log)
+        .and_then(|mut log| {
+            writeln!(
+                log,
+                "[materialize {provider}] $ {} {}",
+                installer.program.display(),
+                installer.args.join(" ")
+            )
+        })
+        .map_err(fail)?;
+    let finished = run(Request {
+        exe: ctx.exe,
+        policy: ctx.policy.for_materialization(&grants),
+        installer,
+        staging: &staging,
+        temp: &temp,
+        log: ctx.log,
+        egress_log: &ctx.state.join("materialize-egress.log"),
+        proxy_socket: &ctx.state.join("materialize.sock"),
+        mount_root: &ctx.state.join("materialize-view"),
+        brokers: &[],
+        tls_ca: None,
+    });
+    let _ = std::fs::remove_dir_all(&temp);
+    let _ = std::fs::remove_dir_all(&runtime_root);
+    let finished = finished.map_err(fail)?;
+    if !finished.status.success() {
+        return Err(failure(provider, &finished, project, ctx.sandbox));
+    }
+    Ok(finished.policy)
+}
+
 /// The `[[credentials.broker]]` entries whose host the materialization
 /// reaches: one the lock names or a backend is measured to need (C3, C6).
 /// The rest stay the sessions' business.
-// Called by the providers once they materialize confined (2.1, 3.1).
+// Called by the providers once they route brokered hosts (2.6, 3.5).
 #[allow(dead_code)]
 pub(crate) fn needed_brokers(
     brokers: &[crate::config::BrokerDecl],
