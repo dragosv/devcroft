@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use devcroft::config::BrokerDecl;
 use devcroft::lifecycle::Installer;
 use devcroft::policy::{KeychainDenial, MaterializationGrants};
-use devcroft::test_support::{MaterializePaths, materialize};
+use devcroft::test_support::{MaterializePaths, materialize, materialize_and_attribute};
 
 const BIN: &str = env!("CARGO_BIN_EXE_devcroft");
 
@@ -412,4 +412,118 @@ fn a_broker_for_a_host_materialization_may_not_reach_is_refused() {
     .unwrap_err();
     assert!(err.to_string().contains("private.example.com"), "{err}");
     assert!(!root.0.join("log").exists());
+}
+
+/// 1.5: a failed installation names what the policy refused it, with the
+/// rule, and otherwise blames the installer's own output; both point to
+/// `devcroft logs`. The control is the same process with nothing refused.
+#[test]
+fn a_failed_installation_names_what_the_policy_refused() {
+    if !devcroft::policy::backend_supported() {
+        eprintln!("skipping: no sandbox backend on this host");
+        return;
+    }
+    let root = Root(
+        Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("materialize-attr-{}", std::process::id())),
+    );
+    let _ = std::fs::remove_dir_all(&root.0);
+    let staging = root.0.join("store/pixi/obj");
+    let temp = root.0.join("store/pixi/obj.tmp");
+    let outside = root.0.join("outside");
+    let state = root.0.join("state");
+    for dir in [&staging, &temp, &outside, &state] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let staging = staging.canonicalize().unwrap();
+    let temp = temp.canonicalize().unwrap();
+    let secret = outside.canonicalize().unwrap().join("secret");
+    std::fs::write(&secret, "x\n").unwrap();
+
+    let artifact_dir = root.0.join("rt");
+    std::fs::create_dir_all(&artifact_dir).unwrap();
+    devcroft::runtime::materialize(&artifact_dir, Path::new(BIN)).unwrap();
+    let runtime = artifact_dir.canonicalize().unwrap().join("runtime");
+    let sh = runtime.join("sh");
+
+    let grants = MaterializationGrants {
+        provider: "pixi",
+        staging: staging.to_string_lossy().into_owned(),
+        temp: temp.to_string_lossy().into_owned(),
+        inputs: Vec::new(),
+        installer: sh.to_string_lossy().into_owned(),
+        runtime: Some((
+            devcroft::runtime::GENERATION,
+            runtime.to_string_lossy().into_owned(),
+        )),
+        host_libraries: Vec::new(),
+        project_read: None,
+        lock_hosts: Vec::new(),
+        backend_hosts: Vec::new(),
+        broker_hosts: Vec::new(),
+        keychain: KeychainDenial::All,
+    };
+    let paths = MaterializePaths {
+        staging: staging.clone(),
+        temp,
+        log: state.join("log"),
+        egress_log: state.join("egress.log"),
+        proxy_socket: state.join("proxy.sock"),
+        mount_root: state.join("mnt"),
+    };
+    let run = |script: &str| {
+        materialize_and_attribute(
+            Path::new(BIN),
+            &grants,
+            Installer {
+                program: sh.clone(),
+                args: vec!["-c".into(), script.into()],
+                env: BTreeMap::from([("PATH".to_owned(), runtime.to_string_lossy().into_owned())]),
+            },
+            &paths,
+            "pixi",
+        )
+        .unwrap()
+    };
+
+    // Refused: a path nothing grants, which the host has.
+    let denied = run(&format!("cat '{}' && echo read", secret.display()))
+        .expect("the read is refused, so the installer fails")
+        .to_string();
+    assert!(
+        denied.starts_with("materialization: pixi's installer exited with code 1: the materialization policy refused it"),
+        "{denied}"
+    );
+    assert!(
+        denied.contains(&format!("{}: not granted by any rule", secret.display())),
+        "{denied}"
+    );
+    assert!(
+        denied.contains("devcroft.toml does not widen it"),
+        "{denied}"
+    );
+    assert!(
+        denied.contains("`devcroft logs materialize-test`"),
+        "{denied}"
+    );
+
+    // The installer's own failure: nothing refused, so its output is shown.
+    let own = run("echo resolving; echo 'boom: no solution' >&2; exit 3")
+        .expect("exit 3 is a failure")
+        .to_string();
+    assert!(
+        own.contains("pixi's installer exited with code 3 in materialization"),
+        "{own}"
+    );
+    assert!(
+        own.contains("so the failure is the installer's own"),
+        "{own}"
+    );
+    assert!(own.contains("| boom: no solution"), "{own}");
+    // Only this run's output: the earlier run's line is not in it.
+    assert!(!own.contains("secret"), "{own}");
+
+    // Control: the same process succeeds when nothing is refused.
+    assert!(run("echo ok > done").is_none());
+    assert!(staging.join("done").exists());
 }

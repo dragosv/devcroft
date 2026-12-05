@@ -95,7 +95,36 @@ impl Roots<'_> {
     }
 }
 
-/// Something the provisioning policy refused the script.
+/// Which confined process failed: the activation script under the
+/// provisioning policy, or a provider's installer under the materialization
+/// policy (`add-confined-materialization` C9). The evidence is read the same
+/// way; what differs is who ran, what decided the hosts, and the remedy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Context<'a> {
+    Provisioning,
+    /// `provider` is the artifact provider whose installer ran.
+    Materialization {
+        provider: &'a str,
+    },
+}
+
+impl Context<'_> {
+    fn name(self) -> &'static str {
+        match self {
+            Context::Provisioning => "provisioning",
+            Context::Materialization { .. } => "materialization",
+        }
+    }
+
+    fn who(self) -> &'static str {
+        match self {
+            Context::Provisioning => "the script",
+            Context::Materialization { .. } => "the installer",
+        }
+    }
+}
+
+/// Something the provisioning or materialization policy refused.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Denial {
     Path {
@@ -187,11 +216,12 @@ pub(crate) fn script_output(log: &str) -> String {
         .join("\n")
 }
 
-/// What `policy` refused the script, from its `output` and the provisioning
+/// What `policy` refused the process `ctx` names, from its `output` and its
 /// proxy's `egress` log (`None` when no proxy ran: there is no allowlist, and
 /// a log on disk is an earlier run's). `on_host` says whether a path exists
 /// outside the sandbox; injected so the rule can be tested without one.
 pub(crate) fn denials(
+    ctx: Context<'_>,
     output: &str,
     egress: Option<&str>,
     policy: &CompiledPolicy,
@@ -229,8 +259,9 @@ pub(crate) fn denials(
                 continue;
             };
             // Before the policy is asked: `/nix/store` (write) reads as merely
-            // "not granted", and a grant is exactly the wrong remedy.
-            if materializes(path, errno) {
+            // "not granted", and a grant is exactly the wrong remedy. An
+            // installer is the package manager, so for it this is a path.
+            if ctx == Context::Provisioning && materializes(path, errno) {
                 push(Denial::PackageManager {
                     seen: line.trim().to_owned(),
                 });
@@ -351,17 +382,29 @@ fn paths_in(s: &str) -> Vec<&str> {
     out
 }
 
-/// `up`'s message for a failed activation script: `failure` (the hook's own
-/// error, `hook \`activation\` failed: …`), then either what the policy
-/// refused it or, when nothing, the end of what it printed.
-pub(crate) fn explain(failure: &str, denials: &[Denial], output: &str, sandbox: &str) -> String {
+/// `up`'s message for a failed confined process: `failure` (for the
+/// activation script, the hook's own error, `hook \`activation\` failed: …`),
+/// then either what the policy refused it or, when nothing, the end of what
+/// it printed.
+pub(crate) fn explain(
+    ctx: Context<'_>,
+    failure: &str,
+    denials: &[Denial],
+    output: &str,
+    sandbox: &str,
+) -> String {
     const SHOWN: usize = 5;
+    let (context, who) = (ctx.name(), ctx.who());
     if denials.is_empty() {
         let tail: Vec<&str> = output.lines().filter(|l| !l.trim().is_empty()).collect();
         let tail = &tail[tail.len().saturating_sub(3)..];
+        let own = match ctx {
+            Context::Provisioning => "the script's own",
+            Context::Materialization { .. } => "the installer's own",
+        };
         let mut msg = format!(
-            "{failure} in provisioning; its output names nothing the provisioning \
-             policy refused, so the failure is the script's own"
+            "{failure} in {context}; its output names nothing the {context} \
+             policy refused, so the failure is {own}"
         );
         if !tail.is_empty() {
             msg.push_str(". It ended with:");
@@ -372,7 +415,7 @@ pub(crate) fn explain(failure: &str, denials: &[Denial], output: &str, sandbox: 
         msg.push_str(&format!("\n(`devcroft logs {sandbox}` has all of it)"));
         return msg;
     }
-    let mut msg = format!("{failure}: the provisioning policy refused it");
+    let mut msg = format!("{failure}: the {context} policy refused it");
     for d in denials.iter().take(SHOWN) {
         msg.push_str("\n  - ");
         msg.push_str(&match d {
@@ -392,16 +435,28 @@ pub(crate) fn explain(failure: &str, denials: &[Denial], output: &str, sandbox: 
                 } else {
                     ""
                 };
-                format!("{path}{what}: {by}{hidden} (the script saw \"{seen}\")")
+                format!("{path}{what}: {by}{hidden} ({who} saw \"{seen}\")")
             }
-            Denial::Host { host, port, reason } => format!(
-                "{host}:{port}: refused by the provisioning proxy ({reason}); \
-                 not in [provisioning.network] allow"
-            ),
-            Denial::NoNetwork { seen } => format!(
-                "the network: provisioning has none, since [provisioning.network] \
-                 allow is empty (the script saw \"{seen}\")"
-            ),
+            Denial::Host { host, port, reason } => match ctx {
+                Context::Provisioning => format!(
+                    "{host}:{port}: refused by the provisioning proxy ({reason}); \
+                     not in [provisioning.network] allow"
+                ),
+                Context::Materialization { provider } => format!(
+                    "{host}:{port}: refused by the materialization proxy ({reason}); \
+                     neither the lock nor a {provider} backend's measured hosts name it"
+                ),
+            },
+            Denial::NoNetwork { seen } => match ctx {
+                Context::Provisioning => format!(
+                    "the network: provisioning has none, since [provisioning.network] \
+                     allow is empty (the script saw \"{seen}\")"
+                ),
+                Context::Materialization { .. } => format!(
+                    "the network: materialization has none, since the lock names no \
+                     host (the installer saw \"{seen}\")"
+                ),
+            },
             Denial::PackageManager { seen } => format!(
                 "package-manager authority: the script tried to realise packages \
                  itself (it saw \"{seen}\"). The script is project code, and project \
@@ -428,14 +483,28 @@ pub(crate) fn explain(failure: &str, denials: &[Denial], output: &str, sandbox: 
         .iter()
         .any(|d| !matches!(d, Denial::PackageManager { .. }))
     {
-        msg.push_str(
-            "\ngrant what else it needs in devcroft.toml ([filesystem], or \
-             [provisioning.network] allow for a host); `devcroft why --provisioning` \
-             explains each",
-        );
+        msg.push_str(match ctx {
+            Context::Provisioning => {
+                "\ngrant what else it needs in devcroft.toml ([filesystem], or \
+                 [provisioning.network] allow for a host); `devcroft why --provisioning` \
+                 explains each"
+            }
+            // C2, C3: the grants and hosts come from the lock and the
+            // provider, and no manifest key widens them.
+            Context::Materialization { .. } => {
+                "\nmaterialization grants only what the lock and the provider need, and \
+                 devcroft.toml does not widen it; `devcroft policy --render` lists what it \
+                 grants. A source build needs its compiler declared in the environment, \
+                 and an authenticated host a [[credentials.broker]] entry"
+            }
+        });
     }
     msg.push_str(&format!(
-        "\n`devcroft logs {sandbox}` has the script's output"
+        "\n`devcroft logs {sandbox}` has {}'s output",
+        match ctx {
+            Context::Provisioning => "the script",
+            Context::Materialization { .. } => "the installer",
+        }
     ));
     msg
 }
@@ -482,7 +551,14 @@ mod tests {
     }
 
     fn of(output: &str) -> Vec<Denial> {
-        denials(output, None, &policy(), &roots(), &on_host)
+        denials(
+            Context::Provisioning,
+            output,
+            None,
+            &policy(),
+            &roots(),
+            &on_host,
+        )
     }
 
     fn path(d: &Denial) -> (&str, bool) {
@@ -532,7 +608,13 @@ mod tests {
                 matches!(&found[..], [Denial::PackageManager { .. }]),
                 "{line}: {found:?}"
             );
-            let msg = explain("hook `activation` failed", &found, line, "t");
+            let msg = explain(
+                Context::Provisioning,
+                "hook `activation` failed",
+                &found,
+                line,
+                "t",
+            );
             assert!(msg.contains("declare them in the environment"), "{msg}");
             assert!(
                 msg.contains("not a provider that cannot be confined"),
@@ -550,7 +632,13 @@ mod tests {
             "error: remounting /nix/store writable: Operation not permitted\n\
                        mkdir: cannot create directory '/opt': Permission denied\n",
         );
-        let msg = explain("hook `activation` failed", &both, "", "t");
+        let msg = explain(
+            Context::Provisioning,
+            "hook `activation` failed",
+            &both,
+            "",
+            "t",
+        );
         assert!(
             msg.contains("declare them") && msg.contains("grant what else"),
             "{msg}"
@@ -605,6 +693,7 @@ mod tests {
     #[test]
     fn a_proxy_refusal_names_the_host_from_its_log() {
         let found = denials(
+            Context::Provisioning,
             "npm ERR! 403 Forbidden\n",
             Some(
                 // `proxy::server::record`'s shape since `nono-proxy`: an
@@ -638,7 +727,17 @@ mod tests {
                 seen: "curl: (6) Could not resolve host: registry.npmjs.org".into()
             }]
         );
-        assert_eq!(denials(out, Some(""), &policy(), &roots(), &on_host), []);
+        assert_eq!(
+            denials(
+                Context::Provisioning,
+                out,
+                Some(""),
+                &policy(),
+                &roots(),
+                &on_host
+            ),
+            []
+        );
     }
 
     #[test]
@@ -657,6 +756,7 @@ mod tests {
     fn the_message_says_which_it_was() {
         let failure = "hook `activation` failed: exited with status 3";
         let denied = explain(
+            Context::Provisioning,
             failure,
             &of("cat: /etc/hostname: No such file or directory\n"),
             "",
@@ -670,12 +770,73 @@ mod tests {
             denied.contains("/etc/hostname: not granted by any rule"),
             "{denied}"
         );
-        let own = explain(failure, &[], "one\ntwo\nboom\n", "s");
+        let own = explain(Context::Provisioning, failure, &[], "one\ntwo\nboom\n", "s");
         assert!(!own.contains("refused it"), "{own}");
         assert!(own.contains("the failure is the script's own"), "{own}");
         assert!(
             own.ends_with("| boom\n(`devcroft logs s` has all of it)"),
             "{own}"
+        );
+    }
+
+    /// An installer is the package manager: a store path it can't write is
+    /// a refused path, never "package-manager authority", and the remedy
+    /// names no provisioning key.
+    #[test]
+    fn materialization_names_paths_and_hosts_in_its_own_terms() {
+        let ctx = Context::Materialization { provider: "pixi" };
+        let found = denials(
+            ctx,
+            "mkdir: /nix/var/nix/x: Permission denied\n",
+            Some("refuse host=private.example.com port=443 reason=not-allowed\n"),
+            &policy(),
+            &roots(),
+            &on_host,
+        );
+        assert!(
+            !found
+                .iter()
+                .any(|d| matches!(d, Denial::PackageManager { .. })),
+            "{found:?}"
+        );
+        assert!(
+            found
+                .iter()
+                .any(|d| matches!(d, Denial::Host { host, .. } if host == "private.example.com")),
+            "{found:?}"
+        );
+        let msg = explain(ctx, "pixi's installer exited with code 1", &found, "", "s");
+        assert!(
+            msg.contains("the materialization policy refused it"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("refused by the materialization proxy (not-allowed); neither the lock nor a pixi backend's measured hosts name it"),
+            "{msg}"
+        );
+        assert!(!msg.contains("[provisioning.network]"), "{msg}");
+        assert!(!msg.contains("why --provisioning"), "{msg}");
+        assert!(
+            msg.contains("`devcroft logs s` has the installer's output"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn a_materialization_with_no_hosts_names_the_missing_network() {
+        let ctx = Context::Materialization { provider: "mise" };
+        let found = denials(
+            ctx,
+            "curl: (6) Could not resolve host: example.com\n",
+            None,
+            &policy(),
+            &roots(),
+            &on_host,
+        );
+        let msg = explain(ctx, "mise's installer exited with code 6", &found, "", "s");
+        assert!(
+            msg.contains("materialization has none, since the lock names no host"),
+            "{msg}"
         );
     }
 }

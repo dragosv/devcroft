@@ -451,6 +451,11 @@ pub enum ProviderError {
     /// the keeper: it is the environment that failed to provision, and no
     /// keeper has started.
     Provisioning(String),
+    /// An artifact provider's installer failed in the materialization
+    /// process (`add-confined-materialization` C9): the message says whether
+    /// the materialization policy refused it something, and names what. Exit
+    /// code 3, before any keeper starts.
+    Materialization(String),
     /// The user's tooling layer could not be used (`crate::tooling`): not
     /// found, not locked, not closure-tier, or its own resolution failed.
     /// Its own variant so the message says it is the *layer* that failed,
@@ -510,6 +515,7 @@ impl fmt::Display for ProviderError {
             ),
             ProviderError::ResolutionFailed(msg) => write!(f, "provider resolution failed: {msg}"),
             ProviderError::Provisioning(msg) => write!(f, "provisioning: {msg}"),
+            ProviderError::Materialization(msg) => write!(f, "materialization: {msg}"),
             ProviderError::ToolsLayer(msg) => write!(f, "tooling layer: {msg}"),
         }
     }

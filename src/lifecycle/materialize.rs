@@ -77,6 +77,12 @@ pub(crate) struct Finished {
     /// The policy the process applied, with the proxy's port, for
     /// attributing a failure to it.
     pub policy: CompiledPolicy,
+    /// What the installer printed in this run: the log from where it stood
+    /// before the process started, since the log is appended to.
+    pub output: String,
+    /// The proxy's audit log, when a proxy ran this time (it is truncated
+    /// when the proxy starts). `None` means no allowlist and no network.
+    pub egress: Option<String>,
 }
 
 /// Runs the installer confined and waits for it.
@@ -207,6 +213,7 @@ pub(crate) fn run(req: Request<'_>) -> io::Result<Finished> {
         .then(|| proxy.as_ref().map(|(_, port, _)| *port))
         .flatten();
 
+    let mut start = 0;
     let spawned = (|| {
         let mount_grants = plan
             .resolved_grants(staging)
@@ -219,6 +226,7 @@ pub(crate) fn run(req: Request<'_>) -> io::Result<Finished> {
             .create(true)
             .append(true)
             .open(log)?;
+        start = out.metadata()?.len();
         let host_home = std::env::var("HOME").map_err(|_| io::Error::other("HOME is not set"))?;
         let request = Installer {
             program: installer.program,
@@ -267,10 +275,72 @@ pub(crate) fn run(req: Request<'_>) -> io::Result<Finished> {
     if isolate_filesystem {
         let _ = std::fs::remove_dir_all(mount_root);
     }
+    let status = spawned?;
     Ok(Finished {
-        status: spawned?,
+        status,
         policy,
+        output: output_since(log, start),
+        egress: proxy
+            .is_some()
+            .then(|| std::fs::read_to_string(egress_log).ok())
+            .flatten(),
     })
+}
+
+/// The log from byte `start` on, lossily: an installer's output need not be
+/// UTF-8, and attribution reads only what it can.
+fn output_since(log: &Path, start: u64) -> String {
+    let bytes = std::fs::read(log).unwrap_or_default();
+    let from = usize::try_from(start)
+        .unwrap_or(usize::MAX)
+        .min(bytes.len());
+    String::from_utf8_lossy(&bytes[from..]).into_owned()
+}
+
+/// The error for an installation that did not succeed (C9): layer
+/// `provider`, exit code 3, naming each path and host the policy refused
+/// with the rule that decided it, or else the end of the installer's output,
+/// and pointing to `devcroft logs`. `project` and the caller's home root the
+/// policy's relative spellings (`attribution::Roots`).
+// Called by the providers once they materialize confined (2.1, 3.1).
+#[allow(dead_code)]
+pub(crate) fn failure(
+    provider: &str,
+    finished: &Finished,
+    project: &Path,
+    sandbox: &str,
+) -> crate::provider::ProviderError {
+    use super::attribution::{Context, Roots, denials, explain};
+    let ctx = Context::Materialization { provider };
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let found = denials(
+        ctx,
+        &finished.output,
+        finished.egress.as_deref(),
+        &finished.policy,
+        &Roots {
+            project,
+            home: home.as_deref(),
+        },
+        &|p| p.symlink_metadata().is_ok(),
+    );
+    let status = finished.status;
+    let failure = match (
+        status.code(),
+        std::os::unix::process::ExitStatusExt::signal(&status),
+    ) {
+        (Some(127), _) => format!("{provider}'s installer could not be started"),
+        (Some(code), _) => format!("{provider}'s installer exited with code {code}"),
+        (None, Some(signal)) => format!("{provider}'s installer was killed by signal {signal}"),
+        (None, None) => format!("{provider}'s installer failed ({status})"),
+    };
+    crate::provider::ProviderError::Materialization(explain(
+        ctx,
+        &failure,
+        &found,
+        &finished.output,
+        sandbox,
+    ))
 }
 
 /// The `[[credentials.broker]]` entries whose host the materialization
@@ -404,6 +474,36 @@ pub fn run_for_test(
         tls_ca: None,
     })?;
     Ok((finished.status, finished.policy))
+}
+
+/// [`run_for_test`], then [`failure`]'s message when the installer did not
+/// succeed. Test seam only.
+#[cfg(feature = "test-support")]
+pub fn run_and_attribute_for_test(
+    exe: &Path,
+    grants: &crate::policy::MaterializationGrants,
+    installer: Installer,
+    paths: &TestPaths,
+    provider: &str,
+) -> io::Result<Option<crate::provider::ProviderError>> {
+    let manifest = crate::config::parse("[sandbox]\nname = \"materialize-test\"\n")
+        .map_err(|e| io::Error::other(e.to_string()))?
+        .0;
+    let finished = run(Request {
+        exe,
+        policy: crate::policy::compile(&manifest).for_materialization(grants),
+        installer,
+        staging: &paths.staging,
+        temp: &paths.temp,
+        log: &paths.log,
+        egress_log: &paths.egress_log,
+        proxy_socket: &paths.proxy_socket,
+        mount_root: &paths.mount_root,
+        brokers: &[],
+        tls_ca: None,
+    })?;
+    Ok((!finished.status.success())
+        .then(|| failure(provider, &finished, &paths.staging, "materialize-test")))
 }
 
 #[cfg(test)]

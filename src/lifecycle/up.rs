@@ -2831,6 +2831,7 @@ fn run_provisioning(
         .flatten();
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
     let denials = attribution::denials(
+        attribution::Context::Provisioning,
         &output,
         egress.as_deref(),
         &provisioning,
@@ -2841,7 +2842,13 @@ fn run_provisioning(
         &|p| p.symlink_metadata().is_ok(),
     );
     Err(UpError::Provider(ProviderError::Provisioning(
-        attribution::explain(&failure, &denials, &output, &compiled.sandbox_name),
+        attribution::explain(
+            attribution::Context::Provisioning,
+            &failure,
+            &denials,
+            &output,
+            &compiled.sandbox_name,
+        ),
     )))
 }
 
