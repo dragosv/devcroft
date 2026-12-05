@@ -27,7 +27,7 @@ pub use artifacts::materialization_record;
 pub use devbox::DevboxProvider;
 pub use devenv::DevenvProvider;
 pub use flox::FloxProvider;
-pub use mise::diagnose as diagnose_mise;
+pub use mise::{Pin, diagnose as diagnose_mise, pins as mise_pins};
 pub use nix::NixProvider;
 pub use pixi::diagnose as diagnose_pixi;
 #[cfg(feature = "research-swift-provider")]

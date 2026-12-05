@@ -3007,6 +3007,7 @@ fn cli_status(args: &[String]) -> i32 {
         Ok(s) => {
             print_status(&s, &manifest.env.provider);
             print_tools_status(&manifest);
+            print_pins(&manifest, &cwd, "mise tool ", ": pin: ");
             0
         }
         Err(e) => {
@@ -3016,6 +3017,35 @@ fn cli_status(args: &[String]) -> i32 {
                 devcroft::lifecycle::StatusError::Keeper(_) => 5,
             }
         }
+    }
+}
+
+/// How the lock pins each mise tool (`add-confined-materialization` C7), for
+/// `status` and `policy --render`, from the project's files. Nothing for
+/// another provider; one line naming the error when the lock can't be read.
+fn print_pins(manifest: &devcroft::config::Manifest, cwd: &std::path::Path, lead: &str, sep: &str) {
+    if manifest.env.provider != "mise" {
+        return;
+    }
+    // The sandbox's own project, as `up` recorded it, so `status <name>`
+    // from elsewhere reads the right lock; else the project here.
+    let recorded = devcroft::lifecycle::StatePaths::new(&manifest.sandbox.name)
+        .ok()
+        .and_then(|paths| devcroft::lifecycle::read_meta(&paths.meta).ok().flatten())
+        .map(|meta| std::path::PathBuf::from(meta.project_root));
+    let root = recorded.unwrap_or_else(|| {
+        devcroft::config::discover(cwd)
+            .ok()
+            .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+            .unwrap_or_else(|| cwd.to_path_buf())
+    });
+    match devcroft::provider::mise_pins(&root) {
+        Ok(pins) => {
+            for (tool, pin) in pins {
+                println!("{lead}{tool}{sep}{}", pin.as_str());
+            }
+        }
+        Err(e) => println!("{lead}pins unknown: {e}"),
     }
 }
 
@@ -4145,6 +4175,12 @@ fn print_materialization_of(manifest: &devcroft::config::Manifest) -> bool {
                 "{}",
                 devcroft::policy::render_materialization(&policy, provider)
             );
+            if provider == "mise"
+                && let Ok(cwd) = std::env::current_dir()
+            {
+                println!("materialization.pins:");
+                print_pins(manifest, &cwd, "  ", "    pin: ");
+            }
             true
         }
         Ok(None) => {

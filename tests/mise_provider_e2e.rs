@@ -453,3 +453,47 @@ fn a_postinstall_runs_confined() {
         "the postinstall did not run in the object"
     );
 }
+
+/// `add-confined-materialization` 2.4: `status` and `policy --render` show
+/// how the lock pins each tool. Both fixture tools are pinned by URL and
+/// checksum, so `up` prints no version-only warning.
+#[test]
+fn pin_levels_are_shown_per_tool() {
+    if qualified_host().is_none() {
+        return;
+    }
+    let name = format!("misepin{}", std::process::id());
+    let dir = std::env::temp_dir().join(format!("devcroft-mise-e2e-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mise-core");
+    for file in ["mise.toml", "mise.lock"] {
+        std::fs::copy(fixture.join(file), dir.join(file)).unwrap();
+    }
+    std::fs::write(
+        dir.join("devcroft.toml"),
+        format!(
+            "[sandbox]\nname = \"{name}\"\n[env]\nprovider = \"mise\"\n\
+             [filesystem]\nallow = [\".\"]\n[network]\ndefault = \"deny\"\n"
+        ),
+    )
+    .unwrap();
+    let p = Project(dir);
+    let o = devcroft(&p.0, &["up"]);
+    assert!(o.status.success(), "{}", text(&o));
+    assert!(!text(&o).contains("pinned by version only"), "{}", text(&o));
+    let status = text(&devcroft(&p.0, &["status"]));
+    for tool in ["go", "jq"] {
+        assert!(
+            status.contains(&format!("mise tool {tool}: pin: bytes")),
+            "{status}"
+        );
+    }
+    let render = text(&devcroft(&p.0, &["policy", "--render"]));
+    let pins = render
+        .split("materialization.pins:")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no pins: {render}"));
+    assert!(pins.contains("go    pin: bytes"), "{pins}");
+}

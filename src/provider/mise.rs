@@ -459,7 +459,17 @@ impl Input {
                     sidecars.push(sidecar(&self.root(), tool, key, path, digest)?);
                 }
             }
+            // `bytes` when this target's artifact is pinned by URL and
+            // checksum; `version` when the lock records only the version and
+            // the installer resolves what it downloads (C7). Measured to
+            // agree with every row of `evidence/lock-pins-mise-*.json`.
+            let pin = match platform {
+                Some(p) if p.get("url").is_some() && p.get("checksum").is_some() => Pin::Bytes,
+                _ => Pin::Version,
+            };
             out.push(Locked {
+                tool: tool.clone(),
+                pin,
                 backend: backend.to_owned(),
                 urls,
                 sidecars,
@@ -482,10 +492,41 @@ impl Input {
 
 /// One selected tool's lock entry, as checked.
 pub(crate) struct Locked {
+    pub tool: String,
+    pub pin: Pin,
     pub backend: String,
     /// This target's `url` and `url_api`, when the lock records them.
     pub urls: Vec<String>,
     pub sidecars: Vec<Sidecar>,
+}
+
+/// How strongly the lock pins a tool (`add-confined-materialization` C7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pin {
+    /// URL and checksum for what is installed: the artifact guarantee.
+    Bytes,
+    /// The version only; the installer resolves its dependencies.
+    Version,
+}
+
+impl Pin {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Pin::Bytes => "bytes",
+            Pin::Version => "version",
+        }
+    }
+}
+
+/// Each selected tool of the mise project at `root` and how its lock pins
+/// it, read from the project's files alone: what `status` and
+/// `policy --render` show.
+pub fn pins(root: &Path) -> Result<Vec<(String, Pin)>, ProviderError> {
+    Ok(Input::load(root, true)?
+        .locked()?
+        .into_iter()
+        .map(|l| (l.tool, l.pin))
+        .collect())
 }
 
 /// A lock sidecar a backend records beside its entry, such as `npm:`'s
@@ -1030,6 +1071,20 @@ pub(crate) fn resolve(
     let derived = toml::to_string(&BTreeMap::from([("tools", &input.tools)]))
         .map_err(|e| fail(e.to_string()))?;
     let locked = input.locked()?;
+    // Degraded, so said once, with the reason and the fallback (C7).
+    let version_only: Vec<&str> = locked
+        .iter()
+        .filter(|l| l.pin == Pin::Version)
+        .map(|l| l.tool.as_str())
+        .collect();
+    if !version_only.is_empty() {
+        eprintln!(
+            "devcroft: warning: mise tools pinned by version only: {} (their dependencies are \
+             not pinned by mise.lock, so the installer resolves them; fallback: the installed \
+             object is reused until the lock changes or `devcroft up --recreate`)",
+            version_only.join(", ")
+        );
+    }
     let mut hash = Sha256::new();
     let mut parts: Vec<&[u8]> = vec![
         ADAPTER.as_bytes(),
@@ -1796,5 +1851,36 @@ mod tests {
             let error = Input::load(&f.0, false).err().unwrap().to_string();
             assert!(error.contains(needle), "{options}: {error}");
         }
+    }
+
+    /// 2.4: a tool whose lock entry carries this target's URL and checksum
+    /// is `bytes`; one with only a version is `version`.
+    #[test]
+    fn pin_levels_follow_what_the_lock_records() {
+        let f = fixture("");
+        std::fs::write(
+            f.0.join("mise.toml"),
+            "[tools]\n'http:probe' = { version = '1.0.0', url = 'https://example.com/probe.tar.gz' }\n\
+             'cargo:hyperfine' = '1.19.0'\n",
+        )
+        .unwrap();
+        let raw = std::fs::read_to_string(f.0.join("mise.lock")).unwrap();
+        std::fs::write(
+            f.0.join("mise.lock"),
+            format!(
+                "{raw}[[tools.'cargo:hyperfine']]\nversion='1.19.0'\nbackend='cargo:hyperfine'\n\
+                 specifiers=['1.19.0']\n"
+            ),
+        )
+        .unwrap();
+        let mut pins = pins(&f.0).unwrap();
+        pins.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            pins,
+            [
+                ("cargo:hyperfine".to_owned(), Pin::Version),
+                ("http:probe".to_owned(), Pin::Bytes)
+            ]
+        );
     }
 }
