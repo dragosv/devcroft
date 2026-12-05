@@ -338,3 +338,56 @@ fn a_write_grant_over_the_artifact_store_is_refused_at_config() {
     assert!(text(&o).contains("config:"), "{}", text(&o));
     assert!(text(&o).contains("devcroft-artifacts"), "{}", text(&o));
 }
+
+/// `add-confined-materialization` 2.2: a core runtime (`go = "1.24"`) and a
+/// bare registry name (`jq`, resolved by the lock to `aqua:`) are
+/// materialized confined, and each runs inside at its locked version.
+#[test]
+fn core_and_registry_tools_materialize_confined() {
+    if qualified_host().is_none() {
+        return;
+    }
+    let name = format!("misecore{}", std::process::id());
+    let dir = std::env::temp_dir().join(format!("devcroft-mise-e2e-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mise-core");
+    for file in ["mise.toml", "mise.lock"] {
+        std::fs::copy(fixture.join(file), dir.join(file)).unwrap();
+    }
+    std::fs::write(
+        dir.join("devcroft.toml"),
+        format!(
+            "[sandbox]\nname = \"{name}\"\n[env]\nprovider = \"mise\"\n\
+             [filesystem]\nallow = [\".\"]\n[network]\ndefault = \"deny\"\n"
+        ),
+    )
+    .unwrap();
+    let p = Project(dir);
+    up(&p);
+    let o = devcroft(&p.0, &["exec", "--", "go", "version"]);
+    assert!(text(&o).contains("go1.24.13"), "{}", text(&o));
+    let o = devcroft(&p.0, &["exec", "--", "jq", "--version"]);
+    assert_eq!(text(&o).trim(), "jq-1.7.1", "{}", text(&o));
+    let render = text(&devcroft(&p.0, &["policy", "--render"]));
+    let section = render
+        .split("\nmaterialization: (mise's installer")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no materialization section: {render}"));
+    for (host, origin) in [
+        ("dl.google.com", "materialization:mise"),
+        ("github.com", "materialization:mise"),
+        (
+            "release-assets.githubusercontent.com",
+            "materialization:mise:aqua",
+        ),
+    ] {
+        assert!(
+            section
+                .lines()
+                .any(|l| l.trim_start().starts_with(host) && l.trim_end().ends_with(origin)),
+            "{host} {origin}: {section}"
+        );
+    }
+}

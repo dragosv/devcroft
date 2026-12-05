@@ -326,6 +326,16 @@ message points to `devcroft logs`.
 
 ## Risks / Trade-offs
 
+- **[Measured, open] core `node` doesn't install confined.** After
+  installing, mise runs `npm -v` through its own `bin/npm` wrapper, a
+  `#!/usr/bin/env bash` script. devcroft's runtime has no `bash` by design
+  (sessions refuse a `#!/bin/bash` script), and the runtime's `env` also
+  takes a `-v` after the script as its own option. → The install fails with
+  the installer's output shown. Admitting it needs either the environment
+  to supply `bash`, or an owner decision to give installers `bash` (task
+  5.4's `node = "24"` scenario waits on it). Core `go` and aqua tools
+  install confined (task 2.2).
+
 - **[Risk] A backend needs a host or path that can't be derived** (a plugin
   that fetches from an arbitrary URL). → It fails closed with the host named,
   and Group 0 records it. If it's common, a user allow key is added (C3).

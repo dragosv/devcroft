@@ -73,6 +73,11 @@ pub(crate) struct Request<'a> {
     pub brokers: &'a [crate::config::BrokerDecl],
     /// The CA bundle a broker route trusts beyond the system roots.
     pub tls_ca: Option<String>,
+    /// devcroft's runtime directory for the installer, when it has one: its
+    /// base names are then where `/bin/sh` and `/usr/bin/env` resolve, as in
+    /// a session (`runtime::namespace`). Linux mounts them into the view;
+    /// macOS redirects execs through the library written beside it.
+    pub runtime: Option<&'a Path>,
 }
 
 /// How an installation ended.
@@ -104,6 +109,7 @@ pub(crate) fn run(req: Request<'_>) -> io::Result<Finished> {
         mount_root,
         brokers,
         tls_ca,
+        runtime,
     } = req;
     let mut env = installer.env;
     refuse_credentials(&env)?;
@@ -233,6 +239,48 @@ pub(crate) fn run(req: Request<'_>) -> io::Result<Finished> {
             .open(log)?;
         start = out.metadata()?.len();
         let host_home = std::env::var("HOME").map_err(|_| io::Error::other("HOME is not set"))?;
+        // `/bin/sh` and `/usr/bin/env` as a session sees them: an installed
+        // script's `#!/usr/bin/env node` (core node's `npm`, which mise runs
+        // after installing) never reaches the host's.
+        let mut env = env;
+        let mut runtime_view = crate::runtime::namespace::RuntimeView::default();
+        if let Some(dir) = runtime {
+            let roots: Vec<PathBuf> = mount_grants.iter().map(|g| g.path.clone()).collect();
+            let namespace = crate::runtime::namespace::compute(
+                &dir.to_string_lossy(),
+                &dir.join("sh"),
+                Some(dir),
+                &roots,
+            );
+            if cfg!(target_os = "linux") {
+                runtime_view = crate::runtime::namespace::RuntimeView::new(
+                    &crate::runtime::namespace::view_entries(&namespace, &roots),
+                    dir,
+                    exe,
+                    &plan,
+                );
+            } else if crate::runtime::redirect::available()
+                && let Some(parent) = dir.parent()
+            {
+                let lib = crate::runtime::redirect::materialize(parent)?;
+                crate::runtime::owned_dir::sync_links(
+                    parent,
+                    crate::runtime::namespace::DIR,
+                    &namespace,
+                )?;
+                env.insert(
+                    crate::runtime::redirect::INSERT_VAR.into(),
+                    lib.to_string_lossy().into_owned(),
+                );
+                env.insert(
+                    crate::runtime::redirect::NS_VAR.into(),
+                    parent
+                        .join(crate::runtime::namespace::DIR)
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+        }
         let request = Installer {
             program: installer.program,
             args: installer.args,
@@ -272,7 +320,7 @@ pub(crate) fn run(req: Request<'_>) -> io::Result<Finished> {
                 proxy_socket_for_view: relay.map(|_| proxy_socket.to_path_buf()),
                 project_root: staging.to_path_buf(),
                 identity: None,
-                runtime_view: Default::default(),
+                runtime_view,
             },
         );
         cmd.status()
@@ -396,9 +444,16 @@ pub(crate) fn install(
     let staging = PathBuf::from(&grants.staging);
     let runtime_root = runtime_root(&staging);
     crate::runtime::materialize(&runtime_root, ctx.exe).map_err(fail)?;
-    let runtime = runtime_path(&staging).to_string_lossy().into_owned();
-    grants.runtime = Some((crate::runtime::GENERATION, runtime.clone()));
-    installer.env.insert("PATH".into(), runtime);
+    let runtime_dir = runtime_path(&staging);
+    // The whole directory: the runtime's links, and on macOS the redirect
+    // library and namespace beside them.
+    grants.runtime = Some((
+        crate::runtime::GENERATION,
+        runtime_root.to_string_lossy().into_owned(),
+    ));
+    installer
+        .env
+        .insert("PATH".into(), runtime_dir.to_string_lossy().into_owned());
     // Linux: the host's system CA bundle, named in `SSL_CERT_FILE`, as a
     // session gets it (`crate::trust_store`). A static installer that loads
     // the system's roots (pixi) finds none otherwise: measured, reqwest
@@ -447,6 +502,7 @@ pub(crate) fn install(
         mount_root: &ctx.state.join("materialize-view"),
         brokers: &[],
         tls_ca: None,
+        runtime: Some(&runtime_dir),
     });
     let _ = std::fs::remove_dir_all(&temp);
     let _ = std::fs::remove_dir_all(&runtime_root);
@@ -586,6 +642,7 @@ pub fn run_for_test(
         mount_root: &paths.mount_root,
         brokers,
         tls_ca: None,
+        runtime: None,
     })?;
     Ok((finished.status, finished.policy))
 }
@@ -615,6 +672,7 @@ pub fn run_and_attribute_for_test(
         mount_root: &paths.mount_root,
         brokers: &[],
         tls_ca: None,
+        runtime: None,
     })?;
     Ok((!finished.status.success())
         .then(|| failure(provider, &finished, &paths.staging, "materialize-test")))

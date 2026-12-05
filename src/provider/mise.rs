@@ -67,7 +67,7 @@ pub fn diagnose(root: &Path) -> Result<String, ProviderError> {
     }
     let store = store_root()?;
     Ok(format!(
-        "{}; {} locked HTTP tool(s), {}; shell {}; store {} bytes; [tasks] are not runnable by name (mise run is absent)",
+        "{}; {} locked tool(s), {}; shell {}; store {} bytes; [tasks] are not runnable by name (mise run is absent)",
         output.trim(),
         input.tools.len(),
         target(),
@@ -240,38 +240,58 @@ impl Input {
             return Err(fail("[tools] is empty"));
         }
         for (name, value) in &tools {
-            if !name.starts_with("http:") {
-                return Err(fail(format!(
-                    "tool {name}: backend is not admitted; core backends execute downloaded tools on the host; the qualified backend is http"
-                )));
-            }
-            if !name[5..]
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
-                || name.len() == 5
+            // Any backend, core or a bare registry name; the lock says which
+            // (`add-confined-materialization` 2.2). Only the name's shape is
+            // checked here.
+            if name.is_empty()
+                || name.ends_with(':')
+                || !name
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b"-_.:/@+".contains(&c))
             {
-                return Err(fail(format!("tool {name}: invalid HTTP tool name")));
+                return Err(fail(format!("tool {name}: invalid tool name")));
             }
-            let options = value
-                .as_table()
-                .ok_or_else(|| fail(format!("tools.{name} requires version and literal url")))?;
-            for key in options.keys() {
-                if !["version", "url"].contains(&key.as_str()) {
-                    return Err(fail(format!("unsupported tools.{name}.{key}")));
+            no_template(name, &format!("tools.{name}"))?;
+            let http = name.starts_with("http:");
+            match value {
+                Value::String(version) if !http => no_template(version, &format!("tools.{name}"))?,
+                Value::Table(options) => {
+                    let allowed: &[&str] = if http {
+                        &["version", "url"]
+                    } else {
+                        &["version"]
+                    };
+                    for key in options.keys() {
+                        if !allowed.contains(&key.as_str()) {
+                            return Err(fail(format!("unsupported tools.{name}.{key}")));
+                        }
+                    }
+                    for key in allowed {
+                        let text = options
+                            .get(*key)
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| fail(format!("tools.{name}.{key} must be a string")))?;
+                        no_template(text, &format!("tools.{name}.{key}"))?;
+                    }
+                    if http {
+                        let url = options["url"].as_str().unwrap();
+                        if !https_without_credentials(url) {
+                            return Err(fail(format!(
+                                "tools.{name}.url requires HTTPS without credentials or fragments"
+                            )));
+                        }
+                    }
                 }
-            }
-            for key in ["version", "url"] {
-                let text = options
-                    .get(key)
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| fail(format!("tools.{name}.{key} must be a string")))?;
-                no_template(text, &format!("tools.{name}.{key}"))?;
-            }
-            let url = options["url"].as_str().unwrap();
-            if !url.starts_with("https://") || url.contains('@') || url.contains('#') {
-                return Err(fail(format!(
-                    "tools.{name}.url requires HTTPS without credentials or fragments"
-                )));
+                _ if http => {
+                    return Err(fail(format!(
+                        "tools.{name} requires version and literal url"
+                    )));
+                }
+                _ => {
+                    return Err(fail(format!(
+                        "tools.{name} must be a version string or a table with `version`"
+                    )));
+                }
             }
         }
         let mut files = vec![];
@@ -314,7 +334,20 @@ impl Input {
         Ok(input)
     }
 
-    fn check_lock(&self) -> Result<(), ProviderError> {
+    /// The version `tool` requests: its string, or its table's `version`.
+    fn request(&self, tool: &str) -> &str {
+        match &self.tools[tool] {
+            Value::String(version) => version,
+            other => other["version"].as_str().unwrap_or_default(),
+        }
+    }
+
+    /// Each selected tool's one lock entry, checked: its backend, and for
+    /// this target every URL HTTPS without credentials or fragments, with a
+    /// checksum beside a download URL. `http:` tools also keep their
+    /// declared URL. A backend that records no platform entry pins only the
+    /// version (C7, classified in 2.4).
+    fn locked(&self) -> Result<Vec<Locked>, ProviderError> {
         let lock: Value =
             toml::from_str(std::str::from_utf8(&self.lock).map_err(|e| fail(e.to_string()))?)
                 .map_err(|e| fail(format!("mise.lock: {e}")))?;
@@ -327,13 +360,14 @@ impl Input {
                 "unsupported mise.lock format {format}; run mise lock with {QUALIFIED_VERSION}"
             )));
         }
+        let mut out = Vec::new();
         for (tool, options) in &self.tools {
             let entries = lock
                 .get("tools")
                 .and_then(|v| v.get(tool))
                 .and_then(Value::as_array)
                 .ok_or_else(|| fail(format!("mise.lock: {tool} is missing; run mise lock")))?;
-            let request = options["version"].as_str().unwrap();
+            let request = self.request(tool);
             let matches: Vec<_> = entries
                 .iter()
                 .filter(|e| {
@@ -344,39 +378,188 @@ impl Input {
                 .collect();
             if matches.len() != 1 {
                 return Err(fail(format!(
-                    "mise.lock: {tool}: expected one entry for {request}"
+                    "mise.lock: {tool}: expected one entry for {request}; run mise lock"
                 )));
             }
             let entry = matches[0];
-            if entry.get("backend").and_then(Value::as_str) != Some(tool) {
+            let backend = entry
+                .get("backend")
+                .and_then(Value::as_str)
+                .ok_or_else(|| fail(format!("mise.lock: {tool} names no backend")))?;
+            // A name with a backend prefix is that backend; a core or bare
+            // registry name is whatever the lock resolved it to.
+            if tool.contains(':') && backend != tool {
                 return Err(fail(format!("mise.lock: {tool} backend does not match")));
             }
-            let platform = entry
-                .get(format!("platforms.{}", target()))
-                .ok_or_else(|| fail(format!("mise.lock: {tool}: missing platform {}", target())))?;
-            if platform.get("url").and_then(Value::as_str)
-                != options.get("url").and_then(Value::as_str)
-            {
-                return Err(fail(format!(
-                    "mise.lock: {tool}: URL differs from tools declaration"
-                )));
+            let platform = entry.get(format!("platforms.{}", target()));
+            let mut urls = Vec::new();
+            if let Some(platform) = platform {
+                for key in ["url", "url_api"] {
+                    if let Some(url) = platform.get(key).and_then(Value::as_str) {
+                        if !https_without_credentials(url) {
+                            return Err(fail(format!(
+                                "mise.lock: {tool}: {key} {url} must be HTTPS without \
+                                 credentials or fragments"
+                            )));
+                        }
+                        urls.push(url.to_owned());
+                    }
+                }
+                if platform.get("url").is_some() {
+                    let checksum = platform
+                        .get("checksum")
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let valid = checksum.split_once(':').is_some_and(|(algo, hex)| {
+                        let len = match algo {
+                            "sha256" | "blake3" => 64,
+                            "sha512" => 128,
+                            _ => return false,
+                        };
+                        hex.len() == len && hex.bytes().all(|b| b.is_ascii_hexdigit())
+                    });
+                    if !valid {
+                        return Err(fail(format!(
+                            "mise.lock: {tool}: {} needs a checksum beside its URL",
+                            target()
+                        )));
+                    }
+                }
             }
-            let checksum = platform
-                .get("checksum")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if !checksum
-                .strip_prefix("sha256:")
-                .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-            {
+            if tool.starts_with("http:") {
+                let declared = options.get("url").and_then(Value::as_str);
+                if platform.is_none() {
+                    return Err(fail(format!(
+                        "mise.lock: {tool}: missing platform {}",
+                        target()
+                    )));
+                }
+                if platform.and_then(|p| p.get("url")).and_then(Value::as_str) != declared {
+                    return Err(fail(format!(
+                        "mise.lock: {tool}: URL differs from tools declaration"
+                    )));
+                }
+            }
+            let mut sidecars = Vec::new();
+            for (key, value) in entry.as_table().into_iter().flatten() {
+                if let (Some(path), Some(digest)) = (
+                    value.get("path").and_then(Value::as_str),
+                    value.get("digest").and_then(Value::as_str),
+                ) {
+                    sidecars.push(sidecar(&self.root(), tool, key, path, digest)?);
+                }
+            }
+            out.push(Locked {
+                backend: backend.to_owned(),
+                urls,
+                sidecars,
+            });
+        }
+        Ok(out)
+    }
+
+    fn check_lock(&self) -> Result<(), ProviderError> {
+        self.locked().map(|_| ())
+    }
+
+    fn root(&self) -> PathBuf {
+        self.definition
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default()
+    }
+}
+
+/// One selected tool's lock entry, as checked.
+pub(crate) struct Locked {
+    pub backend: String,
+    /// This target's `url` and `url_api`, when the lock records them.
+    pub urls: Vec<String>,
+    pub sidecars: Vec<Sidecar>,
+}
+
+/// A lock sidecar a backend records beside its entry, such as `npm:`'s
+/// `aube = { path, digest }`: a directory in the project, whose lockfile's
+/// SHA-256 the lock records. Staged into the object byte for byte.
+pub(crate) struct Sidecar {
+    /// Relative to the project root, as the lock writes it.
+    pub path: PathBuf,
+    /// Every regular file in it, relative to it, with its bytes.
+    pub files: Vec<(PathBuf, Vec<u8>)>,
+}
+
+fn sidecar(
+    root: &Path,
+    tool: &str,
+    key: &str,
+    path: &str,
+    digest: &str,
+) -> Result<Sidecar, ProviderError> {
+    let relative = project_path(root, path)
+        .map_err(|e| fail(format!("mise.lock: {tool}.{key}: {e}")))?
+        .strip_prefix(root)
+        .map(Path::to_path_buf)
+        .map_err(|_| {
+            fail(format!(
+                "mise.lock: {tool}.{key}: {path} is outside the project"
+            ))
+        })?;
+    let dir = root.join(&relative);
+    let mut files = Vec::new();
+    let mut stack = vec![PathBuf::new()];
+    while let Some(sub) = stack.pop() {
+        for entry in std::fs::read_dir(dir.join(&sub)).map_err(|e| {
+            fail(format!(
+                "mise.lock: {tool}.{key}: {}: {e}; run mise lock",
+                dir.join(&sub).display()
+            ))
+        })? {
+            let entry = entry.map_err(|e| fail(e.to_string()))?;
+            let kind = entry.file_type().map_err(|e| fail(e.to_string()))?;
+            let name = sub.join(entry.file_name());
+            if kind.is_dir() {
+                stack.push(name);
+            } else if kind.is_file() {
+                files.push((name.clone(), read(&dir.join(&name))?));
+            } else {
                 return Err(fail(format!(
-                    "mise.lock: {tool}: {} needs a SHA-256 checksum",
-                    target()
+                    "mise.lock: {tool}.{key}: {} is not a regular file",
+                    dir.join(&name).display()
                 )));
             }
         }
-        Ok(())
     }
+    files.sort();
+    let Some(hex) = digest.strip_prefix("sha256:") else {
+        return Err(fail(format!(
+            "mise.lock: {tool}.{key}: unsupported digest {digest}"
+        )));
+    };
+    // The digest is of the sidecar's lockfile, one of its files.
+    let matched = files.iter().any(|(_, bytes)| {
+        let sum: String = Sha256::digest(bytes)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        sum.eq_ignore_ascii_case(hex)
+    });
+    if !matched {
+        return Err(fail(format!(
+            "mise.lock: {tool}.{key}: no file in {path} has the recorded digest; run mise lock"
+        )));
+    }
+    Ok(Sidecar {
+        path: relative,
+        files,
+    })
+}
+
+/// `https://` with no userinfo and no fragment.
+fn https_without_credentials(url: &str) -> bool {
+    url.strip_prefix("https://").is_some_and(|rest| {
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        !authority.is_empty() && !authority.contains('@') && !url.contains('#')
+    })
 }
 
 fn no_template(text: &str, key: &str) -> Result<(), ProviderError> {
@@ -596,6 +779,32 @@ pub(crate) fn fingerprint(root: &Path) -> Result<String, ProviderError> {
     for path in input.files {
         parts.push(capture::optional_file_part(&path));
     }
+    // Lock sidecars (`npm:`'s `aube`) live under `.mise/locks`, and change
+    // what is installed as much as the lock does.
+    let locks = root.join(".mise/locks");
+    let mut stack = vec![locks.clone()];
+    let mut sidecars = Vec::new();
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                stack.push(path);
+            } else {
+                sidecars.push(path);
+            }
+        }
+    }
+    sidecars.sort();
+    for path in sidecars {
+        parts.push(
+            path.strip_prefix(&locks)
+                .unwrap_or(&path)
+                .as_os_str()
+                .as_encoded_bytes()
+                .to_vec(),
+        );
+        parts.push(capture::optional_file_part(&path));
+    }
     let parts: Vec<_> = parts.iter().map(Vec::as_slice).collect();
     Ok(capture::fingerprint(&parts))
 }
@@ -750,14 +959,29 @@ pub(crate) fn resolve(
     }
     let derived = toml::to_string(&BTreeMap::from([("tools", &input.tools)]))
         .map_err(|e| fail(e.to_string()))?;
+    let locked = input.locked()?;
     let mut hash = Sha256::new();
-    for part in [
+    let mut parts: Vec<&[u8]> = vec![
         ADAPTER.as_bytes(),
         derived.as_bytes(),
         &input.lock,
         target().as_bytes(),
         version_output.as_bytes(),
-    ] {
+    ];
+    let sidecar_parts: Vec<(String, &[u8])> = locked
+        .iter()
+        .flat_map(|l| &l.sidecars)
+        .flat_map(|c| {
+            c.files
+                .iter()
+                .map(|(f, b)| (c.path.join(f).to_string_lossy().into_owned(), b.as_slice()))
+        })
+        .collect();
+    for (name, bytes) in &sidecar_parts {
+        parts.push(name.as_bytes());
+        parts.push(bytes);
+    }
+    for part in parts {
         hash.update((part.len() as u64).to_be_bytes());
         hash.update(part);
     }
@@ -776,7 +1000,9 @@ pub(crate) fn resolve(
             artifacts::remove_object(&object).map_err(|e| fail(e.to_string()))?;
         }
         std::fs::create_dir_all(&object).map_err(|e| fail(e.to_string()))?;
-        let installed = materialize(ctx, &binary, &input, &derived, &object, &store, &id, &lock);
+        let installed = materialize(
+            ctx, &binary, &input, &locked, &derived, &object, &store, &id, &lock,
+        );
         if installed.is_err() {
             let _ = artifacts::remove_object(&object);
         }
@@ -786,8 +1012,14 @@ pub(crate) fn resolve(
             "object {id} failed its content digest; remove its consumers and recreate it"
         )));
     }
+    let sidecars_intact = locked.iter().flat_map(|l| &l.sidecars).all(|c| {
+        c.files
+            .iter()
+            .all(|(f, b)| std::fs::read(object.join(&c.path).join(f)).ok().as_deref() == Some(b))
+    });
     if read(&object.join("mise.toml"))? != derived.as_bytes()
         || read(&object.join("mise.lock"))? != input.lock
+        || !sidecars_intact
     {
         return Err(fail(
             "stored configuration differs from its recipe; refusing activation",
@@ -845,9 +1077,8 @@ pub(crate) fn resolve(
 /// Where the confined `mise env --json` writes, in the object's root.
 const ENV_CAPTURE: &str = "env.json";
 
-/// The hosts a locked `http:` install reaches beyond the lock's URLs
-/// (`evidence/confined-install-macos-arm64.json`): GitHub serves a release
-/// download by redirecting to this host.
+/// GitHub serves a release download by redirecting to this host
+/// (`evidence/confined-install-macos-arm64.json`).
 const GITHUB_RELEASE_ASSETS: &str = "release-assets.githubusercontent.com";
 
 fn url_host(url: &str) -> Option<String> {
@@ -857,12 +1088,72 @@ fn url_host(url: &str) -> Option<String> {
     (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
 
+/// The hosts the materialization proxy allows (C3): every host in the
+/// selected lock entries' URLs, and each backend's hosts beyond the lock, as
+/// measured in Group 0 (`evidence/confined-install-macos-arm64.json`). A
+/// backend not listed reaches only the lock's hosts, and a host it needs
+/// beyond them fails with that host named.
+fn hosts(locked: &[Locked]) -> (Vec<String>, Vec<(&'static str, String)>) {
+    let mut lock_hosts: Vec<String> = Vec::new();
+    let mut backend_hosts: Vec<(&'static str, String)> = Vec::new();
+    let mut add = |backend: &'static str, host: &str| {
+        if !backend_hosts.iter().any(|(_, h)| h == host) {
+            backend_hosts.push((backend, host.to_owned()));
+        }
+    };
+    for l in locked {
+        let backend: &'static str = match l.backend.split(':').next().unwrap_or_default() {
+            "core" => "core",
+            "http" => "http",
+            "aqua" => "aqua",
+            "github" => "github",
+            "ubi" => "ubi",
+            "spm" => "spm",
+            "npm" => "npm",
+            "go" => "go",
+            "conda" => "conda",
+            "cargo" => "cargo",
+            "pipx" => "pipx",
+            "gem" => "gem",
+            "asdf" => "asdf",
+            "vfox" => "vfox",
+            _ => "other",
+        };
+        let mut github = false;
+        for host in l.urls.iter().filter_map(|u| url_host(u)) {
+            github |= host == "github.com";
+            if !lock_hosts.contains(&host) {
+                lock_hosts.push(host);
+            }
+        }
+        if github {
+            add(backend, GITHUB_RELEASE_ASSETS);
+        }
+        match backend {
+            "ubi" => {
+                add(backend, "api.github.com");
+                add(backend, GITHUB_RELEASE_ASSETS);
+            }
+            "spm" => add(backend, "api.github.com"),
+            "npm" => add(backend, "registry.npmjs.org"),
+            "go" => {
+                add(backend, "proxy.golang.org");
+                add(backend, "sum.golang.org");
+            }
+            _ => {}
+        }
+    }
+    backend_hosts.retain(|(_, h)| !lock_hosts.contains(h));
+    (lock_hosts, backend_hosts)
+}
+
 /// Installs and captures the object confined, then seals it.
 #[allow(clippy::too_many_arguments)]
 fn materialize(
     ctx: &super::Materialization<'_>,
     binary: &Path,
     input: &Input,
+    locked: &[Locked],
     derived: &str,
     object: &Path,
     store: &Path,
@@ -871,6 +1162,20 @@ fn materialize(
 ) -> Result<(), ProviderError> {
     std::fs::write(object.join("mise.toml"), derived).map_err(|e| fail(e.to_string()))?;
     std::fs::write(object.join("mise.lock"), &input.lock).map_err(|e| fail(e.to_string()))?;
+    let mut inputs: Vec<(PathBuf, &[u8])> = vec![
+        (object.join("mise.toml"), derived.as_bytes()),
+        (object.join("mise.lock"), &input.lock),
+    ];
+    for sidecar in locked.iter().flat_map(|l| &l.sidecars) {
+        for (file, bytes) in &sidecar.files {
+            let at = object.join(&sidecar.path).join(file);
+            if let Some(parent) = at.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| fail(e.to_string()))?;
+            }
+            std::fs::write(&at, bytes).map_err(|e| fail(e.to_string()))?;
+            inputs.push((at, bytes));
+        }
+    }
     let mut env = isolated_env(object)?;
     // The caller's proxy and CA file are not the installer's: it reaches the
     // network through the materialization proxy, and the CA file may be a
@@ -879,22 +1184,21 @@ fn materialize(
         env.remove(key);
     }
     env.insert("MISE_YES".into(), "1".into());
-    let mut lock_hosts: Vec<String> = Vec::new();
-    for options in input.tools.values() {
-        if let Some(host) = options
-            .get("url")
-            .and_then(Value::as_str)
-            .and_then(url_host)
-            && !lock_hosts.contains(&host)
-        {
-            lock_hosts.push(host);
-        }
+    // Verifiers that fetch from hosts beyond the lock's (attestations,
+    // SLSA provenance) are off, as in the Group 0 measurement; the lock's
+    // checksums are still verified (`MISE_LOCKED_REQUIRE_CHECKSUM`).
+    for key in [
+        "MISE_PYTHON_GITHUB_ATTESTATIONS",
+        "MISE_GITHUB_GITHUB_ATTESTATIONS",
+        "MISE_GITHUB_SLSA",
+        "MISE_AQUA_GITHUB_ATTESTATIONS",
+        "MISE_AQUA_SLSA",
+        "MISE_AQUA_COSIGN",
+        "MISE_AQUA_MINISIGN",
+    ] {
+        env.insert(key.into(), "false".into());
     }
-    let backend_hosts = if lock_hosts.iter().any(|h| h == "github.com") {
-        vec![("http", GITHUB_RELEASE_ASSETS.to_owned())]
-    } else {
-        Vec::new()
-    };
+    let (lock_hosts, backend_hosts) = hosts(locked);
     let grants = crate::policy::MaterializationGrants {
         provider: PROVIDER,
         staging: object.to_string_lossy().into_owned(),
@@ -947,10 +1251,7 @@ fn materialize(
             provider: PROVIDER,
             object,
             content: &object.join("data/installs"),
-            inputs: &[
-                (object.join("mise.toml"), derived.as_bytes()),
-                (object.join("mise.lock"), &input.lock),
-            ],
+            inputs: &inputs,
             policy: &policy,
         },
         lock,
@@ -1265,7 +1566,7 @@ mod tests {
             .collect();
         std::fs::write(&p, no_checksum).unwrap();
         let error = Input::load(&f.0, false).err().unwrap().to_string();
-        assert!(error.contains("SHA-256"), "{error}");
+        assert!(error.contains("needs a checksum"), "{error}");
         // No lock at all: refused with the corrective hint, never relocked.
         std::fs::remove_file(&p).unwrap();
         let error = Input::load(&f.0, false).err().unwrap().to_string();
@@ -1286,5 +1587,111 @@ mod tests {
             std::fs::write(&p, raw.replace(from, to)).unwrap();
             assert!(Input::load(&f.0, false).is_err());
         }
+    }
+
+    /// 2.2: a core tool and a bare registry name, resolved by the lock to
+    /// their backends, are admitted; the lock's hosts are what the proxy
+    /// allows, with GitHub's release redirect for a GitHub download.
+    #[test]
+    fn core_and_bare_registry_tools_are_admitted_through_the_lock() {
+        let f = fixture("");
+        std::fs::write(
+            f.0.join("mise.toml"),
+            "[tools]\nnode = '24'\nripgrep = '14.1.1'\n",
+        )
+        .unwrap();
+        std::fs::write(
+            f.0.join("mise.lock"),
+            format!(
+                "lockfile_version=4\n\
+                 [[tools.node]]\nversion='24.23.0'\nbackend='core:node'\nspecifiers=['24']\n\
+                 [tools.node.'platforms.{t}']\nurl='https://nodejs.org/dist/node.tar.gz'\nchecksum='sha256:{z}'\n\
+                 [[tools.ripgrep]]\nversion='14.1.1'\nbackend='aqua:BurntSushi/ripgrep'\nspecifiers=['14.1.1']\n\
+                 [tools.ripgrep.'platforms.{t}']\nurl='https://github.com/BurntSushi/ripgrep/rg.tar.gz'\n\
+                 url_api='https://api.github.com/repos/BurntSushi/ripgrep/releases/assets/1'\nchecksum='sha256:{z}'\n",
+                t = target(),
+                z = "0".repeat(64)
+            ),
+        )
+        .unwrap();
+        let input = Input::load(&f.0, false).unwrap();
+        let locked = input.locked().unwrap();
+        let (lock_hosts, backend_hosts) = hosts(&locked);
+        assert_eq!(lock_hosts, ["nodejs.org", "github.com", "api.github.com"]);
+        assert_eq!(
+            backend_hosts,
+            [("aqua", "release-assets.githubusercontent.com".to_owned())]
+        );
+    }
+
+    /// A lock URL with credentials or a fragment, a checksum-less download,
+    /// and a tool option 2.3 has not admitted are each refused by name.
+    #[test]
+    fn credentials_fragments_and_unadmitted_options_are_refused() {
+        let f = fixture("");
+        let p = f.0.join("mise.lock");
+        let raw = std::fs::read_to_string(&p).unwrap();
+        for (from, to, needle) in [
+            (
+                "https://example.com/probe",
+                "https://u:p@example.com/probe",
+                "without credentials",
+            ),
+            ("probe.tar.gz'", "probe.tar.gz#frag'", "or fragments"),
+        ] {
+            std::fs::write(&p, raw.replacen(from, to, 2)).unwrap();
+            let error = Input::load(&f.0, false).err().unwrap().to_string();
+            assert!(error.contains(needle), "{error}");
+        }
+        std::fs::write(&p, &raw).unwrap();
+        std::fs::write(
+            f.0.join("mise.toml"),
+            "[tools]\nnode = { version = '24', postinstall = 'touch x' }\n",
+        )
+        .unwrap();
+        let error = Input::load(&f.0, false).err().unwrap().to_string();
+        assert!(
+            error.contains("unsupported tools.node.postinstall"),
+            "{error}"
+        );
+    }
+
+    /// `npm:`'s `aube` sidecar: admitted only when one of its files has the
+    /// digest the lock records, and it must lie inside the project.
+    #[test]
+    fn a_lock_sidecar_must_match_its_recorded_digest() {
+        let f = fixture("");
+        std::fs::write(f.0.join("mise.toml"), "[tools]\n'npm:prettier' = '3.3.3'\n").unwrap();
+        let dir = f.0.join(".mise/locks/npm-prettier/3.3.3");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("aube-lock.yaml"), "lockfileVersion: '9.0'\n").unwrap();
+        std::fs::write(dir.join("package.json"), "{}\n").unwrap();
+        let digest: String = Sha256::digest(b"lockfileVersion: '9.0'\n")
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let lock = |digest: &str, path: &str| {
+            format!(
+                "lockfile_version=4\n[[tools.'npm:prettier']]\nversion='3.3.3'\n\
+                 aube = {{ path = '{path}', digest = 'sha256:{digest}' }}\n\
+                 backend='npm:prettier'\nspecifiers=['3.3.3']\n"
+            )
+        };
+        std::fs::write(
+            f.0.join("mise.lock"),
+            lock(&digest, ".mise/locks/npm-prettier/3.3.3"),
+        )
+        .unwrap();
+        let locked = Input::load(&f.0, false).unwrap().locked().unwrap();
+        assert_eq!(locked[0].sidecars[0].files.len(), 2);
+        std::fs::write(
+            f.0.join("mise.lock"),
+            lock(&"1".repeat(64), ".mise/locks/npm-prettier/3.3.3"),
+        )
+        .unwrap();
+        let error = Input::load(&f.0, false).err().unwrap().to_string();
+        assert!(error.contains("recorded digest"), "{error}");
+        std::fs::write(f.0.join("mise.lock"), lock(&digest, "../outside")).unwrap();
+        assert!(Input::load(&f.0, false).is_err());
     }
 }

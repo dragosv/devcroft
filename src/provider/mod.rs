@@ -670,7 +670,7 @@ impl ProviderKind {
             ProviderKind::Mise => ResolutionReach {
                 runs: "`mise install --locked` and `mise env --json` on a derived tools-only \
                        definition, confined; host-side, only `mise --version`",
-                evaluates: "locked HTTP tool archives only; project env runs in confined provisioning",
+                evaluates: "the lock's tools, any backend; project env runs in confined provisioning",
                 authority: None,
                 confined: true,
             },
