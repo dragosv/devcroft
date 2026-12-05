@@ -662,7 +662,7 @@ impl ProviderKind {
                 runs: "`pixi install --locked` and `pixi shell-hook` (text) on a byte copy of the \
                        manifest and lock, confined, under an environment devcroft builds; \
                        host-side, only `pixi --version`",
-                evaluates: "the lock, as data; Conda packages only, from public channels; \
+                evaluates: "the lock, as data; Conda packages only, from any HTTPS channel; \
                             activation runs in confined provisioning",
                 authority: None,
                 confined: true,

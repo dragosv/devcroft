@@ -14,7 +14,8 @@
 //!   host, so every `pypi:` lock entry is refused (owner decision: the first
 //!   slice is Conda-only);
 //! - the macOS binary consults the user's keychain whatever `HOME` says, so
-//!   lock URLs are restricted to the qualified public hosts;
+//!   it installs with every keychain service denied (it needs none for TLS),
+//!   and a channel on any HTTPS host is admitted;
 //! - pixi drops a missing activation script from the hook text, so the
 //!   staging workspace carries a placeholder for each script that exists;
 //! - an executable needing a host library outside the profile's inventory
@@ -33,12 +34,13 @@ pub(crate) const PROVIDER: &str = "pixi";
 pub(crate) const ADAPTER: &str = "pixi-confined-1";
 pub(crate) const QUALIFIED_VERSION: &str = "0.84.2";
 const LOCK_VERSION: i64 = 7;
-/// Package hosts whose channels need no credential. Any other host is
-/// refused before pixi runs, so no stored credential can be presented.
-const PUBLIC_HOSTS: &[&str] = &["conda.anaconda.org", "repo.prefix.dev"];
 /// `.pixi/config.toml` keys that change neither the bytes installed, nor what
 /// executes, nor network authority (Group 0, from pixi's `Config` struct).
 const ADMITTED_CONFIG: &[&str] = &[
+    // Conda post-link scripts run inside the materialization boundary,
+    // where they can write only the object (`add-confined-materialization`
+    // 3.3).
+    "run-post-link-scripts",
     "concurrency",
     "pinning-strategy",
     "change-ps1",
@@ -435,12 +437,14 @@ fn check_conda_url(url: &str) -> Result<(), ProviderError> {
             "{name}: only HTTPS packages are supported (paths and other schemes are refused)"
         )));
     };
-    let host = rest.split('/').next().unwrap_or("");
-    if host.contains('@') || !PUBLIC_HOSTS.contains(&host) {
+    // Any channel host (`add-confined-materialization` 3.3): the installer
+    // runs confined, with no stored credential and no keychain to present,
+    // and reaches only the lock's hosts. An authenticated channel is served
+    // by `[[credentials.broker]]`, never by a URL that carries a credential.
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if host.is_empty() || host.contains('@') || url.contains('#') {
         return Err(fail(format!(
-            "{name}: channel host {host} is not supported; only {} are, since devcroft does not \
-             support authenticated or private channels",
-            PUBLIC_HOSTS.join(" and ")
+            "{name}: {url} must be HTTPS without credentials or fragments"
         )));
     }
     if !(name.ends_with(".conda") || name.ends_with(".tar.bz2")) {
@@ -1271,14 +1275,16 @@ mod tests {
                 "source packages are refused",
             ),
             (
-                format!("      - conda: https://private.example.com/c/{t}/zlib-1.3.2-h0_0.conda\n"),
-                "channel host private.example.com is not supported",
-            ),
-            (
                 format!(
                     "      - conda: https://user:pw@conda.anaconda.org/c/{t}/zlib-1.3.2-h0_0.conda\n"
                 ),
-                "is not supported",
+                "without credentials or fragments",
+            ),
+            (
+                format!(
+                    "      - conda: https://conda.anaconda.org/c/{t}/zlib-1.3.2-h0_0.conda#x\n"
+                ),
+                "without credentials or fragments",
             ),
             (
                 "      - conda: ./local/zlib-1.3.2-h0_0.conda\n".to_owned(),
@@ -1330,10 +1336,6 @@ mod tests {
             return;
         }
         for (config, key) in [
-            (
-                "run-post-link-scripts = \"insecure\"\n",
-                "run-post-link-scripts",
-            ),
             ("tls-no-verify = true\n", "tls-no-verify"),
             ("detached-environments = true\n", "detached-environments"),
             (
@@ -1511,5 +1513,30 @@ mod tests {
         assert!(!env.contains_key("PIXI_ENVIRONMENT_NAME"));
         assert_ne!(env["HOME"], std::env::var("HOME").unwrap_or_default());
         assert!(env["HOME"].starts_with(&*f.0.join("store").to_string_lossy()));
+    }
+
+    /// 3.3: a channel on any HTTPS host is admitted, and that host is what
+    /// the materialization proxy allows; post-link scripts may be enabled,
+    /// since they run confined.
+    #[test]
+    fn any_https_channel_and_post_link_scripts_are_admitted() {
+        if target().is_none() {
+            return;
+        }
+        let f = fixture("");
+        let raw = std::fs::read_to_string(f.0.join("pixi.lock")).unwrap();
+        std::fs::write(
+            f.0.join("pixi.lock"),
+            raw.replace("https://conda.anaconda.org/", "https://mirror.example.org/"),
+        )
+        .unwrap();
+        std::fs::create_dir(f.0.join(".pixi")).unwrap();
+        std::fs::write(
+            f.0.join(".pixi/config.toml"),
+            "run-post-link-scripts = \"insecure\"\n",
+        )
+        .unwrap();
+        let input = Input::load(&f.0, true).unwrap();
+        assert_eq!(input.lock_hosts().unwrap(), ["mirror.example.org"]);
     }
 }
