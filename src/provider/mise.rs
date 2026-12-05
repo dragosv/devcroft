@@ -256,22 +256,32 @@ impl Input {
             match value {
                 Value::String(version) if !http => no_template(version, &format!("tools.{name}"))?,
                 Value::Table(options) => {
-                    let allowed: &[&str] = if http {
+                    let required: &[&str] = if http {
                         &["version", "url"]
                     } else {
                         &["version"]
                     };
                     for key in options.keys() {
-                        if !allowed.contains(&key.as_str()) {
+                        if !required.contains(&key.as_str())
+                            && !["postinstall", "install_env"].contains(&key.as_str())
+                        {
                             return Err(fail(format!("unsupported tools.{name}.{key}")));
                         }
                     }
-                    for key in allowed {
-                        let text = options
-                            .get(*key)
-                            .and_then(Value::as_str)
+                    for key in required.iter().chain(&["postinstall"]) {
+                        let Some(value) = options.get(*key) else {
+                            if *key == "postinstall" {
+                                continue;
+                            }
+                            return Err(fail(format!("tools.{name}.{key} must be a string")));
+                        };
+                        let text = value
+                            .as_str()
                             .ok_or_else(|| fail(format!("tools.{name}.{key} must be a string")))?;
                         no_template(text, &format!("tools.{name}.{key}"))?;
+                    }
+                    if let Some(env) = options.get("install_env") {
+                        install_env(&root, name, env)?;
                     }
                     if http {
                         let url = options["url"].as_str().unwrap();
@@ -552,6 +562,66 @@ fn sidecar(
         path: relative,
         files,
     })
+}
+
+/// Variables and values that turn off TLS verification, refused in a
+/// tool's `install_env` (`add-confined-materialization` 2.3).
+const TLS_OFF: &[&str] = &[
+    "NODE_TLS_REJECT_UNAUTHORIZED",
+    "GIT_SSL_NO_VERIFY",
+    "PYTHONHTTPSVERIFY",
+    "CURL_INSECURE",
+    "PIP_TRUSTED_HOST",
+    "UV_INSECURE_HOST",
+    "CARGO_HTTP_CHECK_REVOKE",
+    "NPM_CONFIG_STRICT_SSL",
+    "YARN_ENABLE_STRICT_SSL",
+    "GOINSECURE",
+    "GONOSUMDB",
+    "GONOSUMCHECK",
+    "GOFLAGS",
+];
+
+/// A tool's `install_env`, passed to its install, which runs confined: a
+/// variable that names a credential, turns off TLS verification or points
+/// at an absolute path outside the project is refused by name.
+fn install_env(root: &Path, tool: &str, env: &Value) -> Result<(), ProviderError> {
+    let table = env
+        .as_table()
+        .ok_or_else(|| fail(format!("tools.{tool}.install_env must be a table")))?;
+    for (key, value) in table {
+        let at = format!("tools.{tool}.install_env.{key}");
+        env_name(key)?;
+        let value = value
+            .as_str()
+            .ok_or_else(|| fail(format!("{at} must be a string")))?;
+        no_template(value, &at)?;
+        if crate::lifecycle::materialize::credential(key, value) {
+            return Err(fail(format!(
+                "{at} names a credential, which an installer is never handed; serve the \
+                 host through [[credentials.broker]] instead"
+            )));
+        }
+        let upper = key.to_ascii_uppercase();
+        if TLS_OFF.contains(&upper.as_str())
+            || upper.contains("INSECURE")
+            || upper.contains("NO_VERIFY")
+            || upper.contains("SKIP_VERIFY")
+        {
+            return Err(fail(format!(
+                "{at} can turn off TLS verification, which a locked install never does"
+            )));
+        }
+        for word in value.split([' ', ':', '=', ',']) {
+            if word.starts_with('/') && !Path::new(word).starts_with(root) {
+                return Err(fail(format!(
+                    "{at} names {word}, outside the project; an install sees only its object \
+                     and the project's inputs"
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `https://` with no userinfo and no fragment.
@@ -1625,7 +1695,7 @@ mod tests {
     }
 
     /// A lock URL with credentials or a fragment, a checksum-less download,
-    /// and a tool option 2.3 has not admitted are each refused by name.
+    /// and a tool option neither 2.2 nor 2.3 admits are each refused by name.
     #[test]
     fn credentials_fragments_and_unadmitted_options_are_refused() {
         let f = fixture("");
@@ -1646,14 +1716,11 @@ mod tests {
         std::fs::write(&p, &raw).unwrap();
         std::fs::write(
             f.0.join("mise.toml"),
-            "[tools]\nnode = { version = '24', postinstall = 'touch x' }\n",
+            "[tools]\nnode = { version = '24', exe = 'x' }\n",
         )
         .unwrap();
         let error = Input::load(&f.0, false).err().unwrap().to_string();
-        assert!(
-            error.contains("unsupported tools.node.postinstall"),
-            "{error}"
-        );
+        assert!(error.contains("unsupported tools.node.exe"), "{error}");
     }
 
     /// `npm:`'s `aube` sidecar: admitted only when one of its files has the
@@ -1693,5 +1760,41 @@ mod tests {
         assert!(error.contains("recorded digest"), "{error}");
         std::fs::write(f.0.join("mise.lock"), lock(&digest, "../outside")).unwrap();
         assert!(Input::load(&f.0, false).is_err());
+    }
+
+    /// 2.3: `postinstall` and `install_env` are admitted; an `install_env`
+    /// that names a credential, turns off TLS verification or points
+    /// outside the project is refused by name.
+    #[test]
+    fn postinstall_and_install_env_are_admitted_within_limits() {
+        let f = fixture("");
+        let toml = |options: &str| {
+            format!(
+                "[tools]\n'http:probe' = {{ version = '1.0.0', url = \
+                 'https://example.com/probe.tar.gz', {options} }}\n"
+            )
+        };
+        std::fs::write(
+            f.0.join("mise.toml"),
+            toml("postinstall = 'echo ok > done', install_env = { CGO_ENABLED = '0' }"),
+        )
+        .unwrap();
+        Input::load(&f.0, false).unwrap();
+        for (options, needle) in [
+            ("install_env = { GITHUB_TOKEN = 'x' }", "names a credential"),
+            (
+                "install_env = { NODE_TLS_REJECT_UNAUTHORIZED = '0' }",
+                "TLS verification",
+            ),
+            (
+                "install_env = { CC = '/opt/elsewhere/cc' }",
+                "outside the project",
+            ),
+            ("postinstall = '{{ exec(command=\"x\") }}'", "template"),
+        ] {
+            std::fs::write(f.0.join("mise.toml"), toml(options)).unwrap();
+            let error = Input::load(&f.0, false).err().unwrap().to_string();
+            assert!(error.contains(needle), "{options}: {error}");
+        }
     }
 }

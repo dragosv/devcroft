@@ -544,7 +544,7 @@ const PROXY_KEYS: &[&str] = &[
 
 /// Whether `key` or `value` carries a credential (C6). Never handed to an
 /// installer: an authenticated host is served by `[[credentials.broker]]`.
-fn credential(key: &str, value: &str) -> bool {
+pub(crate) fn credential(key: &str, value: &str) -> bool {
     let upper = key.to_ascii_uppercase();
     let named = [
         "TOKEN",

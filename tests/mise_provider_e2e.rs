@@ -391,3 +391,65 @@ fn core_and_registry_tools_materialize_confined() {
         );
     }
 }
+
+/// `add-confined-materialization` 2.3: a tool's `postinstall` runs inside
+/// the materialization boundary. Its write into the tool's install
+/// directory lands in the object; its write into the caller's home is
+/// refused, and no marker appears there.
+#[test]
+fn a_postinstall_runs_confined() {
+    if qualified_host().is_none() {
+        return;
+    }
+    let name = format!("misepost{}", std::process::id());
+    let dir = std::env::temp_dir().join(format!("devcroft-mise-e2e-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mise-core");
+    std::fs::copy(fixture.join("mise.lock"), dir.join("mise.lock")).unwrap();
+    let sentinel = PathBuf::from(std::env::var("HOME").unwrap()).join(format!(
+        ".devcroft-postinstall-sentinel-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&sentinel);
+    std::fs::write(
+        dir.join("mise.toml"),
+        format!(
+            "[tools]\ngo = \"1.24\"\njq = {{ version = \"1.7.1\", postinstall = \
+             \"touch '{}' 2>/dev/null || true; echo ran > \\\"$MISE_TOOL_INSTALL_PATH/postinstall-ran\\\"\" }}\n",
+            sentinel.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("devcroft.toml"),
+        format!(
+            "[sandbox]\nname = \"{name}\"\n[env]\nprovider = \"mise\"\n\
+             [filesystem]\nallow = [\".\"]\n[network]\ndefault = \"deny\"\n"
+        ),
+    )
+    .unwrap();
+    let p = Project(dir);
+    up(&p);
+    assert!(
+        !sentinel.exists(),
+        "the postinstall wrote the caller's home"
+    );
+    let o = devcroft(&p.0, &["exec", "--", "sh", "-c", "command -v jq"]);
+    let jq = String::from_utf8_lossy(&o.stdout).trim().to_owned();
+    let id = jq
+        .split("/devcroft-artifacts/mise/")
+        .nth(1)
+        .and_then(|rest| rest.split('/').next())
+        .unwrap_or_else(|| panic!("jq is not in the store: {}", text(&o)))
+        .to_owned();
+    let installs = store().join(id).join("data/installs/jq/1.7.1");
+    assert_eq!(
+        std::fs::read_to_string(installs.join("postinstall-ran"))
+            .ok()
+            .as_deref(),
+        Some("ran\n"),
+        "the postinstall did not run in the object"
+    );
+}
