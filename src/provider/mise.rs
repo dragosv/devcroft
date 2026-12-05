@@ -46,11 +46,13 @@ pub fn diagnose(root: &Path) -> Result<String, ProviderError> {
         )));
     }
     if target() == "unqualified" {
-        return Err(fail("runtime platform has not been qualified"));
+        return Err(fail(format!(
+            "this host ({}-{}) is not a qualified target; native ARM64 macOS and glibc Linux \
+             are (add-confined-materialization C8)",
+            std::env::consts::OS,
+            std::env::consts::ARCH
+        )));
     }
-    let shell = Path::new("/bin/sh")
-        .canonicalize()
-        .map_err(|e| fail(e.to_string()))?;
     fn size(root: &Path) -> u64 {
         std::fs::read_dir(root)
             .into_iter()
@@ -66,12 +68,16 @@ pub fn diagnose(root: &Path) -> Result<String, ProviderError> {
             .sum()
     }
     let store = store_root()?;
+    // Never the host's `/bin/sh`: a sandbox's shell is a tool's `sh` when the
+    // environment installs one, else devcroft's runtime shell, which
+    // `status` and `policy --render` name once `up` has resolved it.
     Ok(format!(
-        "{}; {} locked tool(s), {}; shell {}; store {} bytes; [tasks] are not runnable by name (mise run is absent)",
+        "{}; {} locked tool(s), {}, installed confined; shell: the environment's `sh` if a \
+         tool installs one, else devcroft's runtime shell, never the host's; store {} bytes; \
+         `mise run` is unavailable inside the sandbox, so [tasks] are not runnable by name",
         output.trim(),
         input.tools.len(),
         target(),
-        shell.display(),
         size(&store)
     ))
 }

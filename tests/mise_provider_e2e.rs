@@ -497,3 +497,34 @@ fn pin_levels_are_shown_per_tool() {
         .unwrap_or_else(|| panic!("no pins: {render}"));
     assert!(pins.contains("go    pin: bytes"), "{pins}");
 }
+
+/// `add-confined-materialization` 2.5: `doctor` on a mise project names
+/// no host shell, and says `mise run` is unavailable inside.
+#[test]
+fn doctor_names_no_host_shell() {
+    if qualified_host().is_none() {
+        return;
+    }
+    let dir = std::env::temp_dir().join(format!("devcroft-mise-e2e-doctor{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mise-core");
+    for file in ["mise.toml", "mise.lock"] {
+        std::fs::copy(fixture.join(file), dir.join(file)).unwrap();
+    }
+    std::fs::write(
+        dir.join("devcroft.toml"),
+        "[sandbox]\nname = \"misedoctor\"\n[env]\nprovider = \"mise\"\n",
+    )
+    .unwrap();
+    let out = text(&devcroft(&dir, &["doctor"]));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(out.contains("never the host's"), "{out}");
+    assert!(
+        out.contains("`mise run` is unavailable inside the sandbox"),
+        "{out}"
+    );
+    for host_shell in ["/bin/bash", "/bin/dash", "/bin/sh;"] {
+        assert!(!out.contains(&format!("shell {host_shell}")), "{out}");
+    }
+}

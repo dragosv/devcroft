@@ -874,7 +874,7 @@ fn cli_init(args: &[String]) -> i32 {
         }
     } else if has_mise {
         println!(
-            "devcroft: found a mise definition; artifact tier, qualified HTTP archives only. Run `mise lock` and `devcroft doctor` before `devcroft up`. Tasks require mise run outside the sandbox."
+            "devcroft: found a mise definition; artifact tier, any backend the lock pins, installed confined. Run `mise lock` and `devcroft doctor` before `devcroft up`. Tasks require mise run outside the sandbox."
         );
     } else if has_pixi {
         println!(

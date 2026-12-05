@@ -1177,8 +1177,9 @@ pub fn diagnose(root: &Path) -> Result<String, ProviderError> {
             .sum()
     }
     Ok(format!(
-        "{version}; {} environment `{}` on {}, Conda-only; store {} bytes; tasks are not \
-         runnable by name in the sandbox (pixi is not granted)",
+        "{version}; {} environment `{}` on {}, Conda packages from any HTTPS channel, \
+         installed confined; store {} bytes; `pixi run` is unavailable inside the sandbox, so \
+         tasks are not runnable by name",
         input.manifest,
         input.environment,
         target().unwrap_or("unqualified"),
