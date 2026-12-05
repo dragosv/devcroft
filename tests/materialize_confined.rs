@@ -11,6 +11,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use devcroft::config::BrokerDecl;
 use devcroft::lifecycle::Installer;
 use devcroft::policy::{KeychainDenial, MaterializationGrants};
 use devcroft::test_support::{MaterializePaths, materialize};
@@ -126,6 +127,7 @@ exit 7
             env,
         },
         &paths,
+        &[],
     )
     .unwrap();
     let log = std::fs::read_to_string(&paths.log).unwrap_or_default();
@@ -222,10 +224,192 @@ fn a_credential_is_never_handed_to_an_installer() {
             proxy_socket: root.0.join("proxy.sock"),
             mount_root: root.0.join("mnt"),
         },
+        &[],
     )
     .unwrap_err();
     assert!(err.to_string().contains("GITHUB_TOKEN"), "{err}");
     assert!(!err.to_string().contains("secret"), "{err}");
     // Refused before anything ran.
+    assert!(!root.0.join("log").exists());
+}
+
+/// The value of the brokered credential in the broker test. Read by the
+/// proxy from this process's environment, as `up` reads it from the shell.
+const BROKER_VAR: &str = "MATERIALIZE_TEST_BROKER_TOKEN";
+const SECRET: &str = "ghp_materialize-real-secret-never-inside";
+
+/// Files under `dir` whose bytes contain `needle`.
+fn files_containing(dir: &Path, needle: &[u8]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return found;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
+        if kind.is_dir() {
+            found.extend(files_containing(&path, needle));
+        } else if kind.is_file()
+            && std::fs::read(&path).is_ok_and(|b| b.windows(needle.len()).any(|w| w == needle))
+        {
+            found.push(path);
+        }
+    }
+    found
+}
+
+/// `add-confined-materialization` 1.3: a needed `[[credentials.broker]]`
+/// entry gives the installer a placeholder and the route's endpoint, and
+/// the value reaches nothing the installer can read or leave behind.
+#[test]
+fn a_brokered_host_gives_the_installer_a_placeholder_and_an_endpoint() {
+    if !devcroft::policy::backend_supported() {
+        eprintln!("skipping: no sandbox backend on this host");
+        return;
+    }
+    let root = Root(
+        Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("materialize-broker-{}", std::process::id())),
+    );
+    let _ = std::fs::remove_dir_all(&root.0);
+    let staging = root.0.join("store/pixi/.staging/obj");
+    let temp = root.0.join("store/pixi/.staging/obj.tmp");
+    let state = root.0.join("state");
+    for dir in [&staging, &temp, &state] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let staging = staging.canonicalize().unwrap();
+    let temp = temp.canonicalize().unwrap();
+    let artifact_dir = root.0.join("rt");
+    std::fs::create_dir_all(&artifact_dir).unwrap();
+    devcroft::runtime::materialize(&artifact_dir, Path::new(BIN)).unwrap();
+    let runtime = artifact_dir.canonicalize().unwrap().join("runtime");
+    let sh = runtime.join("sh");
+
+    // SAFETY: a name no other test in this binary reads or writes.
+    unsafe { std::env::set_var(BROKER_VAR, SECRET) };
+    let brokers = [BrokerDecl {
+        host: "conda.example.com".into(),
+        header: "Authorization".into(),
+        env: BROKER_VAR.into(),
+        endpoint_env: "MATERIALIZE_TEST_CHANNEL".into(),
+        placeholder: Some("ghp_{}".into()),
+    }];
+    let grants = MaterializationGrants {
+        provider: "pixi",
+        staging: staging.to_string_lossy().into_owned(),
+        temp: temp.to_string_lossy().into_owned(),
+        inputs: Vec::new(),
+        installer: sh.to_string_lossy().into_owned(),
+        runtime: Some((
+            devcroft::runtime::GENERATION,
+            runtime.to_string_lossy().into_owned(),
+        )),
+        host_libraries: Vec::new(),
+        project_read: None,
+        lock_hosts: vec!["conda.example.com".into()],
+        backend_hosts: Vec::new(),
+        broker_hosts: vec!["conda.example.com".into()],
+        keychain: KeychainDenial::All,
+    };
+    let paths = MaterializePaths {
+        staging: staging.clone(),
+        temp,
+        log: state.join("log"),
+        egress_log: state.join("egress.log"),
+        proxy_socket: state.join("proxy.sock"),
+        mount_root: state.join("mnt"),
+    };
+    let (status, policy) = materialize(
+        Path::new(BIN),
+        &grants,
+        Installer {
+            program: sh,
+            args: vec!["-c".into(), "env > env.txt".into()],
+            env: BTreeMap::from([("PATH".to_owned(), runtime.display().to_string())]),
+        },
+        &paths,
+        &brokers,
+    )
+    .unwrap();
+    let log = std::fs::read_to_string(&paths.log).unwrap_or_default();
+    assert!(status.success(), "log:\n{log}");
+
+    let env = std::fs::read_to_string(staging.join("env.txt")).unwrap();
+    let port = policy.network_proxy_port.expect("a proxy ran");
+    assert!(
+        env.lines()
+            .any(|l| l == format!("MATERIALIZE_TEST_CHANNEL=http://127.0.0.1:{port}/broker0")),
+        "{env}"
+    );
+    let placeholder = env
+        .lines()
+        .find_map(|l| l.strip_prefix(&format!("{BROKER_VAR}=")))
+        .unwrap_or_else(|| panic!("no placeholder: {env}"));
+    assert!(
+        placeholder.starts_with("ghp_") && placeholder != SECRET,
+        "{placeholder}"
+    );
+    // The value is nowhere the installer could read or leave behind.
+    assert!(files_containing(&root.0, SECRET.as_bytes()).is_empty());
+    // The rendered policy names the broker, never the value.
+    assert!(
+        policy
+            .credentials_broker
+            .iter()
+            .any(|b| b.value.contains("conda.example.com") && !b.value.contains(SECRET))
+    );
+}
+
+#[test]
+fn a_broker_for_a_host_materialization_may_not_reach_is_refused() {
+    let root = Root(
+        Path::new(env!("CARGO_TARGET_TMPDIR"))
+            .join(format!("materialize-broker-refused-{}", std::process::id())),
+    );
+    let staging = root.0.join("staging");
+    std::fs::create_dir_all(&staging).unwrap();
+    let grants = MaterializationGrants {
+        provider: "pixi",
+        staging: staging.to_string_lossy().into_owned(),
+        temp: staging.to_string_lossy().into_owned(),
+        inputs: Vec::new(),
+        installer: "/nonexistent".into(),
+        runtime: None,
+        host_libraries: Vec::new(),
+        project_read: None,
+        lock_hosts: vec!["conda.anaconda.org".into()],
+        backend_hosts: Vec::new(),
+        broker_hosts: Vec::new(),
+        keychain: KeychainDenial::All,
+    };
+    let err = materialize(
+        Path::new(BIN),
+        &grants,
+        Installer {
+            program: "/nonexistent".into(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+        },
+        &MaterializePaths {
+            staging: staging.clone(),
+            temp: staging.clone(),
+            log: root.0.join("log"),
+            egress_log: root.0.join("egress.log"),
+            proxy_socket: root.0.join("proxy.sock"),
+            mount_root: root.0.join("mnt"),
+        },
+        &[BrokerDecl {
+            host: "private.example.com".into(),
+            header: "Authorization".into(),
+            env: "MATERIALIZE_TEST_UNREACHED".into(),
+            endpoint_env: "E".into(),
+            placeholder: None,
+        }],
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("private.example.com"), "{err}");
     assert!(!root.0.join("log").exists());
 }

@@ -10,7 +10,7 @@ macOS ARM64 was measured on 2026-12-04, in `evidence/lock-pins-*.json` and `evid
 
 - [x] 1.1 Add `policy.for_materialization()` with the C2 filesystem grants, the C3 host list and the keychain denial on macOS. Give every rule an origin, and add `materialization:<provider>` and `materialization:<provider>:<backend>` to the origin table in `docs/invariants.md`.
 - [x] 1.2 Add the `__materialize` process: a re-exec that applies the plan with `self_restrict`, relays egress to a proxy started for it (with `strict_connect_auth` and `strict_filter` set), and runs the installer with an allowlisted environment. (`src/lifecycle/materialize.rs`; `tests/materialize_confined.rs` passes on macOS ARM64 and Linux ARM64. An environment variable that names a credential, or a URL with userinfo, is refused before anything runs. Unused by a default build until 2.1 and 3.1.)
-- [ ] 1.3 Inject `[[credentials.broker]]` headers in the materialization proxy for the hosts the lock needs. Log authentication failures as `requested=`.
+- [x] 1.3 Inject `[[credentials.broker]]` headers in the materialization proxy for the hosts the lock needs. Log authentication failures as `requested=`. (`materialize::needed_brokers` selects them; the installer gets the placeholder and the route's endpoint. Injection happens on the route only, never in a `CONNECT` tunnel, so routing the installer to it is tasks 2.6 and 3.5.)
 - [ ] 1.4 Add host-side sealing (C4) in `src/provider/artifacts.rs`: verify, remove write permission, record the digest, and rename atomically under the store lock. Remove a failed staging directory.
 - [ ] 1.5 Reuse `src/lifecycle/attribution.rs` for materialization failures (layer `provider`, exit 3, refused paths and hosts named, pointing to `devcroft logs`).
 - [ ] 1.6 Render the materialization context in `policy --render`, and keep `why`, `doctor` and `status` consistent with it.
@@ -22,6 +22,7 @@ macOS ARM64 was measured on 2026-12-04, in `evidence/lock-pins-*.json` and `evid
 - [ ] 2.3 Admit `postinstall` and `install_env`. Keep refusing options that disable TLS verification, name a credential or point a path outside the project.
 - [ ] 2.4 Classify each tool's pin level from the 0.1 table. Print the single `up` warning for `version` tools, and show `pin:` per tool in `status` and `policy --render`.
 - [ ] 2.5 `doctor`: report the environment's or the runtime shell, never the host's `/bin/sh`. Name an unqualified target, and state that `mise run` is unavailable inside.
+- [ ] 2.6 Measure which mise settings send a brokered host through the broker's endpoint (`url_replacements`, a backend's API base URL such as GitHub's) with `mise.lock` unchanged and its checksums still verified, and set them for each needed broker. A brokered host with no such setting fails with that named.
 
 ## 3. pixi
 
@@ -29,6 +30,7 @@ macOS ARM64 was measured on 2026-12-04, in `evidence/lock-pins-*.json` and `evid
 - [ ] 3.2 Admit PyPI wheels and sdists, editable, path and VCS dependencies, and the project's own editable install. Hash the canonical project root into the object ID when the lock has in-tree dependencies (C5).
 - [ ] 3.3 Admit Conda post-link scripts and any HTTPS channel. Remove the two-host restriction. Keep refusing disabled TLS verification and URLs with credentials or fragments.
 - [ ] 3.4 Classify pin levels as in 2.4, and update `doctor`'s scope text.
+- [ ] 3.5 Measure whether pixi's `mirrors` (and an auth entry holding the placeholder for the endpoint) send a brokered channel or index through the broker's endpoint with `pixi.lock` unchanged and its hashes still verified, and set them for each needed broker. A brokered host with no such setting fails with that named.
 
 ## 4. Targets
 

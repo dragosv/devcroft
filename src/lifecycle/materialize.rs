@@ -63,6 +63,11 @@ pub(crate) struct Request<'a> {
     pub proxy_socket: &'a Path,
     /// Scratch for the Linux mount view.
     pub mount_root: &'a Path,
+    /// The `[[credentials.broker]]` entries the lock needs
+    /// ([`needed_brokers`]). Each host must be in the policy's allowlist.
+    pub brokers: &'a [crate::config::BrokerDecl],
+    /// The CA bundle a broker route trusts beyond the system roots.
+    pub tls_ca: Option<String>,
 }
 
 /// How an installation ended.
@@ -86,6 +91,8 @@ pub(crate) fn run(req: Request<'_>) -> io::Result<Finished> {
         egress_log,
         proxy_socket,
         mount_root,
+        brokers,
+        tls_ca,
     } = req;
     let mut env = installer.env;
     refuse_credentials(&env)?;
@@ -103,6 +110,35 @@ pub(crate) fn run(req: Request<'_>) -> io::Result<Finished> {
         .iter()
         .map(|a| a.value.clone())
         .collect();
+    if let Some(b) = brokers.iter().find(|b| !allow.contains(&b.host)) {
+        return Err(io::Error::other(format!(
+            "credentials.broker (`{}`): `{}` is not a host this materialization may reach",
+            b.env, b.host
+        )));
+    }
+    // Values are read here, from the invoking shell, and go to the proxy's
+    // stdin and nowhere else, as for a session's proxy.
+    let routes = brokers
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            Ok(crate::proxy::BrokerRoute {
+                prefix: crate::proxy::broker_prefix(i),
+                host: b.host.clone(),
+                header: b.header.clone(),
+                env: b.env.clone(),
+                placeholder: b.placeholder.clone(),
+                tls_ca: tls_ca.clone(),
+                value: std::env::var(&b.env).map_err(|_| {
+                    io::Error::other(format!(
+                        "credentials.broker (`{}`): `{}` is not set in this shell, and the \
+                         proxy reads the real value from it",
+                        b.env, b.env
+                    ))
+                })?,
+            })
+        })
+        .collect::<io::Result<Vec<_>>>()?;
     let proxy = if allow.is_empty() {
         None
     } else {
@@ -111,11 +147,11 @@ pub(crate) fn run(req: Request<'_>) -> io::Result<Finished> {
             proxy_socket,
             egress_log,
             &allow,
-            // Brokered hosts arrive with task 1.3.
-            &[],
+            &routes,
             |_| Ok(()),
         )?)
     };
+    drop(routes);
     let stop_proxy = || {
         if let Some((pid, _, _)) = &proxy {
             // SAFETY: signalling and reaping our own child.
@@ -131,15 +167,41 @@ pub(crate) fn run(req: Request<'_>) -> io::Result<Finished> {
     // installer's scripts run under: the file, never its directory.
     let policy = policy.with_keeper_exe_grant(exe.to_string_lossy().into_owned());
     let policy = match &proxy {
-        Some((_, port, _)) => policy.with_proxy_port(*port),
+        Some((_, port, _)) => policy.with_proxy_port(*port).with_brokers(brokers),
         None => policy,
     };
     let plan = policy.to_capability_plan();
     if let Some((_, port, token)) = &proxy {
         // Through the relay the bridge presents the token, as for the
         // runtime and provisioning.
-        let token = if isolate_network { "" } else { token.as_str() };
-        env.extend(crate::proxy::client_env(*port, token));
+        let proxy_token = if isolate_network { "" } else { token.as_str() };
+        env.extend(crate::proxy::client_env(*port, proxy_token));
+        // The installer holds a placeholder and the route's endpoint, never
+        // the value. The credential is injected only on that route: a
+        // CONNECT tunnel to the host carries none, because the proxy does no
+        // TLS interception. So the provider points its installer at the
+        // endpoint through the installer's own mirror or URL setting.
+        for (i, b) in brokers.iter().enumerate() {
+            let phantom =
+                crate::proxy::broker_phantom(token, b.placeholder.as_deref()).ok_or_else(|| {
+                    io::Error::other(format!(
+                        "credentials.broker: `{}`'s placeholder does not render",
+                        b.env
+                    ))
+                });
+            let phantom = match phantom {
+                Ok(p) => p,
+                Err(e) => {
+                    stop_proxy();
+                    return Err(e);
+                }
+            };
+            env.insert(
+                b.endpoint_env.clone(),
+                crate::proxy::broker_endpoint(*port, &crate::proxy::broker_prefix(i)),
+            );
+            env.insert(b.env.clone(), phantom);
+        }
     }
     let relay = isolate_network
         .then(|| proxy.as_ref().map(|(_, port, _)| *port))
@@ -209,6 +271,22 @@ pub(crate) fn run(req: Request<'_>) -> io::Result<Finished> {
         status: spawned?,
         policy,
     })
+}
+
+/// The `[[credentials.broker]]` entries whose host the materialization
+/// reaches: one the lock names or a backend is measured to need (C3, C6).
+/// The rest stay the sessions' business.
+// Called by the providers once they materialize confined (2.1, 3.1).
+#[allow(dead_code)]
+pub(crate) fn needed_brokers(
+    brokers: &[crate::config::BrokerDecl],
+    hosts: &[String],
+) -> Vec<crate::config::BrokerDecl> {
+    brokers
+        .iter()
+        .filter(|b| hosts.iter().any(|h| h.eq_ignore_ascii_case(&b.host)))
+        .cloned()
+        .collect()
 }
 
 /// Proxy variables the provider may have copied from the caller; only the
@@ -307,6 +385,7 @@ pub fn run_for_test(
     grants: &crate::policy::MaterializationGrants,
     installer: Installer,
     paths: &TestPaths,
+    brokers: &[crate::config::BrokerDecl],
 ) -> io::Result<(ExitStatus, CompiledPolicy)> {
     let manifest = crate::config::parse("[sandbox]\nname = \"materialize-test\"\n")
         .map_err(|e| io::Error::other(e.to_string()))?
@@ -321,6 +400,8 @@ pub fn run_for_test(
         egress_log: &paths.egress_log,
         proxy_socket: &paths.proxy_socket,
         mount_root: &paths.mount_root,
+        brokers,
+        tls_ca: None,
     })?;
     Ok((finished.status, finished.policy))
 }
@@ -345,6 +426,23 @@ mod tests {
             let err = refuse_credentials(&env).unwrap_err().to_string();
             assert!(err.contains(key), "{err}");
         }
+    }
+
+    #[test]
+    fn only_brokers_for_reached_hosts_are_needed() {
+        let broker = |host: &str| crate::config::BrokerDecl {
+            host: host.into(),
+            header: "Authorization".into(),
+            env: format!("{}_TOKEN", host.split('.').next().unwrap().to_uppercase()),
+            endpoint_env: "ENDPOINT".into(),
+            placeholder: None,
+        };
+        let brokers = [broker("api.github.com"), broker("api.anthropic.com")];
+        let needed = needed_brokers(
+            &brokers,
+            &["API.GITHUB.COM".to_owned(), "conda.anaconda.org".to_owned()],
+        );
+        assert_eq!(needed, [brokers[0].clone()]);
     }
 
     #[test]

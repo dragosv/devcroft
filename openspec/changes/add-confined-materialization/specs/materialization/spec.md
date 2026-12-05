@@ -59,8 +59,10 @@ policy, not by environment. An installer whose TLS needs the security
 services SHALL be admitted only if it links no keychain store, as recorded
 for its qualified version. A
 host that needs authentication SHALL be served by a `[[credentials.broker]]`
-entry, whose header the materialization proxy injects without the installer
-holding the value.
+entry, whose header the materialization proxy injects on the entry's route
+without the installer holding the value. The installer SHALL be pointed at
+that route through its own settings, never by rewriting the lock, and a
+`CONNECT` tunnel SHALL carry no injected credential.
 
 #### Scenario: Keychain holds a credential for a channel
 - **WHEN** the macOS keychain holds a credential for a locked channel's host and no broker is configured

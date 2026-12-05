@@ -141,8 +141,9 @@ The materialization proxy allows:
      dependencies the lock doesn't pin.
 
    Unauthenticated `api.github.com` allows 60 requests per hour per address,
-   and a run failed on that limit. So a `[[credentials.broker]]` entry for
-   it is the documented setup for those backends.
+   and a run failed on that limit. A `[[credentials.broker]]` entry for it
+   helps only if the backend's API base URL can be pointed at the broker's
+   endpoint (C6), which is measured in task 2.6.
 3. **The hosts of any `[[credentials.broker]]` entry the lock needs** (C6).
 
 Nothing else is reachable, and `[provisioning.network] allow` doesn't apply.
@@ -204,9 +205,21 @@ environment across two places for `policy --render` and staleness to track.
   reach it.
 - **Authenticated hosts:** a channel, index or registry that needs
   authentication uses an existing `[[credentials.broker]]` entry from the user
-  configuration. The materialization proxy injects the header for that host,
-  exactly as the session proxy does (`add-agent-workload` 4b). The installer
-  holds no credential, and the proxy logs failures as `requested=`.
+  configuration, selected when its host is one the materialization reaches.
+  The materialization proxy serves it as the session proxy does
+  (`add-agent-workload` 4b): a route at
+  `http://127.0.0.1:<port>/broker<N>` that forwards to `https://<host>` and
+  injects the header. The installer holds a placeholder and the endpoint,
+  never the value, and the proxy logs failures as `requested=`.
+- **The credential is injected only on that route.** A `CONNECT` tunnel to
+  the host carries none, because the proxy does no TLS interception, and
+  that stays off. So an installer that fetches `https://<host>/…` from its
+  lock gets no credential. The provider points it at the endpoint through
+  the installer's own setting, without changing the lock: pixi's `mirrors`,
+  mise's `url_replacements`, or a backend's API base URL. Which settings
+  work, and whether the installer then still verifies the lock's checksums,
+  is measured per provider (tasks 2.6 and 3.5). A host whose installer has
+  no such setting can't be brokered, and fails with that named.
 - **Unauthenticated failures:** a host that answers 401 or 403 without a
   broker fails with a hint naming `[[credentials.broker]]`.
 
@@ -269,6 +282,11 @@ message points to `devcroft logs`.
   mise keeps `SecurityServer` and `trustd`, and relies on linking no keychain
   store (C2). → If a mise release adds a keychain credential source, it isn't
   qualified until that source is disabled or denied.
+- **[Risk] A host can be brokered only through an installer setting.** The
+  proxy does no TLS interception, so a brokered credential never reaches a
+  `CONNECT` tunnel (C6). → Each provider sets its installer's mirror
+  or base-URL setting per needed broker, measured in tasks 2.6 and 3.5, and
+  a host without one fails with that named.
 - **[Risk] A source build needs a compiler the environment doesn't declare**
   (`cargo:` without `rust`, a pixi sdist without a C compiler). → It fails
   inside the boundary, with the missing tool named. The host's `cc` is never
@@ -299,3 +317,6 @@ message points to `devcroft logs`.
   as an extra allowed host when it isn't in the lock. Measured in Group 0.
 - Whether a confined `mise install` needs the GitHub API for any locked
   backend, and therefore `api.github.com` with a broker for rate limits.
+- Which installer settings route an authenticated host through a broker's
+  endpoint while the lock stays byte-identical and its checksums are still
+  verified (C6).
