@@ -326,15 +326,22 @@ message points to `devcroft logs`.
 
 ## Risks / Trade-offs
 
-- **[Measured, open] core `node` doesn't install confined.** After
-  installing, mise runs `npm -v` through its own `bin/npm` wrapper, a
-  `#!/usr/bin/env bash` script. devcroft's runtime has no `bash` by design
-  (sessions refuse a `#!/bin/bash` script), and the runtime's `env` also
-  takes a `-v` after the script as its own option. → The install fails with
-  the installer's output shown. Admitting it needs either the environment
-  to supply `bash`, or an owner decision to give installers `bash` (task
-  5.4's `node = "24"` scenario waits on it). Core `go` and aqua tools
-  install confined (task 2.2).
+- **[Measured, open] Installers that run `bash` by name don't work
+  confined.** devcroft's runtime has no `bash` by design (sessions refuse a
+  `#!/bin/bash` script). Two installers need one:
+  - mise's core `node`: after installing, mise runs `npm -v` through its
+    own `bin/npm` wrapper, a `#!/usr/bin/env bash` script. The runtime's
+    `env` also takes a `-v` after the script as its own option.
+  - pixi with any PyPI dependency: before installing PyPI packages, pixi
+    activates the environment through rattler's shell activator, which
+    runs a named shell, and fails with "failed to activate 'default': No
+    such file or directory" (task 3.2, measured on macOS ARM64).
+
+  → Each install fails with the installer's output shown. Admitting them
+  needs an owner decision: give installers the runtime's shell under the
+  name `bash` during materialization only, or require the environment to
+  supply `bash`. Tasks 3.2 and 5.4's `node = "24"` scenario wait on it.
+  Core `go`, aqua tools and Conda environments install confined.
 
 - **[Risk] A backend needs a host or path that can't be derived** (a plugin
   that fetches from an arbitrary URL). → It fails closed with the host named,
