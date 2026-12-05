@@ -4078,7 +4078,12 @@ fn cli_policy(args: &[String]) -> i32 {
     }) else {
         print!("{}", devcroft::policy::render(&compiled));
         print!("{}", render_provisioning_of(&compiled, &manifest));
-        return if incomplete.is_some() { 1 } else { 0 };
+        let materialized = print_materialization_of(&manifest);
+        return if incomplete.is_some() || !materialized {
+            1
+        } else {
+            0
+        };
     };
     if let Err(e) = compiled
         .to_capability_plan()
@@ -4089,7 +4094,64 @@ fn cli_policy(args: &[String]) -> i32 {
     }
     print!("{}", devcroft::policy::render(&compiled));
     print!("{}", render_provisioning_of(&compiled, &manifest));
-    if incomplete.is_some() { 1 } else { 0 }
+    let materialized = print_materialization_of(&manifest);
+    if incomplete.is_some() || !materialized {
+        1
+    } else {
+        0
+    }
+}
+
+/// The materialization section of `policy --render`
+/// (`add-confined-materialization` 1.6): the policy the installer of this
+/// sandbox's mise or pixi object ran under, as recorded with the object, so
+/// what is shown is what was applied. Nothing for other providers. False
+/// when a record exists but can't be read: the rendering is then incomplete,
+/// and the exit status says so, as for the runtime policy.
+fn print_materialization_of(manifest: &devcroft::config::Manifest) -> bool {
+    let provider = manifest.env.provider.as_str();
+    if !matches!(provider, "mise" | "pixi") {
+        return true;
+    }
+    let none = |why: &str| println!("\nmaterialization: {why}");
+    if own_sandbox_policy(&manifest.sandbox.name).is_some() {
+        none(
+            "recorded with the object in the host's store, which this sandbox does not \
+             show; run `devcroft policy --render` on the host",
+        );
+        return true;
+    }
+    let meta = devcroft::lifecycle::StatePaths::new(&manifest.sandbox.name)
+        .ok()
+        .and_then(|paths| devcroft::lifecycle::read_meta(&paths.meta).ok().flatten());
+    let id = meta.and_then(|m| match provider {
+        "mise" => m.mise_object_id,
+        _ => m.pixi_object_id,
+    });
+    let Some(id) = id else {
+        none("no object yet; `up` builds one and records the policy its installer ran under");
+        return true;
+    };
+    match devcroft::provider::materialization_record(provider, &id) {
+        Ok(Some(policy)) => {
+            print!(
+                "{}",
+                devcroft::policy::render_materialization(&policy, provider)
+            );
+            true
+        }
+        Ok(None) => {
+            none(&format!(
+                "none recorded: this sandbox's {provider} object was installed host-side, \
+                 before confined materialization"
+            ));
+            true
+        }
+        Err(e) => {
+            eprintln!("devcroft policy: incomplete: materialization record: {e}");
+            false
+        }
+    }
 }
 
 /// The provisioning section of `policy --render`, from the manifest's

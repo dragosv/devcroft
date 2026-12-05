@@ -13,11 +13,11 @@ macOS ARM64 was measured on 2026-12-04, in `evidence/lock-pins-*.json` and `evid
 - [x] 1.3 Inject `[[credentials.broker]]` headers in the materialization proxy for the hosts the lock needs. Log authentication failures as `requested=`. (`materialize::needed_brokers` selects them; the installer gets the placeholder and the route's endpoint. Injection happens on the route only, never in a `CONNECT` tunnel, so routing the installer to it is tasks 2.6 and 3.5.)
 - [x] 1.4 Add host-side sealing (C4) in `src/provider/artifacts.rs`: verify, remove write permission, record the digest, and rename atomically under the store lock. Remove a failed staging directory. (`artifacts::seal` publishes by renaming the receipt: the object is built at its final path, since a Conda prefix can't move. `artifacts::remove_object` restores write permission first, and the sweep and both providers use it. Unit tests cover each refusal with a publishing control.)
 - [x] 1.5 Reuse `src/lifecycle/attribution.rs` for materialization failures (layer `provider`, exit 3, refused paths and hosts named, pointing to `devcroft logs`). (`attribution::Context` selects the wording; `materialize::failure` returns `ProviderError::Materialization` from this run's output and proxy log. An installer is the package manager, so a store write it is refused is a path, never package-manager authority, and the remedy names no manifest key, since none widens materialization.)
-- [ ] 1.6 Render the materialization context in `policy --render`, and keep `why`, `doctor` and `status` consistent with it.
+- [x] 1.6 Render the materialization context in `policy --render`, and keep `why`, `doctor` and `status` consistent with it. (`artifacts::seal` writes the applied policy as `materialization.json` before the receipt, and `policy --render` renders that record after the provisioning section, so it shows what the installer ran under; an unreadable record makes the rendering incomplete, exit 1. A test checks every value the backend plan gets appears. `why`, `doctor` and `status` say nothing about materialization yet, so nothing contradicts it; what they must say changes with 2.1, 2.4, 2.5 and 3.1.)
 
 ## 2. mise
 
-- [ ] 2.1 Switch `src/provider/mise.rs` to confined materialization and bump `ADAPTER` to `mise-confined-1`. Remove the host-side install path.
+- [ ] 2.1 Switch `src/provider/mise.rs` to confined materialization and bump `ADAPTER` to `mise-confined-1`. Remove the host-side install path. Seal with the policy `materialize::run` applied, and change mise's `resolution_reach` in `policy --render` from host-side to confined.
 - [ ] 2.2 Admit every backend and bare registry names resolved by the lock. Keep requiring a lock entry per selected tool, and HTTPS URLs without credentials or fragments.
 - [ ] 2.3 Admit `postinstall` and `install_env`. Keep refusing options that disable TLS verification, name a credential or point a path outside the project.
 - [ ] 2.4 Classify each tool's pin level from the 0.1 table. Print the single `up` warning for `version` tools, and show `pin:` per tool in `status` and `policy --render`.
@@ -26,7 +26,7 @@ macOS ARM64 was measured on 2026-12-04, in `evidence/lock-pins-*.json` and `evid
 
 ## 3. pixi
 
-- [ ] 3.1 Switch `src/provider/pixi.rs` to confined materialization and bump `ADAPTER` to `pixi-confined-1`. Remove the host-side install path.
+- [ ] 3.1 Switch `src/provider/pixi.rs` to confined materialization and bump `ADAPTER` to `pixi-confined-1`. Remove the host-side install path. Seal with the policy `materialize::run` applied, and change pixi's `resolution_reach` as in 2.1.
 - [ ] 3.2 Admit PyPI wheels and sdists, editable, path and VCS dependencies, and the project's own editable install. Hash the canonical project root into the object ID when the lock has in-tree dependencies (C5).
 - [ ] 3.3 Admit Conda post-link scripts and any HTTPS channel. Remove the two-host restriction. Keep refusing disabled TLS verification and URLs with credentials or fragments.
 - [ ] 3.4 Classify pin levels as in 2.4, and update `doctor`'s scope text.

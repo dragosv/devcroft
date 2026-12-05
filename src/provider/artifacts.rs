@@ -245,6 +245,36 @@ pub(crate) fn installed_digest(provider: &str, root: &Path) -> Result<String, Pr
 /// object without one is unpublished, whatever else it holds.
 pub(crate) const RECEIPT: &str = "complete.sha256";
 
+/// The policy an object's installer ran under, written before the receipt,
+/// so every published object built confined has one. `policy --render`
+/// shows it (`add-confined-materialization` 1.6): the rendering is of what
+/// was applied, never recomputed.
+pub(crate) const POLICY_RECORD: &str = "materialization.json";
+
+/// The recorded materialization policy of `provider`'s published object
+/// `id`. `None` when the object is unpublished or was installed host-side,
+/// before confined materialization, and so has no record.
+pub fn materialization_record(
+    provider: &str,
+    id: &str,
+) -> Result<Option<crate::policy::CompiledPolicy>, ProviderError> {
+    if !is_object_id(id) {
+        return Err(fail(provider, format!("`{id}` is not an object ID")));
+    }
+    let object = root(provider)?.join(id);
+    if !object.join(RECEIPT).is_file() {
+        return Ok(None);
+    }
+    let path = object.join(POLICY_RECORD);
+    match std::fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes)
+            .map(Some)
+            .map_err(|e| fail(provider, format!("{}: {e}", path.display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(fail(provider, format!("{}: {e}", path.display()))),
+    }
+}
+
 /// Removes an object, published or not. A sealed object's content is
 /// read-only, and a directory without write permission can't have its
 /// entries unlinked, so write permission is restored first. Symlinks are
@@ -287,6 +317,9 @@ pub(crate) struct Seal<'a> {
     pub content: &'a Path,
     /// The staged copies of the inputs, with the bytes each must still hold.
     pub inputs: &'a [(PathBuf, &'a [u8])],
+    /// The policy the installer ran under (`materialize::Finished::policy`),
+    /// recorded as [`POLICY_RECORD`].
+    pub policy: &'a crate::policy::CompiledPolicy,
 }
 
 /// Checks `seal.content`, makes it read-only, and publishes `seal.object`
@@ -301,6 +334,7 @@ pub(crate) fn seal(seal: &Seal<'_>, _lock: &StoreLock) -> Result<String, Provide
         object,
         content,
         inputs,
+        policy,
     } = *seal;
     let refuse = |what: String| fail(provider, format!("{what}; no object was published"));
     for (path, expected) in inputs {
@@ -343,6 +377,9 @@ pub(crate) fn seal(seal: &Seal<'_>, _lock: &StoreLock) -> Result<String, Provide
 
     read_only(&content_root).map_err(|e| refuse(format!("{}: {e}", content.display())))?;
     let digest = installed_digest(provider, &content_root)?;
+    let record = serde_json::to_vec_pretty(policy).expect("CompiledPolicy serializes");
+    std::fs::write(object.join(POLICY_RECORD), record)
+        .map_err(|e| refuse(format!("{}: {e}", object.join(POLICY_RECORD).display())))?;
     let pending = object.join("complete.pending");
     let receipt = object.join(RECEIPT);
     std::fs::write(&pending, &digest)
@@ -658,6 +695,11 @@ mod tests {
             dir,
         }
     }
+    fn applied() -> crate::policy::CompiledPolicy {
+        let (manifest, _) = crate::config::parse("[sandbox]\nname = \"t\"\n").unwrap();
+        crate::policy::compile(&manifest)
+    }
+
     fn seal_it(b: &Built) -> Result<String, ProviderError> {
         let lock = lock(&b.dir.join(".obj.lock"), true).unwrap();
         seal(
@@ -666,6 +708,7 @@ mod tests {
                 object: &b.object,
                 content: &b.content,
                 inputs: &[(b.input.clone(), b"locked".as_slice())],
+                policy: &applied(),
             },
             &lock,
         )
@@ -675,6 +718,7 @@ mod tests {
         assert!(err.contains(needle), "{err}");
         assert!(err.contains("no object was published"), "{err}");
         assert!(!b.object.join(RECEIPT).exists());
+        assert!(!b.object.join(POLICY_RECORD).exists());
     }
 
     #[test]
@@ -695,6 +739,10 @@ mod tests {
             assert_eq!(mode & 0o222, 0, "{} is writable", path.display());
         }
         assert!(std::fs::write(b.content.join("bin/new"), "x").is_err());
+        // The policy the installer ran under is recorded with it.
+        let recorded: crate::policy::CompiledPolicy =
+            serde_json::from_slice(&std::fs::read(b.object.join(POLICY_RECORD)).unwrap()).unwrap();
+        assert_eq!(recorded, applied());
         // The sweep removes it like any unreferenced object.
         sweep_unreferenced("t", &b.dir.join("store"), &BTreeSet::new()).unwrap();
         assert!(!b.object.exists());

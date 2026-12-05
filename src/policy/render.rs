@@ -354,6 +354,108 @@ pub fn render_provisioning(
     out
 }
 
+/// The materialization context of `policy --render`
+/// (`add-confined-materialization` 1.6): `policy` is the one an artifact
+/// provider's installer ran under, as recorded with its object. Every field
+/// [`CompiledPolicy::to_capability_plan`] hands the backend is listed here,
+/// with its origin, since the installer's process applies nothing else.
+pub fn render_materialization(policy: &CompiledPolicy, provider: &str) -> String {
+    let mut out = String::new();
+    writeln!(out).unwrap();
+    writeln!(
+        out,
+        "materialization: ({provider}'s installer, at `up` in its own process, building this \
+         sandbox's object; only this filesystem and network, nothing from the runtime or \
+         provisioning policy above)"
+    )
+    .unwrap();
+    let sections: [(&str, &[AnnotatedValue]); 3] = [
+        ("materialization.filesystem.allow", &policy.filesystem_allow),
+        ("materialization.filesystem.read", &policy.filesystem_read),
+        ("materialization.filesystem.deny", &policy.filesystem_deny),
+    ];
+    for (title, values) in sections {
+        render_section(&mut out, title, values);
+    }
+    if let Some(own) = &policy.local_temp {
+        writeln!(out, "materialization.filesystem.private_temp: except {own}").unwrap();
+    }
+    if !policy.filesystem_write_deny.is_empty() {
+        render_section(
+            &mut out,
+            "materialization.filesystem.write_deny",
+            &policy.filesystem_write_deny,
+        );
+        render_section(
+            &mut out,
+            "materialization.filesystem.write_deny, except",
+            &policy.filesystem_write_except,
+        );
+    }
+    writeln!(
+        out,
+        "materialization.network.block: {}",
+        policy.network_block
+    )
+    .unwrap();
+    render_section(
+        &mut out,
+        "materialization.network.allow_domain",
+        &policy.network_allow_domain,
+    );
+    if !policy.network_ports.is_empty() {
+        writeln!(out, "materialization.network.ports:").unwrap();
+        for p in &policy.network_ports {
+            writeln!(out, "  {:<40} {}", p.value, p.origin).unwrap();
+        }
+    }
+    if policy.network_loopback_any {
+        writeln!(out, "materialization.network.loopback: any port").unwrap();
+    }
+    match policy.network_proxy_port {
+        Some(port) => writeln!(
+            out,
+            "materialization.network.proxy: 127.0.0.1:{port} (while the installer ran)"
+        )
+        .unwrap(),
+        None => writeln!(
+            out,
+            "materialization.network.proxy: none (no host to reach, so no network)"
+        )
+        .unwrap(),
+    }
+    if !policy.credentials_broker.is_empty() {
+        render_section(
+            &mut out,
+            "materialization.credentials.broker",
+            &policy.credentials_broker,
+        );
+    }
+    if !policy.unix_socket_bind.is_empty() {
+        render_section(
+            &mut out,
+            "materialization.unix_socket.bind",
+            &policy.unix_socket_bind,
+        );
+    }
+    // macOS: the keychain services the installer can't look up (C2).
+    if !policy.mach_lookup_deny.is_empty() {
+        render_section(
+            &mut out,
+            "materialization.mach_lookup.deny",
+            &policy.mach_lookup_deny,
+        );
+    }
+    writeln!(out, "materialization.signal_mode: {}", policy.signal_mode).unwrap();
+    writeln!(
+        out,
+        "materialization.process.exec: materialization.filesystem.allow + \
+         materialization.filesystem.read only    baseline"
+    )
+    .unwrap();
+    out
+}
+
 fn render_section(out: &mut String, title: &str, values: &[AnnotatedValue]) {
     writeln!(out, "{title}:").unwrap();
     if values.is_empty() {
@@ -568,5 +670,67 @@ mod tests {
         );
         assert_eq!(Origin::Provider("flox").to_string(), "provider:flox");
         assert_eq!(Origin::Baseline.to_string(), "baseline");
+    }
+
+    /// 1.6: nothing reaches the materialization backend that its rendering
+    /// leaves out. Every plan value appears, and every host with its origin.
+    #[test]
+    fn the_materialization_rendering_shows_everything_the_backend_gets() {
+        use crate::policy::{KeychainDenial, MaterializationGrants};
+        let (manifest, _) = parse("[sandbox]\nname = \"p\"\n").unwrap();
+        let policy = compile(&manifest)
+            .for_materialization(&MaterializationGrants {
+                provider: "pixi",
+                staging: "/store/pixi/obj".into(),
+                temp: "/store/pixi/obj.tmp".into(),
+                inputs: vec!["/store/pixi/obj.in/pixi.lock".into()],
+                installer: "/opt/pixi/bin/pixi".into(),
+                runtime: None,
+                host_libraries: vec!["/usr/lib".into()],
+                project_read: None,
+                lock_hosts: vec!["conda.anaconda.org".into()],
+                backend_hosts: vec![("pypi", "pypi.org".into())],
+                broker_hosts: vec!["private.example.com".into()],
+                keychain: KeychainDenial::All,
+            })
+            .with_proxy_port(4242);
+        let text = render_materialization(&policy, "pixi");
+        let plan = policy.to_capability_plan();
+        for value in plan
+            .filesystem_allow
+            .iter()
+            .chain(&plan.filesystem_read)
+            .chain(&plan.filesystem_deny)
+            .chain(&plan.filesystem_write_deny)
+            .chain(&plan.unix_socket_bind)
+            .chain(&plan.mach_lookup_deny)
+        {
+            assert!(text.contains(value.as_str()), "{value} missing:\n{text}");
+        }
+        assert!(text.contains("127.0.0.1:4242"), "{text}");
+        assert!(text.contains(&plan.signal_mode), "{text}");
+        for (host, origin) in [
+            ("conda.anaconda.org", "materialization:pixi"),
+            ("pypi.org", "materialization:pixi:pypi"),
+            ("private.example.com", "credential:broker"),
+        ] {
+            assert!(
+                text.lines()
+                    .any(|l| l.contains(host) && l.trim_end().ends_with(origin)),
+                "{host} {origin}:\n{text}"
+            );
+        }
+        // Every listed rule carries an origin.
+        for a in policy
+            .filesystem_allow
+            .iter()
+            .chain(&policy.filesystem_read)
+            .chain(&policy.network_allow_domain)
+        {
+            assert!(
+                text.contains(&format!("{:<40} {}", a.value, a.origin)),
+                "{text}"
+            );
+        }
     }
 }
