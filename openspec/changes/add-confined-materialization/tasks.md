@@ -1,12 +1,14 @@
 ## 0. Measurement gate (record results in `evidence/`, on macOS ARM64 and Linux ARM64)
 
+macOS ARM64 was measured on 2026-12-04, in `evidence/lock-pins-*.json` and `evidence/confined-install-macos-arm64.json`, with the harness in `evidence/harness/`. Linux ARM64 is still open, to be measured through `__materialize` itself (task 1.2), so 0.1–0.3 stay unchecked.
+
 - [ ] 0.1 For each mise backend in the env-provider spec and each pixi dependency kind, record what the lock pins: URL and checksum for every installed artifact (`bytes`), or the version only (`version`). Also record which hosts a locked install contacts beyond the lock's URLs. This fixes the C7 classification and the C3 per-backend host lists.
 - [ ] 0.2 Run `mise install --locked` and `pixi install --locked` under a draft materialization policy (staging write only, proxy egress only, empty `HOME`, keychain services denied on macOS). For each backend, record whether it succeeds, which paths and hosts are refused, and whether keychain denial makes the installer fail, hang or skip.
 - [ ] 0.3 Measure cold and warm `up` time for one mise and one pixi sample, host-side install against confined install.
 
 ## 1. Confined materialization
 
-- [ ] 1.1 Add `policy.for_materialization()` with the C2 filesystem grants, the C3 host list and the keychain denial on macOS. Give every rule an origin, and add `materialization:<provider>` and `materialization:<provider>:<backend>` to the origin table in `docs/invariants.md`.
+- [x] 1.1 Add `policy.for_materialization()` with the C2 filesystem grants, the C3 host list and the keychain denial on macOS. Give every rule an origin, and add `materialization:<provider>` and `materialization:<provider>:<backend>` to the origin table in `docs/invariants.md`.
 - [ ] 1.2 Add the `__materialize` process: a re-exec that applies the plan with `self_restrict`, relays egress to a proxy started for it (with `strict_connect_auth` and `strict_filter` set), and runs the installer with an allowlisted environment.
 - [ ] 1.3 Inject `[[credentials.broker]]` headers in the materialization proxy for the hosts the lock needs. Log authentication failures as `requested=`.
 - [ ] 1.4 Add host-side sealing (C4) in `src/provider/artifacts.rs`: verify, remove write permission, record the digest, and rename atomically under the store lock. Remove a failed staging directory.

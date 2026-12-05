@@ -103,9 +103,20 @@ The materialization policy grants:
 - **Never granted:**
   - the user's home, other store objects, other staging directories, `/usr/bin`
     and the host's `PATH`;
-  - the macOS keychain services. Seatbelt denies the `mach-lookup` names of
-    the security and keychain daemons in this context, so the keychain
-    can't be reached rather than merely ignored.
+  - on macOS, the keychain, where the installer can read one. That differs
+    by installer (measured, `evidence/confined-install-macos-arm64.json`):
+    - **pixi** links the macOS keychain store, and its TLS doesn't need the
+      security services. Seatbelt denies the `mach-lookup` names of
+      `com.apple.SecurityServer`, `com.apple.securityd`, `com.apple.secd`
+      and `com.apple.security.agent`, so the keychain can't be reached
+      rather than merely ignored.
+    - **mise** checks certificates through Security.framework. Denying
+      `SecurityServer` or `trustd` breaks every download, and
+      `SSL_CERT_FILE` doesn't change that. Only `secd` and `security.agent`
+      are denied. mise links no keychain store. Its credential sources are
+      environment variables, files under `HOME` and an external `keyring`
+      command, and the policy removes all three. That is re-checked for
+      each qualified mise version.
 
 *Alternative considered:* granting the whole store read-write and trusting
 the installer to touch only its object. Rejected, because one confined
@@ -118,9 +129,20 @@ The materialization proxy allows:
 1. **Every host named by a URL in the selected lock entries**, with origin
    `materialization:<provider>`.
 2. **A fixed, measured host list per backend** for downloads the lock doesn't
-   name. Examples are `index.crates.io` and `static.crates.io` for `cargo:`,
-   and `registry.npmjs.org` for `npm:`. These come from Group 0, have origin
+   name. These come from Group 0, have origin
    `materialization:<provider>:<backend>`, and are listed in `policy --render`.
+   Measured on macOS ARM64 so far:
+   - `release-assets.githubusercontent.com` for every GitHub-hosted
+     download, through the release redirect;
+   - `api.github.com` for `ubi:` and `spm:`;
+   - `registry.npmjs.org` for `npm:`;
+   - `proxy.golang.org` and `sum.golang.org` for `go:`;
+   - `pypi.org` for pixi's sdist and editable builds, whose build
+     dependencies the lock doesn't pin.
+
+   Unauthenticated `api.github.com` allows 60 requests per hour per address,
+   and a run failed on that limit. So a `[[credentials.broker]]` entry for
+   it is the documented setup for those backends.
 3. **The hosts of any `[[credentials.broker]]` entry the lock needs** (C6).
 
 Nothing else is reachable, and `[provisioning.network] allow` doesn't apply.
@@ -243,10 +265,10 @@ message points to `devcroft logs`.
 - **[Risk] A backend needs a host or path that can't be derived** (a plugin
   that fetches from an arbitrary URL). → It fails closed with the host named,
   and Group 0 records it. If it's common, a user allow key is added (C3).
-- **[Risk] macOS keychain denial breaks the installer instead of being
-  skipped.** → Group 0 measures pixi and mise with the security services
-  denied. If either hangs or aborts, its keychain use is disabled by setting
-  as well.
+- **[Measured] macOS keychain denial breaks mise's TLS.** pixi is unaffected.
+  mise keeps `SecurityServer` and `trustd`, and relies on linking no keychain
+  store (C2). → If a mise release adds a keychain credential source, it isn't
+  qualified until that source is disabled or denied.
 - **[Risk] A source build needs a compiler the environment doesn't declare**
   (`cargo:` without `rust`, a pixi sdist without a C compiler). → It fails
   inside the boundary, with the missing tool named. The host's `cc` is never

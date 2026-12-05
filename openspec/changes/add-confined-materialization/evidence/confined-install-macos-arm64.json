@@ -1,0 +1,157 @@
+{
+  "measured_on": "macOS 15 arm64, 2026-12-04 (Linux ARM64 not yet measured)",
+  "versions": {
+    "mise": "2026.11.12",
+    "pixi": "0.84.2"
+  },
+  "draft_policy": "Seatbelt: allow default; deny file-write* except the staging dir and /dev/{null,tty,fd}; deny file-read* of $HOME; deny network-outbound except the local logging CONNECT proxy; mach-lookup as noted. Broader than devcroft's deny-default policy: paths the real policy must grant are found in implementation, not here.",
+  "mise_install_locked": {
+    "http": {
+      "install_exit": 0,
+      "seconds": 0.6,
+      "hosts": [
+        "github.com:443",
+        "release-assets.githubusercontent.com:443"
+      ]
+    },
+    "core:go": {
+      "install_exit": 0,
+      "seconds": 11.5,
+      "hosts": [
+        "dl.google.com:443"
+      ]
+    },
+    "core:python": {
+      "install_exit": 0,
+      "seconds": 5.3,
+      "hosts": [
+        "github.com:443",
+        "release-assets.githubusercontent.com:443"
+      ]
+    },
+    "aqua": {
+      "install_exit": 0,
+      "seconds": 1.6,
+      "hosts": [
+        "github.com:443",
+        "release-assets.githubusercontent.com:443"
+      ]
+    },
+    "github": {
+      "install_exit": 0,
+      "seconds": 2.6,
+      "hosts": [
+        "github.com:443",
+        "release-assets.githubusercontent.com:443"
+      ]
+    },
+    "conda": {
+      "install_exit": 0,
+      "seconds": 0.3,
+      "hosts": [
+        "conda.anaconda.org:443"
+      ]
+    },
+    "ubi": {
+      "install_exit": 0,
+      "seconds": 1.5,
+      "hosts": [
+        "api.github.com:443",
+        "release-assets.githubusercontent.com:443"
+      ]
+    },
+    "spm": {
+      "install_exit": 1,
+      "seconds": 5.1,
+      "hosts": [
+        "api.github.com:443"
+      ],
+      "tail": "get a higher rate limit. Check out the documentation for more details.)\",\"documentation_url\":\"https://docs.github.com/rest/overview/resources-in-the-rest-api#rate-limiting\"}\n\nmise ERROR Version: 2026.11.12 macos-arm64 (2026-11-21)\nmise ERROR Run with --verbose or MISE_VERBOSE=1 for more information\n"
+    },
+    "npm": {
+      "install_exit": 0,
+      "seconds": 8.3,
+      "hosts": [
+        "nodejs.org:443",
+        "registry.npmjs.org:443"
+      ]
+    },
+    "pipx": {
+      "install_exit": 1,
+      "seconds": 3.0,
+      "hosts": [
+        "github.com:443",
+        "release-assets.githubusercontent.com:443"
+      ],
+      "tail": " lock`\nmise \u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588\u2588 2/2 \u00b7 installed 1 tool \u00b7 1 failed in 2.9s\nmise ERROR Failed to install pipx:black@24.10.0: pipx:black has no uv dependency graph; run `mise lock`\nmise ERROR Version: 2026.11.12 macos-arm64 (2026-11-21)\nmise ERROR Run with --verbose or MISE_VERBOSE=1 for more information\n"
+    },
+    "go": {
+      "install_exit": 0,
+      "seconds": 20.7,
+      "hosts": [
+        "dl.google.com:443",
+        "proxy.golang.org:443",
+        "sum.golang.org:443"
+      ]
+    },
+    "core:node": {
+      "install_exit": 0,
+      "seconds": 9.6,
+      "hosts": [
+        "nodejs.org:443"
+      ]
+    }
+  },
+  "mise_tls_vs_keychain_services (core:node install exit)": {
+    "no mach-lookup denied": 0,
+    "trustd denied": 1,
+    "SecurityServer/securityd denied": 1,
+    "secd + security.agent denied": 0,
+    "all four denied, SSL_CERT_FILE set": 1
+  },
+  "pixi_install_locked": {
+    "pixi-conda-sec-allowed": {
+      "install_exit": 0,
+      "seconds": 0.6,
+      "hosts": [
+        "conda.anaconda.org:443"
+      ],
+      "deny_security": false,
+      "auth_file": false
+    },
+    "pixi-conda-sec-denied": {
+      "install_exit": 0,
+      "seconds": 0.4,
+      "hosts": [
+        "conda.anaconda.org:443"
+      ],
+      "deny_security": true,
+      "auth_file": false
+    },
+    "pixi-pypi-sec-denied": {
+      "install_exit": 0,
+      "seconds": 7.7,
+      "hosts": [
+        "conda.anaconda.org:443",
+        "files.pythonhosted.org:443",
+        "github.com:443",
+        "pypi.org:443"
+      ],
+      "deny_security": true,
+      "auth_file": false
+    }
+  },
+  "credential_sources": {
+    "mise": "GITHUB_TOKEN/GH_TOKEN env, gh hosts.yml under HOME, netrc under HOME (netrc_file setting), an external `keyring` command for pypi indexes. No macOS keychain store linked (strings).",
+    "pixi": "links apple-native-keyring-store; RATTLER_AUTH_FILE; netrc. With the security services denied, installs still succeed (rustls TLS), so the keychain is unreachable."
+  },
+  "findings": [
+    "mise's TLS uses Security.framework: denying com.apple.SecurityServer or trustd breaks every download, and SSL_CERT_FILE does not help. Denying com.apple.secd is harmless.",
+    "pixi installs with every keychain service denied.",
+    "Hosts beyond lock URLs: release-assets.githubusercontent.com (GitHub release redirect), api.github.com (ubi:, spm:), registry.npmjs.org (npm:), proxy.golang.org and sum.golang.org (go:), pypi.org (pixi: build dependencies of editable and sdist packages, which the lock does not pin).",
+    "api.github.com unauthenticated is rate-limited to 60/h per IP; spm: failed on it during this run. A broker for api.github.com is needed in practice.",
+    "pipx: in locked mode requires a uv dependency graph in mise.lock; this lock had none. Whether a uv-produced lock makes pipx byte-pinned is open.",
+    "pixi git dependencies are cloned with the git command; the probe allowed the host's /usr/bin, devcroft's policy will not, so the environment must provide git.",
+    "Not measured: cargo: and gem: (need a rust or ruby toolchain), asdf: and vfox: installs."
+  ]
+}

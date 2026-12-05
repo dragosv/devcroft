@@ -53,8 +53,11 @@ sessions.
 ### Requirement: No stored credential reaches an installer
 The installer SHALL NOT be able to read a stored credential of the caller:
 not the caller's home, netrc or tool configuration, not credential variables
-from the caller's environment and, on macOS, not the keychain. That last one
-SHALL be enforced by denying the keychain services, not by environment. A
+from the caller's environment and, on macOS, not the keychain. For an
+installer that links a keychain store, the keychain SHALL be denied by the
+policy, not by environment. An installer whose TLS needs the security
+services SHALL be admitted only if it links no keychain store, as recorded
+for its qualified version. A
 host that needs authentication SHALL be served by a `[[credentials.broker]]`
 entry, whose header the materialization proxy injects without the installer
 holding the value.

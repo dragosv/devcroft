@@ -1,0 +1,33 @@
+{
+  "pixi": "0.84.2",
+  "lock_version": 7,
+  "measured_on": "macOS 15 arm64, 2026-12-04",
+  "kinds": {
+    "conda": {
+      "pin": "bytes",
+      "evidence": "34 packages, each url + sha256",
+      "hosts": [
+        "conda.anaconda.org"
+      ]
+    },
+    "pypi-wheel": {
+      "pin": "bytes",
+      "evidence": "8 wheels, each url + sha256",
+      "hosts": [
+        "files.pythonhosted.org"
+      ]
+    },
+    "pypi-git": {
+      "pin": "commit",
+      "evidence": "git+https URL with #<commit sha>, no sha256"
+    },
+    "pypi-path-editable": {
+      "pin": "project",
+      "evidence": "path ./, no hash: the project's own source (design C5)"
+    },
+    "pypi-sdist": {
+      "pin": "bytes (expected)",
+      "evidence": "not in this lock; to confirm with an sdist-only package"
+    }
+  }
+}

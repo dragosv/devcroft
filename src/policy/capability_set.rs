@@ -76,6 +76,10 @@ pub struct CapabilityPlan {
     /// build.
     #[serde(default)]
     pub unix_socket_bind: Vec<String>,
+    /// See [`CompiledPolicy::mach_lookup_deny`]. Skipped when empty, so
+    /// every plan but materialization's serializes as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mach_lookup_deny: Vec<String>,
     pub signal_mode: String,
 }
 
@@ -180,6 +184,11 @@ impl CompiledPolicy {
             network_proxy_port: self.network_proxy_port,
             unix_socket_bind: self
                 .unix_socket_bind
+                .iter()
+                .map(|a| a.value.clone())
+                .collect(),
+            mach_lookup_deny: self
+                .mach_lookup_deny
                 .iter()
                 .map(|a| a.value.clone())
                 .collect(),
@@ -289,6 +298,14 @@ impl CapabilityPlan {
                 &self.filesystem_write_except,
             )?;
             caps = protect_local_temp(caps, self.local_temp.as_deref())?;
+            // After everything the library generates, so the denial wins
+            // under Seatbelt's last-rule-wins evaluation.
+            for service in &self.mach_lookup_deny {
+                caps = caps.platform_rule(format!(
+                    "(deny mach-lookup (global-name \"{}\"))",
+                    seatbelt_escape(std::path::Path::new(service))
+                ))?;
+            }
         }
         self.apply_network_and_signal(caps)
     }
@@ -741,6 +758,32 @@ fn resolve(value: &str, project_root: &Path) -> (PathBuf, bool) {
 
 #[cfg(test)]
 mod tests {
+    /// `add-confined-materialization` C2: the keychain denial becomes one
+    /// Seatbelt rule per service, accepted by the library's rule validation
+    /// and placed after the rules it generates.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mach_lookup_denials_become_platform_rules() {
+        let (manifest, _) = crate::config::parse("[sandbox]\nname = \"m\"\n").unwrap();
+        let mut plan = crate::policy::compile(&manifest).to_capability_plan();
+        plan.mach_lookup_deny = vec!["com.apple.secd".into(), "com.apple.SecurityServer".into()];
+        let caps = plan
+            .to_capability_set(std::path::Path::new("/tmp"))
+            .unwrap();
+        let rules = caps.platform_rules();
+        let position = |r: &str| rules.iter().position(|x| x == r);
+        let secd = position("(deny mach-lookup (global-name \"com.apple.secd\"))");
+        let server = position("(deny mach-lookup (global-name \"com.apple.SecurityServer\"))");
+        assert!(secd.is_some() && server.is_some(), "{rules:#?}");
+        assert!(
+            rules
+                .iter()
+                .position(|r| r == "(deny process-exec*)")
+                .is_some_and(|exec| exec < secd.unwrap()),
+            "{rules:#?}"
+        );
+    }
+
     /// `add-mise-provider` M4: a write grant above or inside the shared
     /// artifact store is refused; a read grant and a disjoint write are not.
     #[test]

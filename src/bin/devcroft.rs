@@ -1055,6 +1055,7 @@ fn bind_probe_main(args: &[String]) -> i32 {
         network_proxy_port: None,
         // This probe is about TCP port binding; it creates no unix sockets.
         unix_socket_bind: Vec::new(),
+        mach_lookup_deny: Vec::new(),
         // The only value `to_capability_set` accepts; anything else
         // panics there rather than silently meaning something.
         signal_mode: "isolated".to_string(),

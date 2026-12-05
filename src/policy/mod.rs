@@ -187,6 +187,15 @@ pub enum Origin {
     /// started with (`add-own-userland`): the directory of links to the
     /// runtime's utilities. Never from a manifest or a provider.
     Runtime(u32),
+    /// A grant or host of the confined materialization context
+    /// (`add-confined-materialization` C3): a host named by the lock
+    /// (`materialization:<provider>`), or one a backend is measured to
+    /// need beyond it (`materialization:<provider>:<backend>`). Never from
+    /// a manifest, and never reaches a session.
+    Materialization {
+        provider: &'static str,
+        backend: Option<&'static str>,
+    },
 }
 
 /// Serialized as its displayed form (`manifest:filesystem.allow`,
@@ -225,8 +234,21 @@ impl<'de> serde::Deserialize<'de> for Origin {
                 (Some(key), _, _) => Ok(Origin::Manifest(leak(key))),
                 (_, Some(name), _) => Ok(Origin::Provider(leak(name))),
                 (_, _, Some(name)) => Ok(Origin::Tools(leak(name))),
-                _ => match t.strip_prefix("runtime:gen-").map(str::parse) {
-                    Some(Ok(generation)) => Ok(Origin::Runtime(generation)),
+                _ => match (
+                    t.strip_prefix("runtime:gen-").map(str::parse),
+                    t.strip_prefix("materialization:"),
+                ) {
+                    (Some(Ok(generation)), _) => Ok(Origin::Runtime(generation)),
+                    (_, Some(rest)) if !rest.is_empty() => {
+                        let (provider, backend) = match rest.split_once(':') {
+                            Some((p, b)) => (p, Some(leak(b))),
+                            None => (rest, None),
+                        };
+                        Ok(Origin::Materialization {
+                            provider: leak(provider),
+                            backend,
+                        })
+                    }
                     _ => Err(serde::de::Error::custom(format!("unknown origin {t:?}"))),
                 },
             },
@@ -252,6 +274,14 @@ impl std::fmt::Display for Origin {
             Origin::Tools(provider) => write!(f, "tools:{provider}"),
             Origin::CredentialBroker => write!(f, "credential:broker"),
             Origin::Runtime(generation) => write!(f, "runtime:gen-{generation}"),
+            Origin::Materialization {
+                provider,
+                backend: None,
+            } => write!(f, "materialization:{provider}"),
+            Origin::Materialization {
+                provider,
+                backend: Some(backend),
+            } => write!(f, "materialization:{provider}:{backend}"),
         }
     }
 }
@@ -376,6 +406,15 @@ pub struct CompiledPolicy {
     /// as it did before brokering existed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub credentials_broker: Vec<AnnotatedValue>,
+    /// macOS services this context may not look up (`mach-lookup`), so a
+    /// process that links a keychain store cannot reach the keychain
+    /// (`add-confined-materialization` C2). Only the materialization
+    /// context sets it; Linux has no counterpart and ignores it, but it is
+    /// rendered on both, like `unix_socket_bind`.
+    ///
+    /// Skipped when empty, so every other policy serializes as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mach_lookup_deny: Vec<AnnotatedValue>,
     /// The backend setting `extends: "default"` used to supply implicitly
     /// under the exec-based process tier — see `SIGNAL_MODE`. Still
     /// meaningful under `use-nono-library`: `CapabilitySet::set_signal_mode`
@@ -513,10 +552,70 @@ pub fn compile(manifest: &Manifest) -> CompiledPolicy {
         filesystem_write_deny: Vec::new(),
         filesystem_write_except: Vec::new(),
         credentials_broker: Vec::new(),
+        mach_lookup_deny: Vec::new(),
         signal_mode: SIGNAL_MODE,
         base_runtime: None,
         sandbox_identity: None,
     }
+}
+
+/// Which macOS keychain services the materialization context denies
+/// (`add-confined-materialization` C2, measured in its
+/// `evidence/confined-install-macos-arm64.json`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeychainDenial {
+    /// Every keychain service. For an installer that links a keychain store
+    /// and checks certificates without them (pixi).
+    All,
+    /// Only the data-protection keychain and the security agent. For an
+    /// installer whose TLS needs `SecurityServer` and `trustd`, admitted
+    /// only because it links no keychain store (mise).
+    DataProtectionOnly,
+}
+
+impl KeychainDenial {
+    /// The `mach-lookup` global names denied.
+    pub fn services(self) -> &'static [&'static str] {
+        match self {
+            KeychainDenial::All => &[
+                "com.apple.SecurityServer",
+                "com.apple.securityd",
+                "com.apple.secd",
+                "com.apple.security.agent",
+            ],
+            KeychainDenial::DataProtectionOnly => &["com.apple.secd", "com.apple.security.agent"],
+        }
+    }
+}
+
+/// Everything [`CompiledPolicy::for_materialization`] grants beyond the
+/// baseline. Absolute paths and bare host names, all decided by `up`.
+#[derive(Debug, Clone)]
+pub struct MaterializationGrants {
+    pub provider: &'static str,
+    /// The object being built: the only directory written, with the
+    /// installer's isolated `HOME`, cache and state inside it.
+    pub staging: String,
+    /// Its scoped temporary directory.
+    pub temp: String,
+    /// The staged byte copies of the project's inputs.
+    pub inputs: Vec<String>,
+    /// The provider binary, resolved and recorded at `up`.
+    pub installer: String,
+    /// devcroft's runtime directory, with its generation.
+    pub runtime: Option<(u32, String)>,
+    /// The host loader and libc family the installer and what it runs need.
+    pub host_libraries: Vec<String>,
+    /// The project directory, read-only, only when the lock has editable or
+    /// path dependencies (C5).
+    pub project_read: Option<String>,
+    /// Hosts named by URLs in the selected lock entries.
+    pub lock_hosts: Vec<String>,
+    /// Hosts a backend is measured to need beyond the lock, with the backend.
+    pub backend_hosts: Vec<(&'static str, String)>,
+    /// Hosts a `[[credentials.broker]]` entry the lock needs covers.
+    pub broker_hosts: Vec<String>,
+    pub keychain: KeychainDenial,
 }
 
 impl CompiledPolicy {
@@ -697,6 +796,107 @@ impl CompiledPolicy {
             // gets no routes for it).
             credentials_broker: Vec::new(),
             ..self.clone()
+        }
+    }
+
+    /// The confined materialization context's policy
+    /// (`add-confined-materialization` C1–C3): this policy's baseline rules
+    /// only, so its denials still win, plus exactly what installing needs.
+    /// Nothing the manifest, the provider's runtime grants or the tooling
+    /// layer granted the sandbox is carried over. Network is blocked except
+    /// the derived hosts, reachable only through a proxy of its own
+    /// (`with_proxy_port` once one runs). No listener ports, allocations or
+    /// write denials: those belong to the sandbox, not to its installer.
+    pub fn for_materialization(&self, grants: &MaterializationGrants) -> CompiledPolicy {
+        let baseline = |list: &[AnnotatedValue]| -> Vec<AnnotatedValue> {
+            list.iter()
+                .filter(|a| a.origin == Origin::Baseline)
+                .cloned()
+                .collect()
+        };
+        let provider = grants.provider;
+        let ours = Origin::Materialization {
+            provider,
+            backend: None,
+        };
+        let mut filesystem_allow = baseline(&self.filesystem_allow);
+        filesystem_allow.push(AnnotatedValue::new(grants.staging.clone(), ours.clone()));
+        filesystem_allow.push(AnnotatedValue::new(grants.temp.clone(), ours.clone()));
+
+        let mut filesystem_read = baseline(&self.filesystem_read);
+        filesystem_read.extend(
+            grants
+                .inputs
+                .iter()
+                .map(|p| AnnotatedValue::new(p.clone(), ours.clone())),
+        );
+        filesystem_read.push(AnnotatedValue::new(
+            grants.installer.clone(),
+            Origin::Provider(provider),
+        ));
+        if let Some((generation, dir)) = &grants.runtime {
+            filesystem_read.push(AnnotatedValue::new(
+                dir.clone(),
+                Origin::Runtime(*generation),
+            ));
+        }
+        filesystem_read.extend(
+            grants
+                .host_libraries
+                .iter()
+                .map(|p| AnnotatedValue::new(p.clone(), Origin::Provider(provider))),
+        );
+        if let Some(project) = &grants.project_read {
+            filesystem_read.push(AnnotatedValue::new(project.clone(), ours.clone()));
+        }
+
+        let mut network_allow_domain: Vec<AnnotatedValue> = Vec::new();
+        let mut allow = |host: &str, origin: Origin| {
+            if !network_allow_domain.iter().any(|a| a.value == host) {
+                network_allow_domain.push(AnnotatedValue::new(host, origin));
+            }
+        };
+        for host in &grants.lock_hosts {
+            allow(host, ours.clone());
+        }
+        for (backend, host) in &grants.backend_hosts {
+            allow(
+                host,
+                Origin::Materialization {
+                    provider,
+                    backend: Some(backend),
+                },
+            );
+        }
+        for host in &grants.broker_hosts {
+            allow(host, Origin::CredentialBroker);
+        }
+
+        CompiledPolicy {
+            sandbox_name: self.sandbox_name.clone(),
+            filesystem_allow,
+            filesystem_read,
+            filesystem_deny: baseline(&self.filesystem_deny),
+            local_temp: None,
+            filesystem_write_deny: Vec::new(),
+            filesystem_write_except: Vec::new(),
+            network_block: true,
+            network_allow_domain,
+            network_ports: Vec::new(),
+            network_loopback_any: false,
+            allocations: Vec::new(),
+            network_proxy_port: None,
+            unix_socket_bind: Vec::new(),
+            credentials_broker: Vec::new(),
+            mach_lookup_deny: grants
+                .keychain
+                .services()
+                .iter()
+                .map(|s| AnnotatedValue::new(*s, ours.clone()))
+                .collect(),
+            signal_mode: self.signal_mode,
+            sandbox_identity: None,
+            base_runtime: None,
         }
     }
 
@@ -1282,5 +1482,166 @@ mod tests {
         // this is the one collision a fresh namespace does not rule out.
         assert!(compiled.proxy_port_collides_with_declared_ports(5432));
         assert!(!compiled.proxy_port_collides_with_declared_ports(41234));
+    }
+
+    fn materialization_grants(keychain: KeychainDenial) -> MaterializationGrants {
+        MaterializationGrants {
+            provider: "pixi",
+            staging: "/store/pixi/.staging/obj".into(),
+            temp: "/store/pixi/.staging/obj.tmp".into(),
+            inputs: vec!["/store/pixi/.staging/obj.inputs".into()],
+            installer: "/opt/bin/pixi".into(),
+            runtime: Some((3, "/rt/gen-3".into())),
+            host_libraries: vec!["/usr/lib/libSystem.B.dylib".into()],
+            project_read: None,
+            lock_hosts: vec!["conda.anaconda.org".into(), "files.pythonhosted.org".into()],
+            backend_hosts: vec![
+                ("pypi", "pypi.org".into()),
+                ("pypi", "files.pythonhosted.org".into()),
+            ],
+            broker_hosts: vec!["private.example".into()],
+            keychain,
+        }
+    }
+
+    /// `add-confined-materialization` C2: the installer gets the baseline and
+    /// what installing needs, and nothing the manifest granted the sandbox.
+    #[test]
+    fn materialization_keeps_the_baseline_and_drops_every_sandbox_grant() {
+        let (manifest, _) = crate::config::parse(
+            "[sandbox]\nname = \"m\"\n[env]\nprovider = \"pixi\"\n\
+             [filesystem]\nallow = [\".\"]\nread = [\"/opt/data\"]\n\
+             [network]\ndefault = \"deny\"\nallow = [\"api.example.com\"]\nports = [5432]\n",
+        )
+        .unwrap();
+        let runtime = compile(&manifest).with_provider_grants("pixi", &["/store/obj".to_owned()]);
+        let m = runtime.for_materialization(&materialization_grants(KeychainDenial::All));
+
+        let all = || {
+            m.filesystem_allow
+                .iter()
+                .chain(&m.filesystem_read)
+                .chain(&m.network_allow_domain)
+        };
+        assert!(
+            !all().any(|a| matches!(a.origin, Origin::Manifest(_))),
+            "a manifest grant reached materialization: {m:#?}"
+        );
+        assert!(!m.filesystem_read.iter().any(|a| a.value == "/store/obj"));
+
+        let writable: Vec<&str> = m
+            .filesystem_allow
+            .iter()
+            .filter(|a| a.origin != Origin::Baseline)
+            .map(|a| a.value.as_str())
+            .collect();
+        assert_eq!(
+            writable,
+            ["/store/pixi/.staging/obj", "/store/pixi/.staging/obj.tmp"]
+        );
+        // Baseline denials still win.
+        assert!(
+            m.filesystem_deny
+                .iter()
+                .any(|d| d.value == "~/.ssh" && d.origin == Origin::Baseline)
+        );
+        assert!(m.network_block);
+        assert!(m.network_ports.is_empty() && m.allocations.is_empty());
+        assert!(m.filesystem_write_deny.is_empty());
+        assert!(
+            m.filesystem_read
+                .iter()
+                .any(|a| a.value == "/opt/bin/pixi" && a.origin == Origin::Provider("pixi"))
+        );
+        assert!(
+            m.filesystem_read
+                .iter()
+                .any(|a| a.value == "/rt/gen-3" && a.origin == Origin::Runtime(3))
+        );
+    }
+
+    #[test]
+    fn materialization_hosts_carry_where_they_came_from_once_each() {
+        let runtime = compile(&crate::config::parse("[sandbox]\nname = \"m\"\n").unwrap().0);
+        let m = runtime.for_materialization(&materialization_grants(KeychainDenial::All));
+        let hosts: Vec<(String, String)> = m
+            .network_allow_domain
+            .iter()
+            .map(|a| (a.value.clone(), a.origin.to_string()))
+            .collect();
+        assert_eq!(
+            hosts,
+            [
+                ("conda.anaconda.org".into(), "materialization:pixi".into()),
+                (
+                    "files.pythonhosted.org".into(),
+                    "materialization:pixi".into()
+                ),
+                ("pypi.org".into(), "materialization:pixi:pypi".into()),
+                ("private.example".into(), "credential:broker".into()),
+            ]
+        );
+        assert!(m.wants_egress_proxy());
+    }
+
+    #[test]
+    fn materialization_reads_the_project_only_when_asked() {
+        let runtime = compile(&crate::config::parse("[sandbox]\nname = \"m\"\n").unwrap().0);
+        let mut grants = materialization_grants(KeychainDenial::All);
+        let without = runtime.for_materialization(&grants);
+        assert!(!without.filesystem_read.iter().any(|a| a.value == "/work/p"));
+        grants.project_read = Some("/work/p".into());
+        let with = runtime.for_materialization(&grants);
+        assert!(with.filesystem_read.iter().any(|a| a.value == "/work/p"));
+        assert!(!with.filesystem_allow.iter().any(|a| a.value == "/work/p"));
+    }
+
+    /// C2, measured: pixi gets every keychain service denied, mise only the
+    /// two its TLS does not need. Carried into the plan the backend gets,
+    /// and absent from every other plan's serialization.
+    #[test]
+    fn keychain_denial_reaches_the_plan_and_only_materialization_has_one() {
+        let runtime = compile(&crate::config::parse("[sandbox]\nname = \"m\"\n").unwrap().0);
+        let pixi = runtime
+            .for_materialization(&materialization_grants(KeychainDenial::All))
+            .to_capability_plan();
+        assert!(
+            pixi.mach_lookup_deny
+                .contains(&"com.apple.SecurityServer".to_owned())
+        );
+        let mise = runtime
+            .for_materialization(&materialization_grants(KeychainDenial::DataProtectionOnly))
+            .to_capability_plan();
+        assert_eq!(
+            mise.mach_lookup_deny,
+            ["com.apple.secd", "com.apple.security.agent"]
+        );
+        assert!(
+            !mise
+                .mach_lookup_deny
+                .contains(&"com.apple.trustd".to_owned())
+        );
+
+        let plain = serde_json::to_string(&runtime.to_capability_plan()).unwrap();
+        assert!(!plain.contains("mach_lookup_deny"), "{plain}");
+    }
+
+    #[test]
+    fn materialization_origins_round_trip() {
+        for origin in [
+            Origin::Materialization {
+                provider: "mise",
+                backend: None,
+            },
+            Origin::Materialization {
+                provider: "mise",
+                backend: Some("go"),
+            },
+        ] {
+            let text = serde_json::to_string(&origin).unwrap();
+            let back: Origin = serde_json::from_str(&text).unwrap();
+            assert_eq!(back, origin, "{text}");
+        }
+        assert!(serde_json::from_str::<Origin>("\"materialization:\"").is_err());
     }
 }

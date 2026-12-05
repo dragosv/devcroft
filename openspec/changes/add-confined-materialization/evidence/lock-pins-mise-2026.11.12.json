@@ -1,0 +1,236 @@
+{
+  "mise": "2026.11.12 macos-arm64",
+  "platforms_locked": [
+    "macos-arm64",
+    "linux-arm64"
+  ],
+  "measured_on": "macOS 15 arm64, 2026-12-04",
+  "backends": {
+    "core:node": {
+      "exit": 0,
+      "backend": "core:node",
+      "version": "22.11.0",
+      "platforms": {
+        "linux-arm64": [
+          "checksum",
+          "url"
+        ],
+        "macos-arm64": [
+          "checksum",
+          "url"
+        ]
+      },
+      "hosts": [
+        "nodejs.org"
+      ],
+      "pin": "bytes"
+    },
+    "core:go": {
+      "exit": 0,
+      "backend": "core:go",
+      "version": "1.23.4",
+      "platforms": {
+        "linux-arm64": [
+          "checksum",
+          "url"
+        ],
+        "macos-arm64": [
+          "checksum",
+          "url"
+        ]
+      },
+      "hosts": [
+        "dl.google.com"
+      ],
+      "pin": "bytes"
+    },
+    "aqua": {
+      "exit": 0,
+      "backend": "aqua:BurntSushi/ripgrep",
+      "version": "14.1.1",
+      "platforms": {
+        "linux-arm64": [
+          "checksum",
+          "url",
+          "url_api"
+        ],
+        "macos-arm64": [
+          "checksum",
+          "url",
+          "url_api"
+        ]
+      },
+      "hosts": [
+        "github.com"
+      ],
+      "pin": "bytes"
+    },
+    "ubi": {
+      "exit": 0,
+      "backend": "ubi:sharkdp/fd",
+      "version": "10.2.0",
+      "platforms": {},
+      "hosts": [],
+      "pin": "version"
+    },
+    "conda": {
+      "exit": 0,
+      "backend": "conda:jq",
+      "version": "1.7.1",
+      "platforms": {
+        "linux-arm64": [
+          "checksum",
+          "conda_deps",
+          "url"
+        ],
+        "macos-arm64": [
+          "checksum",
+          "conda_deps",
+          "url"
+        ]
+      },
+      "hosts": [
+        "conda.anaconda.org"
+      ],
+      "pin": "bytes"
+    },
+    "registry-bare": {
+      "exit": 0,
+      "backend": "aqua:BurntSushi/ripgrep",
+      "version": "14.1.1",
+      "platforms": {
+        "linux-arm64": [
+          "checksum",
+          "url",
+          "url_api"
+        ],
+        "macos-arm64": [
+          "checksum",
+          "url",
+          "url_api"
+        ]
+      },
+      "hosts": [
+        "github.com"
+      ],
+      "pin": "bytes"
+    },
+    "cargo": {
+      "exit": 0,
+      "backend": "cargo:hyperfine",
+      "version": "1.19.0",
+      "platforms": {},
+      "hosts": [],
+      "pin": "version"
+    },
+    "npm": {
+      "exit": 0,
+      "backend": "npm:prettier",
+      "version": "3.3.3",
+      "platforms": {},
+      "hosts": [],
+      "pin": "version"
+    },
+    "pipx": {
+      "exit": 0,
+      "backend": "pipx:black",
+      "version": "24.10.0",
+      "platforms": {},
+      "hosts": [],
+      "pin": "version"
+    },
+    "go": {
+      "exit": 0,
+      "backend": "go:github.com/rakyll/hey",
+      "version": "0.1.4",
+      "platforms": {},
+      "hosts": [],
+      "pin": "version"
+    },
+    "gem": {
+      "exit": 0,
+      "backend": "gem:rake",
+      "version": "13.2.1",
+      "platforms": {},
+      "hosts": [],
+      "pin": "version"
+    },
+    "asdf": {
+      "exit": 0,
+      "backend": "asdf:mise-plugins/mise-shellcheck",
+      "version": "0.10.0",
+      "platforms": {},
+      "hosts": [],
+      "pin": "version"
+    },
+    "core:python": {
+      "exit": 0,
+      "backend": "core:python",
+      "version": "3.13.1",
+      "platforms": {
+        "linux-arm64": [
+          "checksum",
+          "url"
+        ],
+        "macos-arm64": [
+          "checksum",
+          "url"
+        ]
+      },
+      "hosts": [
+        "github.com"
+      ],
+      "note": "3.13.1; lock needs MISE_PYTHON_GITHUB_ATTESTATIONS=false (3.12.7 and 3.13.1 have no attestation for linux-arm64)",
+      "pin": "bytes"
+    },
+    "github": {
+      "exit": 0,
+      "backend": "github:cli/cli",
+      "version": "2.62.0",
+      "platforms": {
+        "linux-arm64": [
+          "checksum",
+          "url",
+          "url_api"
+        ],
+        "macos-arm64": [
+          "checksum",
+          "url",
+          "url_api"
+        ]
+      },
+      "hosts": [
+        "github.com"
+      ],
+      "note": "github:cli/cli 2.62.0; lock needs github.github_attestations=false and github.slsa=false (lock-time provenance verification failed). jq 1.7.1 failed earlier because its tags are jq-1.7.1",
+      "pin": "bytes"
+    },
+    "spm": {
+      "exit": 0,
+      "backend": "spm:nicklockwood/SwiftFormat",
+      "version": "0.55.3",
+      "platforms": {
+        "linux-arm64": [
+          "checksum",
+          "url",
+          "url_api"
+        ],
+        "macos-arm64": [
+          "checksum",
+          "url",
+          "url_api"
+        ]
+      },
+      "hosts": [
+        "github.com"
+      ],
+      "pin": "bytes"
+    },
+    "vfox": {
+      "exit": 1,
+      "lock": "none",
+      "note": "unmeasured: vfox-nodejs and vfox-golang failed to load hooks/metadata.lua in mise's safe Lua mode",
+      "pin": "unmeasured"
+    }
+  }
+}

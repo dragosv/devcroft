@@ -120,6 +120,9 @@ only `manifest:<key>`. devcroft writes the others:
 | `tools:<provider>` | The user's tooling layer |
 | `identity` | The `/etc/passwd`, `/etc/group` and `/etc/hosts` devcroft writes into the view (`fleet::mount::Identity`); the view's `/bin` and `/usr/bin` links need no rule, because their targets have one |
 | `runtime:gen-N` | devcroft's own utility directory (`add-own-userland`) |
+| `credential:broker` | A host the egress proxy injects a brokered credential for (`[[credentials.broker]]` in the user configuration) |
+| `materialization:<provider>` | In the materialization context only: the staging directory, staged inputs, a host named by the lock, and the denied macOS keychain services (`add-confined-materialization`) |
+| `materialization:<provider>:<backend>` | In the materialization context only: a host that backend is measured to need beyond the lock |
 
 The base-runtime record beside the policy has its own provenance kinds, among
 them `runtime:gen-N` and `native:<provider>`. The latter exists only for a
