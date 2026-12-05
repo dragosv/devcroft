@@ -9,7 +9,7 @@ macOS ARM64 was measured on 2026-12-04, in `evidence/lock-pins-*.json` and `evid
 ## 1. Confined materialization
 
 - [x] 1.1 Add `policy.for_materialization()` with the C2 filesystem grants, the C3 host list and the keychain denial on macOS. Give every rule an origin, and add `materialization:<provider>` and `materialization:<provider>:<backend>` to the origin table in `docs/invariants.md`.
-- [ ] 1.2 Add the `__materialize` process: a re-exec that applies the plan with `self_restrict`, relays egress to a proxy started for it (with `strict_connect_auth` and `strict_filter` set), and runs the installer with an allowlisted environment.
+- [x] 1.2 Add the `__materialize` process: a re-exec that applies the plan with `self_restrict`, relays egress to a proxy started for it (with `strict_connect_auth` and `strict_filter` set), and runs the installer with an allowlisted environment. (`src/lifecycle/materialize.rs`; `tests/materialize_confined.rs` passes on macOS ARM64 and Linux ARM64. An environment variable that names a credential, or a URL with userinfo, is refused before anything runs. Unused by a default build until 2.1 and 3.1.)
 - [ ] 1.3 Inject `[[credentials.broker]]` headers in the materialization proxy for the hosts the lock needs. Log authentication failures as `requested=`.
 - [ ] 1.4 Add host-side sealing (C4) in `src/provider/artifacts.rs`: verify, remove write permission, record the digest, and rename atomically under the store lock. Remove a failed staging directory.
 - [ ] 1.5 Reuse `src/lifecycle/attribution.rs` for materialization failures (layer `provider`, exit 3, refused paths and hosts named, pointing to `devcroft logs`).

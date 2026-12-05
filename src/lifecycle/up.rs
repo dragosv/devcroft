@@ -2969,24 +2969,25 @@ fn refuse_loopback_any_without_own_namespace(
 /// Where a sandboxed process `up` spawns is confined before it execs: its
 /// own mount namespace and view, and its network namespace, when the host
 /// has them (`spawn_keeper`'s comments give the order and why it matters).
-/// Shared by the keeper and the provisioning process, which differ only in
+/// Shared by the keeper, the provisioning process and the materialization
+/// process (`super::materialize`), which differ only in
 /// the plan they apply to themselves after exec.
-struct Confinement {
-    isolate_filesystem: bool,
-    isolate_network: bool,
+pub(crate) struct Confinement {
+    pub(crate) isolate_filesystem: bool,
+    pub(crate) isolate_network: bool,
     /// `network.loopback = "any"`: refuse to exec unless the new network
     /// namespace has no route out (`allow-loopback-ephemeral-ports` L3),
     /// since that is the only boundary such a sandbox has on TCP.
-    require_route_less: bool,
-    mount_root: PathBuf,
-    mount_grants: Vec<policy::ResolvedGrant>,
-    proxy_socket_for_view: Option<PathBuf>,
-    project_root: PathBuf,
-    identity: Option<crate::fleet::mount::Identity>,
-    runtime_view: crate::runtime::namespace::RuntimeView,
+    pub(crate) require_route_less: bool,
+    pub(crate) mount_root: PathBuf,
+    pub(crate) mount_grants: Vec<policy::ResolvedGrant>,
+    pub(crate) proxy_socket_for_view: Option<PathBuf>,
+    pub(crate) project_root: PathBuf,
+    pub(crate) identity: Option<crate::fleet::mount::Identity>,
+    pub(crate) runtime_view: crate::runtime::namespace::RuntimeView,
 }
 
-fn confine_on_exec(cmd: &mut Command, c: Confinement) {
+pub(crate) fn confine_on_exec(cmd: &mut Command, c: Confinement) {
     let Confinement {
         isolate_filesystem,
         isolate_network,
@@ -3171,7 +3172,7 @@ fn refuse_package_manager_authority(grants: &[policy::ResolvedGrant]) -> Result<
 /// filter arguments. `DEVCROFT_KEEPER_EXE` lets the integration test
 /// (`tests/lifecycle_up.rs`, via `CARGO_BIN_EXE_devcroft`) point this at
 /// the real built binary instead; production code never sets it.
-fn keeper_exe() -> io::Result<PathBuf> {
+pub(crate) fn keeper_exe() -> io::Result<PathBuf> {
     if let Ok(path) = std::env::var("DEVCROFT_KEEPER_EXE") {
         return Ok(PathBuf::from(path));
     }

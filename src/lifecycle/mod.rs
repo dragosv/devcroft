@@ -10,6 +10,11 @@
 /// and reaches this through the library like any other consumer.
 pub(crate) mod attribution;
 pub mod hooks;
+// `pub(crate)`: the artifact providers run their installers through it.
+// Unused by a default build until they do (`add-confined-materialization`
+// 2.1 and 3.1); the test seam uses it meanwhile.
+#[cfg_attr(not(feature = "test-support"), allow(dead_code))]
+pub(crate) mod materialize;
 pub mod ports;
 mod state;
 // `pub(crate)` for the same reason `up` is: `test_support` re-exports one
@@ -23,6 +28,9 @@ mod terminate;
 pub(crate) mod up;
 
 pub use hooks::HookError;
+pub use materialize::{
+    ENTRY as MATERIALIZE_ENTRY, Installer, REQUEST_ENV as MATERIALIZE_REQUEST_ENV,
+};
 pub(crate) use state::recorded_artifact_objects;
 pub use state::{
     Allocation, Health, Meta, StatePaths, ToolsRecord, client_key_paths, fleet_state_dir, health,

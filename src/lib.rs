@@ -60,6 +60,9 @@ pub mod trust_store;
 #[cfg(feature = "test-support")]
 #[doc(hidden)]
 pub mod test_support {
+    pub use crate::lifecycle::materialize::{
+        TestPaths as MaterializePaths, run_for_test as materialize,
+    };
     pub use crate::lifecycle::status::status_with_provider;
     pub use crate::lifecycle::up::up_with_provider;
     pub use crate::provider::ProviderEntry;

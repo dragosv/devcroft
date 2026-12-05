@@ -850,6 +850,16 @@ impl CompiledPolicy {
             filesystem_read.push(AnnotatedValue::new(project.clone(), ours.clone()));
         }
 
+        // Every credential path, including one the manifest granted the
+        // sandbox: `compile` leaves those out of its baseline, and that grant
+        // is the sandbox's, never the installer's.
+        let mut filesystem_deny = baseline(&self.filesystem_deny);
+        for sensitive in SENSITIVE_PATHS {
+            if !filesystem_deny.iter().any(|d| d.value == *sensitive) {
+                filesystem_deny.push(AnnotatedValue::new(*sensitive, Origin::Baseline));
+            }
+        }
+
         let mut network_allow_domain: Vec<AnnotatedValue> = Vec::new();
         let mut allow = |host: &str, origin: Origin| {
             if !network_allow_domain.iter().any(|a| a.value == host) {
@@ -876,7 +886,7 @@ impl CompiledPolicy {
             sandbox_name: self.sandbox_name.clone(),
             filesystem_allow,
             filesystem_read,
-            filesystem_deny: baseline(&self.filesystem_deny),
+            filesystem_deny,
             local_temp: None,
             filesystem_write_deny: Vec::new(),
             filesystem_write_except: Vec::new(),
@@ -1558,6 +1568,26 @@ mod tests {
                 .iter()
                 .any(|a| a.value == "/rt/gen-3" && a.origin == Origin::Runtime(3))
         );
+    }
+
+    #[test]
+    fn materialization_denies_a_credential_path_the_manifest_granted() {
+        let (manifest, _) =
+            crate::config::parse("[sandbox]\nname = \"m\"\n[filesystem]\nread = [\"~/.ssh\"]\n")
+                .unwrap();
+        let runtime = compile(&manifest);
+        assert!(!runtime.filesystem_deny.iter().any(|d| d.value == "~/.ssh"));
+        let m = runtime.for_materialization(&materialization_grants(KeychainDenial::All));
+        for sensitive in SENSITIVE_PATHS {
+            assert!(
+                m.filesystem_deny
+                    .iter()
+                    .any(|d| d.value == *sensitive && d.origin == Origin::Baseline),
+                "{sensitive} is not denied: {:#?}",
+                m.filesystem_deny
+            );
+        }
+        assert!(!m.filesystem_read.iter().any(|r| r.value == "~/.ssh"));
     }
 
     #[test]

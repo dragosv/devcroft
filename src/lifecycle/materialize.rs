@@ -1,0 +1,366 @@
+//! Confined materialization (`add-confined-materialization` C1): an
+//! artifact provider's installer runs in a process of its own, `__materialize`,
+//! which applies the materialization policy to itself before it starts the
+//! installer, and reaches the network only through a proxy started for it.
+//!
+//! Built like provisioning (`up::run_provisioning`), with its own authority:
+//! the installer writes the object being built and nothing else, while the
+//! activation script later runs against the finished object and writes
+//! nothing to the store. So the policy is never the provisioning one
+//! ([`crate::policy::CompiledPolicy::for_materialization`]).
+//!
+//! The order is the provisioning process's, for the same reasons: the relay
+//! listener is bound before restriction (listener-before-restriction), `HOME`
+//! is the host's while the plan's `~/…` denials resolve, and the installer
+//! gets exactly the environment it was handed, never this process's.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus, Stdio};
+
+use serde::{Deserialize, Serialize};
+
+use crate::policy::CompiledPolicy;
+
+use super::up::{Confinement, confine_on_exec};
+
+/// The hidden subcommand the materialization process runs as.
+pub const ENTRY: &str = "__materialize";
+
+/// The variable that hands the process its [`Installer`], as JSON.
+pub const REQUEST_ENV: &str = "DEVCROFT_MATERIALIZE";
+
+/// What the materialization process runs once it is restricted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Installer {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    /// The installer's whole environment. Nothing of the materialization
+    /// process's own reaches it.
+    pub env: BTreeMap<String, String>,
+}
+
+/// One confined installation, as the provider decided it.
+pub(crate) struct Request<'a> {
+    /// devcroft's own binary, which runs [`ENTRY`].
+    pub exe: &'a Path,
+    /// [`CompiledPolicy::for_materialization`]'s answer. The proxy's port is
+    /// folded in here, once the proxy runs.
+    pub policy: CompiledPolicy,
+    /// `env` is the provider's allowlist; [`run`] adds the proxy and
+    /// `TMPDIR`, and refuses anything that names a credential.
+    pub installer: Installer,
+    /// The object being built: the installer's working directory.
+    pub staging: &'a Path,
+    /// Its scoped temporary directory, granted by the policy.
+    pub temp: &'a Path,
+    /// Where the installer's output goes, appended.
+    pub log: &'a Path,
+    /// The materialization proxy's audit log.
+    pub egress_log: &'a Path,
+    /// The proxy's Unix socket. Its directory must be private to the caller.
+    pub proxy_socket: &'a Path,
+    /// Scratch for the Linux mount view.
+    pub mount_root: &'a Path,
+}
+
+/// How an installation ended.
+#[derive(Debug)]
+pub(crate) struct Finished {
+    pub status: ExitStatus,
+    /// The policy the process applied, with the proxy's port, for
+    /// attributing a failure to it.
+    pub policy: CompiledPolicy,
+}
+
+/// Runs the installer confined and waits for it.
+pub(crate) fn run(req: Request<'_>) -> io::Result<Finished> {
+    let Request {
+        exe,
+        policy,
+        installer,
+        staging,
+        temp,
+        log,
+        egress_log,
+        proxy_socket,
+        mount_root,
+    } = req;
+    let mut env = installer.env;
+    refuse_credentials(&env)?;
+    for key in PROXY_KEYS {
+        env.remove(*key);
+    }
+    env.insert("TMPDIR".into(), temp.to_string_lossy().into_owned());
+    env.entry("HOME".into())
+        .or_insert_with(|| staging.join("home").to_string_lossy().into_owned());
+
+    let (isolate_filesystem, isolate_network) = isolation(exe)?;
+
+    let allow: Vec<String> = policy
+        .network_allow_domain
+        .iter()
+        .map(|a| a.value.clone())
+        .collect();
+    let proxy = if allow.is_empty() {
+        None
+    } else {
+        Some(crate::proxy::spawn_at(
+            exe,
+            proxy_socket,
+            egress_log,
+            &allow,
+            // Brokered hosts arrive with task 1.3.
+            &[],
+            |_| Ok(()),
+        )?)
+    };
+    let stop_proxy = || {
+        if let Some((pid, _, _)) = &proxy {
+            // SAFETY: signalling and reaping our own child.
+            unsafe {
+                libc::kill(*pid, libc::SIGTERM);
+                libc::waitpid(*pid, std::ptr::null_mut(), 0);
+            }
+            let _ = std::fs::remove_file(proxy_socket);
+        }
+    };
+
+    // `__materialize` is devcroft itself, and so is the runtime's shell an
+    // installer's scripts run under: the file, never its directory.
+    let policy = policy.with_keeper_exe_grant(exe.to_string_lossy().into_owned());
+    let policy = match &proxy {
+        Some((_, port, _)) => policy.with_proxy_port(*port),
+        None => policy,
+    };
+    let plan = policy.to_capability_plan();
+    if let Some((_, port, token)) = &proxy {
+        // Through the relay the bridge presents the token, as for the
+        // runtime and provisioning.
+        let token = if isolate_network { "" } else { token.as_str() };
+        env.extend(crate::proxy::client_env(*port, token));
+    }
+    let relay = isolate_network
+        .then(|| proxy.as_ref().map(|(_, port, _)| *port))
+        .flatten();
+
+    let spawned = (|| {
+        let mount_grants = plan
+            .resolved_grants(staging)
+            .map_err(|e| io::Error::other(e.to_string()))?;
+        if isolate_filesystem {
+            let _ = std::fs::remove_dir_all(mount_root);
+            std::fs::create_dir_all(mount_root)?;
+        }
+        let out = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(log)?;
+        let host_home = std::env::var("HOME").map_err(|_| io::Error::other("HOME is not set"))?;
+        let request = Installer {
+            program: installer.program,
+            args: installer.args,
+            env,
+        };
+        let mut cmd = Command::new(exe);
+        cmd.arg(ENTRY)
+            .current_dir(staging)
+            .env_clear()
+            // The host's, so the plan's `~/…` denials resolve to the real
+            // credential paths; the installer gets its own.
+            .env("HOME", host_home)
+            .env(
+                "DEVCROFT_CAPABILITY_PLAN",
+                serde_json::to_string(&plan).expect("CapabilityPlan serializes"),
+            )
+            .env(
+                REQUEST_ENV,
+                serde_json::to_string(&request).expect("Installer serializes"),
+            )
+            .stdin(Stdio::null())
+            .stdout(out.try_clone()?)
+            .stderr(out);
+        if let Some(port) = relay {
+            cmd.env("DEVCROFT_PROXY_RELAY_PORT", port.to_string())
+                .env("DEVCROFT_PROXY_SOCKET", proxy_socket);
+        }
+        confine_on_exec(
+            &mut cmd,
+            Confinement {
+                isolate_filesystem,
+                isolate_network,
+                require_route_less: false,
+                mount_root: mount_root.to_path_buf(),
+                mount_grants,
+                proxy_socket_for_view: relay.map(|_| proxy_socket.to_path_buf()),
+                project_root: staging.to_path_buf(),
+                identity: None,
+                runtime_view: Default::default(),
+            },
+        );
+        cmd.status()
+    })();
+    stop_proxy();
+    if isolate_filesystem {
+        let _ = std::fs::remove_dir_all(mount_root);
+    }
+    Ok(Finished {
+        status: spawned?,
+        policy,
+    })
+}
+
+/// Proxy variables the provider may have copied from the caller; only the
+/// materialization proxy's own reach the installer.
+const PROXY_KEYS: &[&str] = &[
+    "HTTP_PROXY",
+    "http_proxy",
+    "HTTPS_PROXY",
+    "https_proxy",
+    "ALL_PROXY",
+    "all_proxy",
+    "NO_PROXY",
+    "no_proxy",
+];
+
+/// Whether `key` or `value` carries a credential (C6). Never handed to an
+/// installer: an authenticated host is served by `[[credentials.broker]]`.
+fn credential(key: &str, value: &str) -> bool {
+    let upper = key.to_ascii_uppercase();
+    let named = [
+        "TOKEN",
+        "PASSWORD",
+        "SECRET",
+        "API_KEY",
+        "CREDENTIALS",
+        "AUTH",
+    ]
+    .iter()
+    .any(|w| upper.ends_with(&format!("_{w}")) || upper == *w)
+        || upper.contains("NETRC");
+    // `scheme://user:password@host`: a URL with userinfo.
+    let userinfo = value.split_whitespace().any(|word| {
+        word.split_once("://")
+            .and_then(|(_, rest)| rest.split(['/', '?', '#']).next())
+            .is_some_and(|authority| authority.contains('@'))
+    });
+    named || userinfo
+}
+
+fn refuse_credentials(env: &BTreeMap<String, String>) -> io::Result<()> {
+    match env.iter().find(|(k, v)| credential(k, v)) {
+        Some((key, _)) => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "`{key}` carries a credential, which an installer is never handed; \
+                 serve the host through [[credentials.broker]] instead"
+            ),
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The mount view and network namespace, decided as `up` decides them for
+/// provisioning. Linux without a mount namespace fails closed, as `up` does.
+/// Without a network namespace, TCP stays confined to the proxy by Landlock,
+/// and the one warning says UDP is not.
+fn isolation(exe: &Path) -> io::Result<(bool, bool)> {
+    if !cfg!(target_os = "linux") {
+        // Seatbelt confines the process to the proxy port, UDP included.
+        return Ok((false, false));
+    }
+    if !matches!(crate::fleet::mount::probe(exe), Ok(true)) {
+        return Err(io::Error::other(
+            "this host cannot create unprivileged mount namespaces, which confined \
+             materialization requires (see `devcroft doctor`)",
+        ));
+    }
+    let network = matches!(crate::fleet::netns::probe(exe), Ok(true));
+    if !network {
+        eprintln!(
+            "devcroft: warning: materialization's network isolation is degraded on this \
+             host: unprivileged network namespaces are unavailable (fallback: the \
+             installer's TCP is confined to its proxy, but UDP is not, which Landlock does \
+             not mediate)"
+        );
+    }
+    Ok((true, network))
+}
+
+/// The paths a test hands [`run_for_test`].
+#[cfg(feature = "test-support")]
+pub struct TestPaths {
+    pub staging: PathBuf,
+    pub temp: PathBuf,
+    pub log: PathBuf,
+    pub egress_log: PathBuf,
+    pub proxy_socket: PathBuf,
+    pub mount_root: PathBuf,
+}
+
+/// [`run`] under the materialization policy of a manifest-less sandbox.
+/// Test seam only (`crate::test_support`).
+#[cfg(feature = "test-support")]
+pub fn run_for_test(
+    exe: &Path,
+    grants: &crate::policy::MaterializationGrants,
+    installer: Installer,
+    paths: &TestPaths,
+) -> io::Result<(ExitStatus, CompiledPolicy)> {
+    let manifest = crate::config::parse("[sandbox]\nname = \"materialize-test\"\n")
+        .map_err(|e| io::Error::other(e.to_string()))?
+        .0;
+    let finished = run(Request {
+        exe,
+        policy: crate::policy::compile(&manifest).for_materialization(grants),
+        installer,
+        staging: &paths.staging,
+        temp: &paths.temp,
+        log: &paths.log,
+        egress_log: &paths.egress_log,
+        proxy_socket: &paths.proxy_socket,
+        mount_root: &paths.mount_root,
+    })?;
+    Ok((finished.status, finished.policy))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn credentials_are_refused_by_name_and_in_urls() {
+        for (key, value) in [
+            ("GITHUB_TOKEN", "x"),
+            ("NPM_TOKEN", "x"),
+            ("PIP_PASSWORD", "x"),
+            ("UV_INDEX_PRIVATE_PASSWORD", "x"),
+            ("NETRC", "/home/u/.netrc"),
+            ("PIXI_AUTH", "x"),
+            ("PIP_INDEX_URL", "https://user:pass@pypi.example.com/simple"),
+            ("CONDA_CHANNEL", "https://tok@conda.example.com/c"),
+        ] {
+            let env = BTreeMap::from([(key.to_owned(), value.to_owned())]);
+            let err = refuse_credentials(&env).unwrap_err().to_string();
+            assert!(err.contains(key), "{err}");
+        }
+    }
+
+    #[test]
+    fn ordinary_variables_pass() {
+        let env = BTreeMap::from(
+            [
+                ("HOME", "/s/home"),
+                ("PATH", "/rt"),
+                ("MISE_DATA_DIR", "/s/data"),
+                ("PIXI_CACHE_DIR", "/s/cache"),
+                ("SSL_CERT_FILE", "/etc/ssl/cert.pem"),
+                ("TOKENIZERS_PARALLELISM", "false"),
+                ("MIRROR", "https://example.com/a@b"),
+            ]
+            .map(|(k, v)| (k.to_owned(), v.to_owned())),
+        );
+        refuse_credentials(&env).unwrap();
+    }
+}

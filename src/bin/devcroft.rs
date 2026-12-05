@@ -129,6 +129,7 @@ fn main() {
             std::process::exit(0);
         }
         Some("__provision") => provision_main(),
+        Some(devcroft::lifecycle::MATERIALIZE_ENTRY) => materialize_main(),
         // Hidden: holds one fleet task's keeper session and records how it
         // ended (`fleet::task`).
         #[cfg(target_os = "linux")]
@@ -5255,6 +5256,62 @@ fn provision_main() -> ! {
                 devcroft::lifecycle::hooks::KEEPER_HOOK_FAILURE_PREFIX
             );
             std::process::exit(1);
+        }
+    }
+}
+
+/// `__materialize`: an artifact provider's installer, run under the
+/// materialization policy (`lifecycle::materialize`,
+/// `add-confined-materialization` C1). Binds the relay, restricts itself,
+/// then runs the installer with exactly the environment it was handed and
+/// exits with its status. Nothing of this process's own environment reaches
+/// the installer: not the plan, not the host's `HOME`.
+fn materialize_main() -> ! {
+    let relay = take_relay();
+    let request: devcroft::lifecycle::Installer =
+        match std::env::var(devcroft::lifecycle::MATERIALIZE_REQUEST_ENV)
+            .map_err(|e| e.to_string())
+            .and_then(|json| serde_json::from_str(&json).map_err(|e| e.to_string()))
+        {
+            Ok(request) => request,
+            Err(e) => {
+                eprintln!("devcroft materialize: reading the request: {e}");
+                std::process::exit(1);
+            }
+        };
+    // SAFETY: single-threaded until the relay thread below.
+    unsafe {
+        for internal in [
+            devcroft::lifecycle::MATERIALIZE_REQUEST_ENV,
+            "DEVCROFT_PROXY_RELAY_PORT",
+            "DEVCROFT_PROXY_SOCKET",
+            "DEVCROFT_PROXY_RELAY_FD",
+        ] {
+            std::env::remove_var(internal);
+        }
+    }
+    self_restrict();
+    if let Some((listener, socket_path)) = relay {
+        std::thread::spawn(move || {
+            devcroft::proxy::server::relay_to_host_proxy(listener, socket_path);
+        });
+    }
+    let status = std::process::Command::new(&request.program)
+        .args(&request.args)
+        .env_clear()
+        .envs(&request.env)
+        .stdin(std::process::Stdio::null())
+        .status();
+    match status {
+        Ok(status) => std::process::exit(status.code().unwrap_or_else(|| {
+            128 + std::os::unix::process::ExitStatusExt::signal(&status).unwrap_or(0)
+        })),
+        Err(e) => {
+            eprintln!(
+                "devcroft materialize: starting {}: {e}",
+                request.program.display()
+            );
+            std::process::exit(127);
         }
     }
 }
