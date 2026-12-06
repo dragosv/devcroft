@@ -244,6 +244,15 @@ canonical project root is also hashed in. That object then belongs to one
 project, because it references that project's files. The project directory is
 granted read-only, and writes go to the object, never into the project.
 
+pixi resolves an in-tree path (`path = "."`) against the manifest, which is
+the copy staged in the object. So the project's top-level entries are linked
+into the object for the build, read through the project's read-only grant,
+and removed after. The editable install's `.pth` and `direct_url.json` are
+then rewritten to name the project, so a session imports from the project
+itself (measured at task 3.2). On Linux, pixi gets the host's glibc version
+in `CONDA_OVERRIDE_GLIBC`, read host-side, since the boundary hides the libc
+it would probe.
+
 *Alternative considered:* installing editable packages per sandbox, in a
 separate layer after sealing. Rejected for now, because it splits one
 environment across two places for `policy --render` and staleness to track.

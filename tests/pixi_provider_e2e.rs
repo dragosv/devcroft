@@ -395,7 +395,8 @@ fn refusals_that_need_no_installation() {
     assert_eq!(o.status.code(), Some(2), "{}", text(&o));
     assert!(text(&o).contains("env.pixi.enviroment"), "{}", text(&o));
 
-    // 5.1 a PyPI dependency in the lock is refused at provider, by name.
+    // A PyPI wheel the lock records no hash for is refused at provider, by
+    // name (PyPI itself is admitted since add-confined-materialization 3.2).
     let r = project(&format!("pixip{pid}"), "");
     let lock = std::fs::read_to_string(r.0.join("pixi.lock")).unwrap();
     let platform = if cfg!(target_os = "macos") {
@@ -413,7 +414,7 @@ fn refusals_that_need_no_installation() {
     let o = devcroft(&r.0, &["up"]);
     assert_eq!(o.status.code(), Some(3), "{}", text(&o));
     assert!(
-        text(&o).contains("six-1.16.0-py2.py3-none-any.whl: PyPI packages are refused"),
+        text(&o).contains("six-1.16.0-py2.py3-none-any.whl: the lock records no SHA-256"),
         "{}",
         text(&o)
     );
@@ -492,4 +493,91 @@ fn go_sample_builds_lints_tests_and_serves_from_the_environment_alone() {
     assert!(text(&o).contains("smoke ok:"), "make smoke: {}", text(&o));
     let o = sh(&p, "/usr/bin/git --version");
     assert!(!o.status.success(), "host git ran: {}", text(&o));
+}
+
+/// `add-confined-materialization` 3.2: the default pyproject layout, with
+/// a PyPI dependency and the project's own editable install, materializes
+/// confined. The project imports from its own directory, the wheel from
+/// the object, and `up` writes nothing into the project.
+#[test]
+fn the_default_pyproject_layout_installs_confined() {
+    let _store = serialized();
+    if !qualified_host() {
+        return;
+    }
+    let name = format!("pixipy{}", std::process::id());
+    let dir = std::env::temp_dir().join(format!("devcroft-pixi-e2e-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src/proj")).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/pixi-pyproject");
+    for file in ["pyproject.toml", "pixi.lock", "src/proj/__init__.py"] {
+        std::fs::copy(fixture.join(file), dir.join(file)).unwrap();
+    }
+    std::fs::write(
+        dir.join("devcroft.toml"),
+        format!(
+            "[sandbox]\nname = \"{name}\"\n[env]\nprovider = \"pixi\"\n\
+             [filesystem]\nallow = [\".\"]\n[network]\ndefault = \"deny\"\n"
+        ),
+    )
+    .unwrap();
+    let before: Vec<_> = walk(&dir);
+    let p = Project(dir);
+    up(&p);
+    // Before any session runs: Python writing `__pycache__` there is the
+    // session's, which may write the project.
+    let mut after = walk(&p.0);
+    let o = devcroft(
+        &p.0,
+        &[
+            "exec",
+            "--",
+            "python",
+            "-c",
+            "import proj, six; print(proj.GREETING); print(proj.__file__); print(six.__version__)",
+        ],
+    );
+    let out = text(&o);
+    assert!(o.status.success(), "{out}");
+    assert!(out.contains("hello from the editable project"), "{out}");
+    assert!(
+        out.contains(&format!("{}/src/proj/__init__.py", p.0.display())),
+        "{out}"
+    );
+    assert!(out.contains("1.16.0"), "{out}");
+    after.retain(|f| !f.starts_with("devcroft.toml") && !f.starts_with(".devcroft"));
+    let mut before = before;
+    before.retain(|f| !f.starts_with("devcroft.toml") && !f.starts_with(".devcroft"));
+    assert_eq!(before, after, "up wrote into the project");
+    let render = text(&devcroft(&p.0, &["policy", "--render"]));
+    let section = render
+        .split("\nmaterialization: (pixi's installer")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no materialization section: {render}"));
+    assert!(
+        section
+            .lines()
+            .any(|l| l.trim_start().starts_with("pypi.org")
+                && l.trim_end().ends_with("materialization:pixi:pypi")),
+        "{section}"
+    );
+}
+
+/// Every file under `dir`, relative, sorted.
+fn walk(dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let path = e.path();
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                stack.push(path);
+            } else {
+                out.push(path.strip_prefix(dir).unwrap().display().to_string());
+            }
+        }
+    }
+    out.sort();
+    out
 }

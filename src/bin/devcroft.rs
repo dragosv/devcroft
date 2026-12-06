@@ -878,7 +878,7 @@ fn cli_init(args: &[String]) -> i32 {
         );
     } else if has_pixi {
         println!(
-            "devcroft: found a pixi workspace; artifact tier, Conda packages from any HTTPS channel (PyPI dependencies are refused). Run `pixi lock` and `devcroft doctor` before `devcroft up`. Tasks are not runnable by name inside the sandbox."
+            "devcroft: found a pixi workspace; artifact tier, Conda and PyPI packages from any HTTPS channel, installed confined. Run `pixi lock` and `devcroft doctor` before `devcroft up`. Tasks are not runnable by name inside the sandbox."
         );
     } else if has_swift_package && cfg!(not(feature = "research-swift-provider")) {
         // The standard build has no native Swift provider to offer, and

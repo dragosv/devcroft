@@ -1,4 +1,4 @@
-//! Locked, Conda-only pixi materialization (`add-pixi-provider`).
+//! Locked pixi materialization (`add-pixi-provider`, `add-confined-materialization`).
 //!
 //! pixi installs a byte copy of the project's manifest and lock into an
 //! immutable object under `~/.local/share/devcroft-artifacts/pixi/`, confined
@@ -10,9 +10,9 @@
 //! Host-side, pixi runs only `--version`.
 //!
 //! What Group 0 measured for pixi 0.84.2, and what follows from it:
-//! - installing a PyPI package runs the environment's own interpreter on the
-//!   host, so every `pypi:` lock entry is refused (owner decision: the first
-//!   slice is Conda-only);
+//! - installing a PyPI package runs the environment's own interpreter, and an
+//!   editable or sdist package its build backend; both now run confined, and
+//!   an in-tree package makes the object the project's own (C5);
 //! - the macOS binary consults the user's keychain whatever `HOME` says, so
 //!   it installs with every keychain service denied (it needs none for TLS),
 //!   and a channel on any HTTPS host is admitted;
@@ -325,6 +325,7 @@ impl Input {
             else {
                 continue;
             };
+            let url = url.strip_prefix("git+").unwrap_or(url);
             if let Some(host) = url
                 .strip_prefix("https://")
                 .and_then(|rest| rest.split(['/', '?', '#']).next())
@@ -340,6 +341,24 @@ impl Input {
             }
         }
         Ok(hosts)
+    }
+
+    /// The selected solution's PyPI sources, for what the installer needs
+    /// beyond the lock (C3, C5).
+    fn pypi_sources(&self) -> Result<Vec<PypiSource>, ProviderError> {
+        let target = target().ok_or_else(|| fail("this platform has not been qualified"))?;
+        let lock: Yaml =
+            serde_norway::from_slice(self.lock()?).map_err(|e| fail(format!("pixi.lock: {e}")))?;
+        lock.get("environments")
+            .and_then(|e| e.get(self.environment.as_str()))
+            .and_then(|e| e.get("packages"))
+            .and_then(|p| p.get(target))
+            .and_then(Yaml::as_sequence)
+            .into_iter()
+            .flatten()
+            .filter_map(|e| e.get("pypi").and_then(Yaml::as_str))
+            .map(|url| pypi_source(&self.root, url))
+            .collect()
     }
 
     /// Everything about the lock that can be refused before pixi runs.
@@ -385,16 +404,28 @@ impl Input {
                     .and_then(Yaml::as_str)
                     .is_some_and(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
             })
-            .filter_map(|p| p.get("conda").and_then(Yaml::as_str))
+            .filter_map(|p| {
+                p.get("conda")
+                    .or_else(|| p.get("pypi"))
+                    .and_then(Yaml::as_str)
+            })
             .collect();
         for entry in packages {
             if let Some(url) = entry.get("pypi").and_then(Yaml::as_str) {
-                return Err(fail(format!(
-                    "{}: PyPI packages are refused; installing one runs the environment's own \
-                     interpreter on the host (measured, pixi {QUALIFIED_VERSION}). Conda-only \
-                     environments are supported",
-                    package_name(url)
-                )));
+                // Installed confined (`add-confined-materialization` 3.2):
+                // its build backend and interpreter run in the boundary.
+                match pypi_source(&self.root, url)? {
+                    PypiSource::Https => {
+                        if !hashed.contains(url) {
+                            return Err(fail(format!(
+                                "{}: the lock records no SHA-256",
+                                package_name(url)
+                            )));
+                        }
+                    }
+                    PypiSource::Vcs | PypiSource::InTree => {}
+                }
+                continue;
             }
             if let Some(source) = entry.get("conda_source") {
                 return Err(fail(format!(
@@ -418,6 +449,117 @@ impl Input {
         }
         Ok(())
     }
+}
+
+/// Where a locked PyPI package comes from (`add-confined-materialization`
+/// 3.2, C5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PypiSource {
+    /// A wheel or sdist on an HTTPS index, hashed in the lock.
+    Https,
+    /// `git+https://`, cloned at install.
+    Vcs,
+    /// A path inside the project: an editable or path dependency, the
+    /// project's own install included. The object then belongs to this
+    /// project, which is granted read-only.
+    InTree,
+}
+
+fn pypi_source(root: &Path, url: &str) -> Result<PypiSource, ProviderError> {
+    let name = package_name(url);
+    if let Some(rest) = url.strip_prefix("git+") {
+        let Some(rest) = rest.strip_prefix("https://") else {
+            return Err(fail(format!("{url}: a VCS dependency must use git+https")));
+        };
+        let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if host.is_empty() || host.contains('@') {
+            return Err(fail(format!("{url}: a VCS URL must carry no credentials")));
+        }
+        return Ok(PypiSource::Vcs);
+    }
+    if let Some(rest) = url.strip_prefix("https://") {
+        let host = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if host.is_empty() || host.contains('@') || url.contains('#') {
+            return Err(fail(format!(
+                "{name}: {url} must be HTTPS without credentials or fragments"
+            )));
+        }
+        return Ok(PypiSource::Https);
+    }
+    if url.contains("://") {
+        return Err(fail(format!(
+            "{url}: only HTTPS, git+https and in-project paths are supported"
+        )));
+    }
+    // A path: compared by components after resolving, so `..` or a symlink
+    // can't leave the project.
+    let path = root.join(url);
+    let real = path
+        .canonicalize()
+        .map_err(|e| fail(format!("{url}: {e}")))?;
+    if !real.starts_with(root) {
+        return Err(fail(format!(
+            "{url}: a path dependency must be inside the project"
+        )));
+    }
+    Ok(PypiSource::InTree)
+}
+
+/// Links each of the project's top-level entries into the object, beside
+/// the staged manifest, except what the object already has (the manifest,
+/// the lock, `.pixi`) and devcroft's own directory. Returns the links.
+fn link_project(input: &Input, object: &Path) -> Result<Vec<PathBuf>, ProviderError> {
+    let mut links = Vec::new();
+    for entry in std::fs::read_dir(&input.root).map_err(io(&input.root))? {
+        let entry = entry.map_err(io(&input.root))?;
+        let name = entry.file_name();
+        let at = object.join(&name);
+        if name == ".pixi" || name == ".devcroft" || at.symlink_metadata().is_ok() {
+            continue;
+        }
+        std::os::unix::fs::symlink(entry.path(), &at).map_err(io(&at))?;
+        links.push(at);
+    }
+    Ok(links)
+}
+
+/// After an in-tree install: an editable package's `.pth` and
+/// `direct_url.json` name the object, where the build found the project
+/// through [`link_project`]'s links. They are rewritten to name the project
+/// itself, so a session imports from the project, as on the host.
+fn point_editables_at_project(
+    prefix: &Path,
+    object: &Path,
+    root: &Path,
+) -> Result<(), ProviderError> {
+    let from = object.to_string_lossy().into_owned();
+    let to = root.to_string_lossy().into_owned();
+    let mut stack = vec![prefix.join("lib")];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if !(kind.is_file() && (name.ends_with(".pth") || name == "direct_url.json")) {
+                continue;
+            }
+            let text = std::fs::read_to_string(&path).map_err(io(&path))?;
+            if text.contains(&from) {
+                std::fs::write(&path, text.replace(&from, &to)).map_err(io(&path))?;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn yaml_text(value: &Yaml) -> String {
@@ -609,6 +751,13 @@ fn object_env(object: &Path) -> Result<BTreeMap<String, String>, ProviderError> 
         ("PIXI_COLOR".to_owned(), "never".to_owned()),
         ("PIXI_NO_PROGRESS".to_owned(), "true".to_owned()),
     ]);
+    // The host's glibc, read here, host-side: pixi is static and probes the
+    // system's libc for it, which the boundary hides, and PyPI wheel tags
+    // need it (measured, task 3.2: "expected virtual package libc"). The lock
+    // check already compared it with what the lock requires.
+    if let Some(glibc) = host_glibc() {
+        env.insert("CONDA_OVERRIDE_GLIBC".to_owned(), glibc);
+    }
     for (key, path) in [
         ("HOME", object.join(".state/home")),
         ("PIXI_HOME", object.join(".state/pixi-home")),
@@ -773,6 +922,14 @@ pub(crate) fn resolve(
     };
 
     let lock = input.lock()?;
+    let sources = input.pypi_sources()?;
+    // C5: an object that references the project's files belongs to it.
+    let in_tree = sources.contains(&PypiSource::InTree);
+    let root_part = if in_tree {
+        input.root.to_string_lossy().into_owned()
+    } else {
+        String::new()
+    };
     let mut hash = Sha256::new();
     for part in [
         ADAPTER.as_bytes(),
@@ -783,6 +940,7 @@ pub(crate) fn resolve(
         input.environment.as_bytes(),
         target.as_bytes(),
         version.as_bytes(),
+        root_part.as_bytes(),
     ] {
         hash.update((part.len() as u64).to_be_bytes());
         hash.update(part);
@@ -813,9 +971,22 @@ pub(crate) fn resolve(
             Vec::new()
         },
         trust_store: Vec::new(),
-        project_read: None,
+        project_read: in_tree.then(|| input.root.to_string_lossy().into_owned()),
         lock_hosts: input.lock_hosts()?,
-        backend_hosts: Vec::new(),
+        // Measured (`evidence/confined-install-macos-arm64.json`): building
+        // an editable, path or sdist package fetches its build backend from
+        // the index, which the lock doesn't pin.
+        backend_hosts: if sources
+            .iter()
+            .any(|s| matches!(s, PypiSource::InTree | PypiSource::Vcs))
+        {
+            vec![
+                ("pypi", "pypi.org".to_owned()),
+                ("pypi", "files.pythonhosted.org".to_owned()),
+            ]
+        } else {
+            Vec::new()
+        },
         broker_hosts: Vec::new(),
         keychain: crate::policy::KeychainDenial::All,
     };
@@ -850,7 +1021,16 @@ pub(crate) fn resolve(
                 std::fs::write(&path, config).map_err(io(&path))?;
                 inputs.push((path, config.as_slice()));
             }
-            let policy = crate::lifecycle::materialize::install(
+            // C5: pixi resolves an in-tree path (`path = "."`) against the
+            // manifest, which is the copy in the object. The project's own
+            // entries are linked beside it for the build, which reads them
+            // through the project's read-only grant, and unlinked after.
+            let links = if in_tree {
+                link_project(&input, &object)?
+            } else {
+                Vec::new()
+            };
+            let installed = crate::lifecycle::materialize::install(
                 ctx,
                 grants.clone(),
                 installer(
@@ -865,7 +1045,14 @@ pub(crate) fn resolve(
                     None,
                 )?,
                 &input.root,
-            )?;
+            );
+            for link in &links {
+                let _ = std::fs::remove_file(link);
+            }
+            let policy = installed?;
+            if in_tree {
+                point_editables_at_project(&prefix, &object, &input.root)?;
+            }
             artifacts::seal(
                 &artifacts::Seal {
                     provider: PROVIDER,
@@ -1177,7 +1364,7 @@ pub fn diagnose(root: &Path) -> Result<String, ProviderError> {
             .sum()
     }
     Ok(format!(
-        "{version}; {} environment `{}` on {}, Conda packages from any HTTPS channel, \
+        "{version}; {} environment `{}` on {}, Conda and PyPI packages from any HTTPS channel, \
          installed confined; store {} bytes; `pixi run` is unavailable inside the sandbox, so \
          tasks are not runnable by name",
         input.manifest,
@@ -1269,7 +1456,7 @@ mod tests {
                     "{}      - pypi: https://files.pythonhosted.org/packages/x/six-1.16.0-py2.py3-none-any.whl\n",
                     zlib_entry()
                 ),
-                "six-1.16.0-py2.py3-none-any.whl: PyPI packages are refused",
+                "six-1.16.0-py2.py3-none-any.whl: the lock records no SHA-256",
             ),
             (
                 format!("{}      - conda_source: mypkg[abc] @ .\n", zlib_entry()),
