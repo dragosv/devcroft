@@ -214,13 +214,20 @@ fn runtime_grants_cli_roundtrip() {
 fn up_vm_refuses_swift_repo_manifest_and_rollback() {
     let h = TempHarness::new("refusals");
 
-    // 1. Darwin-only `swift` provider fails closed under `--vm` (provider layer -> exit 3).
+    // 1. Darwin-only `swift` provider fails closed under `--vm`: in standard builds
+    // at layer `config` (`exclude-swift-from-standard-build`, exit 2), and in
+    // research builds at layer `provider` (exit 3).
     let swift_proj = h.root.join("swiftproj");
     write_project_manifest(&swift_proj, "swiftproj", "swift");
     let res_swift = h.run_in(&swift_proj, &["up", "--vm"], &[]);
+    let expected_swift_code = if cfg!(feature = "research-swift-provider") {
+        Some(3)
+    } else {
+        Some(2)
+    };
     assert_eq!(
         res_swift.status.code(),
-        Some(3),
+        expected_swift_code,
         "stdout: {}\nstderr: {}",
         String::from_utf8_lossy(&res_swift.stdout),
         String::from_utf8_lossy(&res_swift.stderr)
