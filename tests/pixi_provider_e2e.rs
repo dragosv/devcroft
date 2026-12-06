@@ -550,11 +550,26 @@ fn the_default_pyproject_layout_installs_confined() {
     let mut before = before;
     before.retain(|f| !f.starts_with("devcroft.toml") && !f.starts_with(".devcroft"));
     assert_eq!(before, after, "up wrote into the project");
+    // 3.4: the editable project is pinned by version only, said once at
+    // `up` and listed by `status`; the rest are counted as bytes.
+    let status = text(&devcroft(&p.0, &["status"]));
+    assert!(
+        status.contains("pixi package proj: pin: version"),
+        "{status}"
+    );
+    assert!(
+        status.contains("pixi packages pinned by bytes: "),
+        "{status}"
+    );
     let render = text(&devcroft(&p.0, &["policy", "--render"]));
     let section = render
         .split("\nmaterialization: (pixi's installer")
         .nth(1)
         .unwrap_or_else(|| panic!("no materialization section: {render}"));
+    assert!(
+        section.contains("pixi package proj: pin: version"),
+        "{section}"
+    );
     assert!(
         section
             .lines()

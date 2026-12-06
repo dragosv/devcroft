@@ -495,7 +495,7 @@ fn pin_levels_are_shown_per_tool() {
         .split("materialization.pins:")
         .nth(1)
         .unwrap_or_else(|| panic!("no pins: {render}"));
-    assert!(pins.contains("go    pin: bytes"), "{pins}");
+    assert!(pins.contains("mise tool go: pin: bytes"), "{pins}");
 }
 
 /// `add-confined-materialization` 2.5: `doctor` on a mise project names

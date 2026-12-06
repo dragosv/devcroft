@@ -29,7 +29,7 @@ pub use devenv::DevenvProvider;
 pub use flox::FloxProvider;
 pub use mise::{Pin, diagnose as diagnose_mise, pins as mise_pins};
 pub use nix::NixProvider;
-pub use pixi::diagnose as diagnose_pixi;
+pub use pixi::{diagnose as diagnose_pixi, pins as pixi_pins};
 #[cfg(feature = "research-swift-provider")]
 pub use swift::SwiftProvider;
 pub use validate::{normalize_provider_name, validate_provider};

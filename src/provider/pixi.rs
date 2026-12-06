@@ -361,6 +361,55 @@ impl Input {
             .collect()
     }
 
+    /// Each package of the selected solution and how the lock pins it
+    /// (C7): a Conda package, or a PyPI wheel or sdist on an index, is pinned
+    /// by URL and hash (`bytes`); an in-tree or VCS dependency is built at
+    /// install with a backend the lock doesn't pin (`version`).
+    fn pins(&self) -> Result<Vec<(String, super::Pin)>, ProviderError> {
+        let target = target().ok_or_else(|| fail("this platform has not been qualified"))?;
+        let lock: Yaml =
+            serde_norway::from_slice(self.lock()?).map_err(|e| fail(format!("pixi.lock: {e}")))?;
+        // A package's name, from the lock's own record of it when there is
+        // one (an in-tree dependency's URL is a path), else its file name.
+        let names: BTreeMap<&str, &str> = lock
+            .get("packages")
+            .and_then(Yaml::as_sequence)
+            .into_iter()
+            .flatten()
+            .filter_map(|p| {
+                let url = p.get("conda").or_else(|| p.get("pypi"))?.as_str()?;
+                Some((url, p.get("name")?.as_str()?))
+            })
+            .collect();
+        let mut out = Vec::new();
+        for entry in lock
+            .get("environments")
+            .and_then(|e| e.get(self.environment.as_str()))
+            .and_then(|e| e.get("packages"))
+            .and_then(|p| p.get(target))
+            .and_then(Yaml::as_sequence)
+            .into_iter()
+            .flatten()
+        {
+            let (url, pin) = if let Some(url) = entry.get("conda").and_then(Yaml::as_str) {
+                (url, super::Pin::Bytes)
+            } else if let Some(url) = entry.get("pypi").and_then(Yaml::as_str) {
+                let pin = match pypi_source(&self.root, url)? {
+                    PypiSource::Https => super::Pin::Bytes,
+                    PypiSource::Vcs | PypiSource::InTree => super::Pin::Version,
+                };
+                (url, pin)
+            } else {
+                continue;
+            };
+            let name = names
+                .get(url)
+                .map_or_else(|| package_name(url).to_owned(), |n| (*n).to_owned());
+            out.push((name, pin));
+        }
+        Ok(out)
+    }
+
     /// Everything about the lock that can be refused before pixi runs.
     fn check_lock(&self) -> Result<(), ProviderError> {
         let target = target().ok_or_else(|| {
@@ -923,6 +972,21 @@ pub(crate) fn resolve(
 
     let lock = input.lock()?;
     let sources = input.pypi_sources()?;
+    // Degraded, so said once, with the reason and the fallback (C7).
+    let version_only: Vec<String> = input
+        .pins()?
+        .into_iter()
+        .filter(|(_, pin)| *pin == super::Pin::Version)
+        .map(|(name, _)| name)
+        .collect();
+    if !version_only.is_empty() {
+        eprintln!(
+            "devcroft: warning: pixi packages pinned by version only: {} (built at install, \
+             with a build backend pixi.lock doesn't pin; fallback: the installed object is \
+             reused until the lock or the project changes, or `devcroft up --recreate`)",
+            version_only.join(", ")
+        );
+    }
     // C5: an object that references the project's files belongs to it.
     let in_tree = sources.contains(&PypiSource::InTree);
     let root_part = if in_tree {
@@ -1344,6 +1408,12 @@ fn inventory(_needed: &str, _base: &str) -> Option<Covered> {
     None
 }
 
+/// Each package of the pixi project at `root` and how its lock pins it, read
+/// from the project's files alone: what `status` and `policy --render` show.
+pub fn pins(root: &Path) -> Result<Vec<(String, super::Pin)>, ProviderError> {
+    Input::load(root, true)?.pins()
+}
+
 /// Read-only diagnostics for `doctor`: installs nothing, runs only
 /// `pixi --version` under the isolated environment.
 pub fn diagnose(root: &Path) -> Result<String, ProviderError> {
@@ -1726,5 +1796,33 @@ mod tests {
         .unwrap();
         let input = Input::load(&f.0, true).unwrap();
         assert_eq!(input.lock_hosts().unwrap(), ["mirror.example.org"]);
+    }
+
+    /// 3.4: Conda packages and hashed wheels are `bytes`; the project's own
+    /// editable install is `version`, named by the lock's record of it.
+    #[test]
+    fn pin_levels_follow_the_package_source() {
+        if target().is_none() {
+            return;
+        }
+        let f = fixture("");
+        let t = target().unwrap();
+        let raw = std::fs::read_to_string(f.0.join("pixi.lock")).unwrap();
+        let lock = raw.replacen(
+            &format!("      {t}:\n"),
+            &format!("      {t}:\n      - pypi: ./\n"),
+            1,
+        ) + "- pypi: ./\n  name: proj\n";
+        std::fs::write(f.0.join("pixi.lock"), lock).unwrap();
+        let pins = pins(&f.0).unwrap();
+        assert!(
+            pins.contains(&("proj".to_owned(), crate::provider::Pin::Version)),
+            "{pins:?}"
+        );
+        assert!(
+            pins.iter()
+                .any(|(n, p)| n.starts_with("zlib") && *p == crate::provider::Pin::Bytes),
+            "{pins:?}"
+        );
     }
 }

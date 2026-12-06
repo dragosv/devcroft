@@ -3007,7 +3007,7 @@ fn cli_status(args: &[String]) -> i32 {
         Ok(s) => {
             print_status(&s, &manifest.env.provider);
             print_tools_status(&manifest);
-            print_pins(&manifest, &cwd, "mise tool ", ": pin: ");
+            print_pins(&manifest, &cwd, "", ": pin: ");
             0
         }
         Err(e) => {
@@ -3023,8 +3023,12 @@ fn cli_status(args: &[String]) -> i32 {
 /// How the lock pins each mise tool (`add-confined-materialization` C7), for
 /// `status` and `policy --render`, from the project's files. Nothing for
 /// another provider; one line naming the error when the lock can't be read.
+/// mise lists every tool (`mise tool <name>: pin: <level>`). pixi lists each
+/// `version` package by name and counts the rest, since an environment
+/// easily holds dozens of Conda packages.
 fn print_pins(manifest: &devcroft::config::Manifest, cwd: &std::path::Path, lead: &str, sep: &str) {
-    if manifest.env.provider != "mise" {
+    let provider = manifest.env.provider.as_str();
+    if !matches!(provider, "mise" | "pixi") {
         return;
     }
     // The sandbox's own project, as `up` recorded it, so `status <name>`
@@ -3039,13 +3043,30 @@ fn print_pins(manifest: &devcroft::config::Manifest, cwd: &std::path::Path, lead
             .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
             .unwrap_or_else(|| cwd.to_path_buf())
     });
-    match devcroft::provider::mise_pins(&root) {
-        Ok(pins) => {
+    let (pins, noun) = match provider {
+        "mise" => (devcroft::provider::mise_pins(&root), "mise tool"),
+        _ => (devcroft::provider::pixi_pins(&root), "pixi package"),
+    };
+    match pins {
+        Ok(pins) if provider == "mise" => {
             for (tool, pin) in pins {
-                println!("{lead}{tool}{sep}{}", pin.as_str());
+                println!("{lead}{noun} {tool}{sep}{}", pin.as_str());
             }
         }
-        Err(e) => println!("{lead}pins unknown: {e}"),
+        Ok(pins) => {
+            let bytes = pins
+                .iter()
+                .filter(|(_, p)| *p == devcroft::provider::Pin::Bytes)
+                .count();
+            for (name, pin) in pins
+                .iter()
+                .filter(|(_, p)| *p == devcroft::provider::Pin::Version)
+            {
+                println!("{lead}{noun} {name}{sep}{}", pin.as_str());
+            }
+            println!("{lead}{noun}s pinned by bytes: {bytes}");
+        }
+        Err(e) => println!("{lead}{noun} pins unknown: {e}"),
     }
 }
 
@@ -4175,11 +4196,9 @@ fn print_materialization_of(manifest: &devcroft::config::Manifest) -> bool {
                 "{}",
                 devcroft::policy::render_materialization(&policy, provider)
             );
-            if provider == "mise"
-                && let Ok(cwd) = std::env::current_dir()
-            {
+            if let Ok(cwd) = std::env::current_dir() {
                 println!("materialization.pins:");
-                print_pins(manifest, &cwd, "  ", "    pin: ");
+                print_pins(manifest, &cwd, "  ", ": pin: ");
             }
             true
         }
