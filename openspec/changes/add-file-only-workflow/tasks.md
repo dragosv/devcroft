@@ -10,7 +10,7 @@
 
 ## 3. Build the sandbox
 
-- [ ] 3.1 Compile the file-only policy: workspace read-write with origin `workspace`, `.git` read-only, a worktree’s gitdir ungranted, manifest protection, and the agent’s object and declared libraries as the only executable set. Leave out the runtime directory, the tooling layer and any provider or store. Refuse at layer `backend` on a host that cannot enforce it.
+- [ ] 3.1 Compile the file-only policy: workspace read-write with origin `workspace`, `.git` read-only, a worktree’s gitdir ungranted, manifest protection, and the agent’s object and declared libraries as the only executable set. Leave out the runtime directory and any provider or store. Refuse at layer `backend` on a host that cannot enforce it.
 - [ ] 3.2 Deny default egress except the recipe’s hosts through the proxy and broker. Withhold and name the user’s credentials, and refuse `loopback_any` recipes.
 - [ ] 3.3 Admit only the recipe’s entrypoints in the keeper. Refuse `shell`, `exec`, `ssh` and `proxy` at layer `config` naming the profile, and print the `stderr` line on `agent run`.
 

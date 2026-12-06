@@ -6,7 +6,7 @@
 ## 2. Build one effective manifest
 
 - [ ] 2.1 Introduce `EffectiveManifest` and the `NotApplied` list, and route preflight, the proxy decision, provider resolution, provisioning, environment capture, compilation, rendering and `Meta` through it, so no later phase can read raw grants. Place admission before the `validate-before-recreate` preflight.
-- [ ] 2.2 Compile the project root as a base rule with origin `workspace`, independent of the `filesystem.allow` default. Render not-applied keys in `policy --render` and keep `why` consistent with the compiled profile. Refuse at layer `config` a combination that becomes invalid once keys are cleared.
+- [ ] 2.2 Compile `remove-manifest-filesystem`’s `workspace` rule for trusted and untrusted checkouts alike. Render not-applied keys in `policy --render` and keep `why` consistent with the compiled profile. Refuse at layer `config` a combination that becomes invalid once keys are cleared.
 - [ ] 2.3 Withhold the user’s `[credentials] env` and `[[credentials.broker]]` from untrusted checkouts, naming each, while still delivering a selected agent recipe’s credential.
 
 ## 3. Admit attachments
@@ -24,7 +24,7 @@
 ## 4b. Close the other routes
 
 - [ ] 4b.1 Withhold `ssh.forward_agent` for untrusted checkouts. Confirm that no per-session option or overlay brings back a withheld variable, an agent socket or another host socket.
-- [ ] 4b.2 Record absent filesystem grants in `NotApplied` with the reason `absent`, name them at `up`, and make `why` agree. Update the existing gap in `docs/known-gaps.md`.
+- [~] 4b.2 ~~Record absent filesystem grants in `NotApplied` with the reason `absent`.~~ **Superseded by `remove-manifest-filesystem`:** the manifest grants no path, and that change closes the known gap.
 - [ ] 4b.3 Write every admission refusal to `stderr` only. Confirm that `ssh NAME.devcroft` through `ProxyCommand devcroft proxy %n` shows the refusal and no protocol error.
 - [ ] 4b.4 Refuse untrusted checkouts for nix, flox, devbox, devenv and mise, naming `devcroft trust` and `devcroft up --file-only`. Qualify pixi with sentinel values against its resolution, capture and provisioning; until it passes, it refuses too. Make `trust` state that approval lets the provider evaluate the repository’s definitions on the host.
 - [ ] 4b.5 Keep `network.ports` and service ports on Linux with the sandbox’s own namespace; withhold `expose`, shared-loopback ports, `env.pixi.macos_sdk` and loader or trust-store `[env.vars]`. Write the checkout id at `trust`, protect it, and make attach checks leave the record unchanged.
@@ -39,8 +39,8 @@
 - [ ] 6.1 Give the test helpers an approval-by-hash step, and add `devcroft trust` to every sample README whose manifest grants anything beyond the workspace. Confirm no e2e test now passes by silently losing a grant.
 - [ ] 6.2 Run the acceptance cases on Linux and macOS separately:
   - read-write workspace and manifest protection, with an editable control file;
-  - an untrusted manifest with filesystem, egress, forwarding, provisioning and a global credential, using sentinel values and destinations;
+  - an untrusted manifest with egress, forwarding, provisioning, a provider-selected host resource and a global credential, using sentinel values and destinations;
   - an approved manifest, a one-byte change, then `up`, auto-up and attach to a still-running trusted generation;
   - the same bytes in two worktrees;
   - a backend that cannot enforce protection, refusing.
-- [ ] 6.3 Update `docs/threat-model.md`, `docs/known-gaps.md`, the README’s status, the policy-origin table (`workspace`) in `docs/invariants.md`, and `docs/roadmap.md`’s 1.0 section, which this change and the file-only workflow redefine.
+- [ ] 6.3 Update `docs/threat-model.md`, `docs/known-gaps.md`, the README’s status, the policy-origin table in `docs/invariants.md` (the `workspace` row comes from `remove-manifest-filesystem`), and `docs/roadmap.md`’s 1.0 section, which this change and the file-only workflow redefine.

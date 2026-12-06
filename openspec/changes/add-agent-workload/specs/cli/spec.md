@@ -36,6 +36,9 @@ The system SHALL accept `--tools <path>` on `up`, naming a tooling layer
 for that invocation in place of the one in the user's configuration. It
 SHALL be a flag, not a new command.
 
+**Superseded by `remove-tooling-layer` (2026-12-04), once implemented.** `up` has no `--tools`
+and refuses unknown flags.
+
 #### Scenario: Per-invocation layer
 - **WHEN** `up --tools ~/agents` runs with no user configuration file
 - **THEN** the sandbox comes up with that layer, and `status` names it
@@ -45,6 +48,9 @@ The system SHALL print, at `up`, one line naming the tooling layer in
 use, and SHALL show it in `status` together with the layer's binaries
 that the project's `PATH` shadows. Neither SHALL print anything about a
 tooling layer when none is in use.
+
+**Superseded by `remove-tooling-layer` (2026-12-04), once implemented.** `status` names a
+legacy layer without resolving it, and a new generation has none.
 
 #### Scenario: Layer named at up
 - **WHEN** `up` brings up a sandbox with a tooling layer
@@ -59,6 +65,9 @@ The system SHALL report through `doctor` whether a configured tooling
 layer can be resolved on this host, distinguishing "no tooling layer
 configured" from "configured but not resolvable" and naming the fix in
 the latter case.
+
+**Superseded by `remove-tooling-layer` (2026-12-04), once implemented.** `doctor` reports a
+legacy `[tools]` as one `FAIL` line and resolves nothing.
 
 #### Scenario: Tooling layer configured but unresolvable
 - **WHEN** `doctor` runs where the configured tooling layer's provider

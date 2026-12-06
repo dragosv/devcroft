@@ -9,6 +9,13 @@ without the project declaring it, while holding that tool to the same
 reproducibility bar as the project environment and leaving the project's
 environment, `PATH` aside, untouched.
 
+**Retired by `remove-tooling-layer` (2026-12-04), once implemented.** Every
+requirement below is superseded: a new generation composes no user layer,
+a legacy `[tools]` is refused where a generation is built, and a running
+legacy generation is read, never resolved. Until that change lands, which
+waits on `add-agent-packages`' acceptance, these requirements describe the
+code.
+
 ## ADDED Requirements
 
 ### Requirement: Tooling layer is declared by the user, never by the project

@@ -1,8 +1,9 @@
 ## Context
 
-On macOS, `pixi` installs compilers and tools from `conda-forge` (`add-pixi-provider`), which link against Apple system frameworks and headers via `SDKROOT` / `CONDA_BUILD_SYSROOT`. Two codebase facts govern how an Apple SDK may be exposed:
+On macOS, `pixi` installs compilers and tools from `conda-forge` (`add-pixi-provider`), which link against Apple system frameworks and headers via `SDKROOT` / `CONDA_BUILD_SYSROOT`. Three codebase facts govern how an Apple SDK may be exposed:
 1. `/Library/Developer/CommandLineTools` and `Xcode.app/Contents/Developer` contain both `SDKs/MacOSX*.sdk` (headers, modulemaps, `.tbd` text stubs) and `usr/bin` (`clang`, `git`, `make`, `python3`, `ld`). Granting the parent developer directory violates the non-host userland invariant.
-2. On macOS, `scope_exec_to_read_grants` (`src/policy/capability_set.rs:446-468`) currently emits `(allow process-exec* (subpath ...))` for every `AccessMode::Read` grant. A data-only SDK needs `file-read*` only, never `process-exec*`.
+2. Since `remove-manifest-filesystem`, no manifest key names a host path to grant. A provider key may select a resource devcroft resolves itself, to a fixed shape, with its own origin (that change's design D1). `macos_sdk` is that kind of key: it takes `true` or a version, never a path.
+3. On macOS, `scope_exec_to_read_grants` (`src/policy/capability_set.rs:446-468`) currently emits `(allow process-exec* (subpath ...))` for every `AccessMode::Read` grant. A data-only SDK needs `file-read*` only, never `process-exec*`.
 
 ## Decisions
 

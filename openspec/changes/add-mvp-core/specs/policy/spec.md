@@ -22,6 +22,10 @@ The system SHALL always deny read and write access to devcroft's own data
 dir (client keys) and, unless explicitly allowed, to known credential
 directories, regardless of manifest contents.
 
+**Amended by `remove-manifest-filesystem` (2026-12-04), once implemented:**
+"unless explicitly allowed" goes. No manifest key can grant a path, so the
+credential directories are denied unconditionally.
+
 #### Scenario: Client key is unreachable
 - **WHEN** any session inside the sandbox attempts to read
   `~/.local/share/devcroft/id_ed25519`
@@ -31,6 +35,10 @@ directories, regardless of manifest contents.
 The system SHALL provide `devcroft policy --render [--backend nono]`
 printing the compiled profile, and SHALL annotate each rule with its origin
 (`manifest:<key>` | `provider:<name>` | `baseline`).
+
+**Amended by `remove-manifest-filesystem` (2026-12-04), once implemented:**
+the project root's grant has origin `workspace`, and no filesystem rule has
+a `manifest:` origin. The full list of origins is in `docs/invariants.md`.
 
 #### Scenario: Tracing a rule to its source
 - **WHEN** the user runs `policy --render`

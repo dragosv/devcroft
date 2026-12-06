@@ -18,6 +18,10 @@ other profile SHALL fail at layer `config` naming `--name` and `rm`.
 - **WHEN** the root holds a `devcroft.toml` that would allow a host and `up --file-only` runs
 - **THEN** the host is not reachable, and no manifest key appears in `policy --render`
 
+#### Scenario: Legacy filesystem table not read
+- **WHEN** the root holds a `devcroft.toml` with a `[filesystem]` table, which managed commands refuse since `remove-manifest-filesystem`, and `up --file-only` runs
+- **THEN** the sandbox starts without that refusal, and none of the table's paths is granted or appears in `policy --render`
+
 #### Scenario: Profile conflict
 - **WHEN** a managed sandbox named `app` exists and `up --file-only` would also name its sandbox `app`
 - **THEN** it fails at layer `config` naming `--name` and `rm`
@@ -39,8 +43,8 @@ SHALL name the recipes that are.
 In a file-only sandbox no file SHALL be executable or mappable as executable
 except the selected recipe's object and the loader or libraries it declares for
 the platform. On Linux the workspace, the sandbox `HOME`, `/tmp` and every
-other writable path SHALL be mounted `noexec`. devcroft's runtime directory,
-the tooling layer and any store SHALL be absent from the view, and the PID
+other writable path SHALL be mounted `noexec`. devcroft's runtime directory
+and any store SHALL be absent from the view, and the PID
 namespace SHALL set `vm.memfd_noexec = 2` where the kernel supports it. On macOS
 the profile SHALL deny `process-exec*` and `file-map-executable` outside the
 object and its declared libraries. A host that cannot enforce this SHALL refuse

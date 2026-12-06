@@ -18,7 +18,7 @@ Current state (read from the code, 2026-11-22):
 | fleet, Linux | `write_id_maps` (`init.rs:462`) maps `0 → caller` for the init helper; agents return to the caller's identity |
 | macOS | processes run as the user; no identity mechanism at all |
 | Tests | `tests/up_pid_namespace.rs` asserts the session uid and that a file created inside is owned by the user outside — the current contract, which this change replaces for `separate` |
-| `.devcroft/<name>/` | inside the project root, which the default `filesystem.allow = ["."]` grants read-write; nothing protects the runtime, namespace directory or policy artifacts from the workload |
+| `.devcroft/<name>/` | inside the project root, which the workspace grant makes read-write (today the default `filesystem.allow = ["."]`, the `workspace` rule after `remove-manifest-filesystem`); nothing protects the runtime, namespace directory or policy artifacts from the workload |
 
 ## Goals / Non-Goals
 

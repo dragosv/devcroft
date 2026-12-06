@@ -77,6 +77,10 @@ first so the fan-out fix is not gated on the tooling design.
 
 ## 3. Tooling layer resolution
 
+> **Superseded by `remove-tooling-layer` (2026-12-04), once implemented.** Groups 3 and 5
+> and the tooling half of 6.1 describe code that change removes once
+> `add-agent-packages` passes its acceptance.
+
 - [x] 3.1 Resolve the layer host-side at `up`, in the same trusted phase
       as the project environment, through the provider's **hook-free**
       route (`print-dev-env --json`, `shellenv --pure`, `devenv build
@@ -709,7 +713,7 @@ user names the variable that carries the endpoint as well.
       zero rustdoc warnings
 - [x] 8.2 `openspec validate --all` passes with this change included
       **Done (2026-11-22)**: 20 passed, 0 failed
-- [ ] 8.3 **macOS**: verify the tooling layer, both credential shapes,
+- [ ] 8.3 **macOS**: verify the tooling layer (moot once `remove-tooling-layer` lands), both credential shapes,
       and the project-root check on a real macOS host, or report plainly
       that they are unverified there. Desktop agent fan-out is mac-heavy;
       a Linux-only result materially limits this change and must not be

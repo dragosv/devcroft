@@ -10,7 +10,7 @@
   Bind the pair by root, sandbox name and generation, and report `Ready` only when both keepers and the executor answer for it.
 - [ ] 1.2 Run the acceptance cases `R1`–`R7`, `W1`–`W4`, `L1`, `S2` and `N1` from `design.md` on the fixture, including descendants that use `setsid` and double fork. Report any case that did not run as not run. Also verify:
   - `[env] forward` credential collisions are refused;
-  - canonical `filesystem.read` / `read_write` overlaps on the agent `HOME` or executor socket directory are refused, in the new sandbox and in a live one;
+  - canonical `Read` / `ReadWrite` overlaps from the workspace or provider grants on the agent `HOME` or executor socket directory are refused, in the new sandbox and in a live one (a manifest can no longer add such a grant: `remove-manifest-filesystem`);
   - neither tree can inspect, attach to or signal the other;
   - `svc.sock` and the other control sockets are absent from the tree that must not reach them.
 

@@ -22,16 +22,17 @@ The pair moves through `Preparing → Ready → Stopping | Failed` under one gen
 Build the project environment snapshot with one pure function, in this order:
 
 1. the provider environment;
-2. the tooling layer;
-3. the manifest’s and project’s credentials;
-4. the project proxy variables;
-5. the activation set and unset;
-6. child redirect rules;
-7. remove keeper-internal values;
-8. remove every agent-only value;
-9. freeze.
+2. the manifest’s and project’s credentials;
+3. the project proxy variables;
+4. the activation set and unset;
+5. child redirect rules;
+6. remove keeper-internal values;
+7. remove every agent-only value;
+8. freeze.
 
-Refuse any `[env] forward` or `[env.vars]` collision on the agent’s credential variables before that snapshot. Verify canonicalized project/provider/tooling filesystem grants for both `Read` and `ReadWrite`, so that no project read grant covers the isolated agent `HOME` or the executor socket directory. (`artifact_store_write_overlap` checks `ReadWrite` only.)
+There’s no tooling-layer step: `remove-tooling-layer` removes the user’s layer.
+
+Refuse any `[env] forward` or `[env.vars]` collision on the agent’s credential variables before that snapshot. Verify canonicalized workspace and provider filesystem grants for both `Read` and `ReadWrite`, so that no project read grant covers the isolated agent `HOME` or the executor socket directory. (`artifact_store_write_overlap` checks `ReadWrite` only.)
 
 Compare the agent’s own runtime with project commands started by direct arguments and by the shell, including descendants. Record working directory, runtime version, exit status, cancellation and cleanup.
 
@@ -43,7 +44,7 @@ Repeat the edit-and-test path with one real harness. Identify the supported sett
 - Codex App Server’s client-declared tools with its own shell tools disabled;
 - an MCP tool, whose component, argv mapping, working directory, environment, framing, cancellation and output limits must then be specified, together with protection against a project-level MCP entry replacing it.
 
-Qualify each `(component, platform, launch path (ACP or CLI), routing mechanism)` separately. The ACP adapter and the interactive build may be different binaries. If only the ACP path passes, only ACP is offered in Mode 2. If no pinned harness can disable its native exec without devcroft rewriting ACP, Mode 1 stays the only shipped mode. Record any local commands outside the chosen route. Confirm that project configuration (`[env] forward`, `[env.vars]`, `filesystem.read` / `read_write`) cannot put the synthetic credential or the agent’s `HOME` or socket into the project’s environment or grants. Confirm that the project cannot reach the agent’s proxy or credential route. The shared workspace still allows project files to influence the agent.
+Qualify each `(component, platform, launch path (ACP or CLI), routing mechanism)` separately. The ACP adapter and the interactive build may be different binaries. If only the ACP path passes, only ACP is offered in Mode 2. If no pinned harness can disable its native exec without devcroft rewriting ACP, Mode 1 stays the only shipped mode. Record any local commands outside the chosen route. Confirm that project configuration (`[env] forward`, `[env.vars]`) cannot put the synthetic credential or the agent’s `HOME` or socket into the project’s environment or grants. Confirm that the project cannot reach the agent’s proxy or credential route. The shared workspace still allows project files to influence the agent.
 
 ## Acceptance cases
 

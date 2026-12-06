@@ -1,7 +1,7 @@
 ## 1. Say what 1.0 promises
 
 - [ ] 1.1 Rewrite the 1.0 section of `docs/roadmap.md` to the criterion accepted on 2026-11-27. List fleet, microVM and Mode 2 as non-blocking.
-- [ ] 1.2 Write `docs/stability.md` with the stable surface: commands, flags, exit codes, error layers, configuration keys and listed behaviors. State that message wording and Rust `pub` items aren't stable.
+- [ ] 1.2 Write `docs/stability.md` with the stable surface: commands, flags, exit codes, error layers, configuration keys and listed behaviors. Leave out what was removed before 1.0: `[filesystem]` (`remove-manifest-filesystem`), and `[tools]` and `up --tools` (`remove-tooling-layer`). State that message wording and Rust `pub` items aren't stable.
 - [ ] 1.3 With the owner, set up the private security channel (GitHub private vulnerability reporting by default). Write `SECURITY.md`, and point the README’s security section at it.
 
 ## 2. Prove the matrix and the artifact

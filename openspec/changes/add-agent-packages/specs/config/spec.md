@@ -88,13 +88,21 @@ project's provider or its resolved environment.
 - **THEN** it fails at layer `config` naming the key
 
 ### Requirement: Selecting an agent leaves PATH unchanged
-With both a tooling layer and an agent selected, `PATH` SHALL be the
-project's entries, then the tooling layer, then the base runtime fallback.
-The agent SHALL add no entry.
+Selecting an agent SHALL add no `PATH` entry. For the same project and the
+same user configuration apart from `[agent]`, `PATH` inside the sandbox SHALL
+be identical with an agent and without one. Until `remove-tooling-layer`
+lands, a `[tools]` layer in the user configuration keeps its entries after the
+project's in both cases. Once that change lands, `PATH` is the project's
+entries, then the POSIX shell's directory, then the base runtime, and that
+order is `remove-tooling-layer`'s requirement, not this one's.
 
-#### Scenario: Both layers
-- **WHEN** `[tools]` and `[agent]` are both configured
-- **THEN** `PATH` inside the sandbox is identical to the one with `[tools]` alone
+#### Scenario: With and without an agent
+- **WHEN** the same project is brought up once with `[agent]` configured and once without, with the same `[tools]` configuration both times
+- **THEN** `PATH` inside the sandbox is identical in both
+
+#### Scenario: With and without an agent, under a tooling layer
+- **WHEN** the user configuration declares a `[tools]` layer, and the same project is brought up once with `[agent]` and once without
+- **THEN** both sandboxes have the layer's entries after the project's, and `PATH` is identical in both
 
 ### Requirement: Credential command for up
 Only the user configuration SHALL accept `[agent.credentials.<recipe>] command`

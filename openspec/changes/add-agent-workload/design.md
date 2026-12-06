@@ -59,6 +59,12 @@ Constraints that shape everything below:
 
 ### 1. The tooling layer is a declarative environment, declared by the user
 
+**Superseded by `remove-tooling-layer` (2026-12-04), once implemented.** The layer is
+removed, not replaced: an agent comes from a verified package
+(`add-agent-packages`), and anything else the project needs is declared in
+its environment. Decisions 4 and 5 go with it. The credentials half of this
+change (Decisions 2 and 6) is unaffected.
+
 Options for getting an agent runtime inside. Three were considered when
 this was written; (d) was added on reading what the ecosystem ships, and
 (e) only became possible later — the count is left visible rather than

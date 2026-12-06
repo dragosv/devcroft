@@ -9,7 +9,7 @@ Most repositories have no reproducible environment, and devcroft today offers th
   - **Linux:** the workspace, `HOME` and every writable path are mounted `noexec`.
   - **macOS:** `process-exec` and executable mapping are allowed only inside the agent’s object.
 
-  devcroft’s base runtime, the user’s tooling layer and any provider are absent. A host that cannot enforce this refuses.
+  devcroft’s base runtime and any provider are absent. A host that cannot enforce this refuses.
 - Only agent sessions run (`agent run`, `agent acp`). `shell`, `exec`, `ssh` and `proxy` are refused, and there are no hooks, services or ports.
 - Egress is the recipe’s hosts alone, through devcroft’s proxy and broker. The user’s own `[credentials]` are withheld.
 - The workspace is read-write. `.git` stays read-only, because Git configuration and hooks run on the host without review, and the manifest stays protected.

@@ -53,6 +53,9 @@ before restrictions are applied, and SHALL fail `up` if either cannot be
 satisfied rather than starting a sandbox in which the declared tool or
 credential is missing.
 
+**Amended by `remove-tooling-layer` (2026-12-04), once implemented:** the
+tooling part goes. Credentials still resolve before restriction.
+
 #### Scenario: Unsatisfiable credential fails up
 - **WHEN** a requested credential file does not exist on the host
 - **THEN** `up` fails naming the missing credential, rather than starting
@@ -64,6 +67,9 @@ which layer the user's configuration names — like a change to the
 project environment: a running sandbox keeps the layer it was brought up
 with, `status` reports it stale, and `up --recreate` applies the change.
 A plain `up` against a running sandbox SHALL NOT re-resolve the layer.
+
+**Superseded by `remove-tooling-layer` (2026-12-04), once implemented.** A legacy layer is
+never re-resolved, fingerprinted or reported stale; `up --recreate` drops it.
 
 #### Scenario: Plain up keeps the recorded layer
 - **WHEN** the layer's lock changes and `up` runs against the running

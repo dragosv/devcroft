@@ -29,6 +29,13 @@ The system SHALL accept a TOML manifest with sections `[sandbox]`, `[env]`,
 `[filesystem]`, `[network]`, `[ssh]`, `[hooks]`, where only `[sandbox].name`
 is mandatory and every other field has a documented default.
 
+**Amended by `remove-manifest-filesystem` (2026-12-04), once implemented:**
+`[filesystem]` leaves the schema and a manifest that contains it is refused
+at layer `config`. The minimal manifest's workspace grant then comes from
+devcroft's own rule (origin `workspace`), not from a default
+`filesystem.allow`. Until that change lands, this requirement describes the
+code.
+
 #### Scenario: Minimal manifest
 - **WHEN** the manifest contains only `[sandbox] name = "myproj"`
 - **THEN** validation succeeds with defaults: provider `flox`,
@@ -100,6 +107,13 @@ reads and what every other check in this requirement (deny-wins-over-allow,
 the sensitive-path warning, baseline-deny-unless-granted) reasons about, and
 none of those checks may be silently bypassed by what the string actually
 resolves to on disk.
+
+**Superseded by `remove-manifest-filesystem` (2026-12-04), once implemented.**
+The keys this requirement validates are removed, so are its checks (useless
+deny, traversal, project-relative symlink escape, sensitive-path warning).
+No non-empty `deny` compiles even today: it fails either here or at
+`DenyOverlapsAllow`. Until that change lands, this requirement describes the
+code.
 
 #### Scenario: A deny nested inside a broader allow is rejected, not narrowed
 - **WHEN** `allow = ["~"]` and `deny = ["~/.ssh"]`

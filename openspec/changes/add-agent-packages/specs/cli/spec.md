@@ -20,11 +20,28 @@ The host CLI SHALL provide `agent list`, `agent install <recipe> [--version <v>]
 - **WHEN** `devcroft agent list` runs outside any sandbox
 - **THEN** it succeeds rather than reporting that it is not inside a sandbox
 
-### Requirement: Fleet refuses a selected agent until qualified
-Until fleet consumes recipes, `fleet up` with an agent selected SHALL fail at
-layer `config` saying fleet does not run recipes yet, rather than ignoring the
-selection.
+### Requirement: Fleet warns about a selected agent until it runs recipes
+Until a later change lets fleet launch an agent from its package, `fleet up`
+SHALL read `[agent]` from the user configuration and nothing else from it. An
+`[agent]` table that fails validation SHALL fail `fleet up` at layer `config`,
+naming the key. When `[agent]` selects a recipe, `fleet up` SHALL print
+exactly one warning. The warning SHALL name the recipe, say that fleet doesn't
+run recipes yet, and name the fallback: the agents start without it, and
+`fleet run` runs the commands it's given. `fleet up` SHALL then start the
+agents without the recipe. It SHALL NOT materialize an agent object, and it
+SHALL NOT add an `agent:<recipe>` rule, a broker route or a recipe host. The
+change that lets fleet launch from a package SHALL replace this requirement
+and say how the agent is started, by absolute path, in each agent's sandbox.
 
 #### Scenario: Fleet with an agent
-- **WHEN** the user configuration selects a recipe and `fleet up` runs
-- **THEN** it fails naming the recipe and the missing support
+- **WHEN** the user configuration selects a recipe and `fleet up --agents 2` runs
+- **THEN** it prints one warning naming the recipe, the missing support and the fallback
+- **AND** both agents start, no agent object is downloaded or published, and no agent's policy has an `agent:<recipe>` rule
+
+#### Scenario: Fleet with an invalid agent table
+- **WHEN** the user configuration contains `[agent] nmae = "fixture-agent"` and `fleet up` runs
+- **THEN** it fails at layer `config` naming the key, and no agent starts
+
+#### Scenario: Fleet ignores the rest of the user configuration
+- **WHEN** the user configuration contains `[tools]` and no `[agent]`, and `fleet up` runs
+- **THEN** `fleet up` behaves exactly as it does without the user configuration, with no warning

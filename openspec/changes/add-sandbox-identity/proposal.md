@@ -18,7 +18,9 @@ as an explicit alternative. Two further facts make it pressing now:
 
 - The base-runtime changes put devcroft's pinned runtime, namespace directory
   and macOS redirect library under `<project>/.devcroft/<name>/`, which the
-  default `filesystem.allow = ["."]` makes writable from inside. An identity
+  workspace grant makes writable from inside (today the default
+  `filesystem.allow = ["."]`, and devcroft's `workspace` rule after
+  `remove-manifest-filesystem`). An identity
   that does not own the environment is the clean way to keep the environment
   out of the workload's reach, on top of the policy rule `add-own-userland`
   adds.

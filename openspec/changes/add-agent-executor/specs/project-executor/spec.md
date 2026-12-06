@@ -9,8 +9,8 @@ The experiment SHALL use one fixture and one qualified real agent to determine w
 - **THEN** the record shows which process tree and toolchain executed the test, the observed exit result and which settings could change routing
 
 #### Scenario: Separate credential custody
-- **WHEN** the experiment runs a project command alongside an agent holding a synthetic credential, including attempts to forward that variable in `[env] forward` or cover the agent `HOME` / socket root in `filesystem.read`
-- **THEN** colliding `[env] forward` and overlapping canonical `Read`/`ReadWrite` grants are refused, and the record states whether the project could obtain the value or its credential route
+- **WHEN** the experiment runs a project command alongside an agent holding a synthetic credential, including attempts to forward that variable in `[env] forward` and a workspace or provider grant that would cover the agent `HOME` / socket root
+- **THEN** colliding `[env] forward` and overlapping canonical `Read`/`ReadWrite` grants are refused, a manifest `[filesystem]` table is refused at parse (`remove-manifest-filesystem`), and the record states whether the project could obtain the value or its credential route
 
 #### Scenario: Qualification is incomplete or platform-gated
 - **WHEN** any of these has not been demonstrated:

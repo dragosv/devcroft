@@ -4,18 +4,20 @@
 Every rule an agent recipe adds SHALL carry origin `agent:<recipe>` and SHALL
 appear in `policy --render`. These are: read-only access to its object, any
 library or loader path the recipe declares for the current platform,
-read-write access to the sandbox `HOME` (`<project>/.devcroft/<name>/home`, so
-the agent can keep its state when the manifest grants no `.`; today that
-directory is only an exception to the artifact directory's write-deny, not a
-grant), its API network destinations, and its `[launch.env]` variables, shown
+read-write access to the sandbox `HOME` (`<project>/.devcroft/<name>/home`,
+granted explicitly so the rendered policy names the agent's state as the
+agent's; today that directory is writable only through the `workspace` grant
+and the exception to the artifact directory's write-deny), its API network destinations, and its `[launch.env]` variables, shown
 as reaching the agent only. When `auth = "api-key"` is selected, the brokered host SHALL also
 carry `credential:broker`. No agent rule SHALL grant `/usr/bin`, write access
 inside the artifact store, any path under devcroft's data directory, or a
-`PATH` entry.
+`PATH` entry. `agent:<recipe>` SHALL join `remove-manifest-filesystem`'s list
+of filesystem origins and the origin table in `docs/invariants.md` before any
+rule carries it.
 
-#### Scenario: Rendered agent rules without a project root grant
-- **WHEN** a sandbox whose `devcroft.toml` does not grant `.` brings up the `opencode` recipe, runs `policy --render`, and starts the agent with `devcroft agent run`
-- **THEN** the object, the sandbox `HOME` and the qualified provider host appear with origin `agent:opencode`, the agent starts, and it writes its history under `HOME`
+#### Scenario: Rendered agent rules
+- **WHEN** a sandbox brings up the `opencode` recipe, runs `policy --render`, and starts the agent with `devcroft agent run`
+- **THEN** the object, the sandbox `HOME` and the qualified provider host appear with origin `agent:opencode`, apart from the project root's `workspace` rule, the agent starts, and it writes its history under `HOME`
 
 #### Scenario: No agent, no agent rules
 - **WHEN** a sandbox is brought up without an agent
@@ -26,10 +28,9 @@ Before teardown and provider resolution, `up` SHALL check the network
 prerequisites (the broker checks, the egress-proxy decision and the recipe's
 hosts) against the manifest's network policy composed with the recipe's active
 hosts, and the agent's executable against the agent's own grants and the
-baseline. Provider grants and the tooling layer add only filesystem paths,
-never hosts, so these checks need no provider resolution. `policy --render`,
+baseline. Provider grants add only filesystem paths, never hosts, so these checks need no provider resolution. `policy --render`,
 `why` and compilation SHALL all use one final policy that composes the
-manifest, the agent's rules, the provider's grants and the tooling layer.
+manifest, the agent's rules and the provider's grants.
 Selecting an agent SHALL be the only user-configuration input that adds egress
 hosts, limited to the recipe's own active hosts, and `up` SHALL print them on
 every run.

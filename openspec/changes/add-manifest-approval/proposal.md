@@ -1,11 +1,11 @@
 ## Why
 
-A repository's `devcroft.toml` decides what its own sandbox may reach: extra filesystem grants, egress, published ports and forwarded host variables. Today devcroft applies it as written. The workload can also rewrite it, because the default `filesystem.allow = ["."]` grants that file read-write, so the next `up` applies whatever sandboxed code wrote. Running agents on repositories the user did not write is the 1.0 goal, and it needs the opposite default: the repository asks, and the user approves.
+A repository's `devcroft.toml` decides what its own sandbox may reach: egress, published ports, forwarded host variables and provider-selected host resources. Since [`remove-manifest-filesystem`](../remove-manifest-filesystem/proposal.md) it names no host path to grant. Today devcroft applies it as written. The workload can also rewrite it, because the workspace grant covers that file read-write, so the next `up` applies whatever sandboxed code wrote. Running agents on repositories the user did not write is the 1.0 goal, and it needs the opposite default: the repository asks, and the user approves.
 
 ## What Changes
 
 - **BREAKING** Every checkout's manifest is `untrusted` until the user approves it. An untrusted manifest still selects the provider, services, hooks and identity, and still narrows the policy. It grants nothing beyond the workspace, the provider and the baseline:
-  - no extra filesystem grants;
+  - no provider-selected host resource, such as `env.pixi.macos_sdk`;
   - no egress, loopback widening, host-reachable ports or provisioning network;
   - no `[env] forward` and no SSH agent forwarding;
   - the user's own `[credentials]` are not delivered.
@@ -16,9 +16,9 @@ A repository's `devcroft.toml` decides what its own sandbox may reach: extra fil
 - Admission covers attachment. Every path that attaches to a generation started `trusted` re-checks the hash and refuses when it no longer matches: `AlreadyUp`, auto-up in `exec`/`shell`/`ssh`/`proxy`, `agent run` and `agent acp`. Every attach also checks that the sandbox belongs to the discovered checkout.
 - Git’s configuration and hooks (`.git/config`, `.git/hooks/`) are read-only in an untrusted checkout, because Git runs them on the host without review. Commits still work.
 - An untrusted checkout runs no repository code on the host: nix, flox, devbox, devenv and mise refuse it and name `devcroft trust` or `devcroft up --file-only`, while pixi can qualify.
-- Admission refusals go to `stderr` only, so `ProxyCommand` stays usable. A grant for a path that doesn’t exist is reported as not applied instead of dropped silently.
+- Admission refusals go to `stderr` only, so `ProxyCommand` stays usable.
 - The workload cannot read, modify, delete or replace the authoritative manifest, even with a read-write workspace. A symlinked or multiply linked manifest is refused. `status` reports whether the name is still listed.
-- The workspace grant becomes a base rule with origin `workspace`, separate from the parser’s default `filesystem.allow = ["."]`. `policy --render` shows unapplied manifest keys as not applied.
+- Builds on `remove-manifest-filesystem`, which makes the workspace grant devcroft’s rule (origin `workspace`). This change compiles it in both states. `policy --render` shows unapplied manifest keys as not applied.
 
 ## Capabilities
 
@@ -28,7 +28,7 @@ A repository's `devcroft.toml` decides what its own sandbox may reach: extra fil
 
 ### Modified Capabilities
 
-- `policy`: the `workspace` base rule, rendering of unapplied keys, and protection of the manifest from the workload.
+- `policy`: the `workspace` rule in both states, rendering of unapplied keys, and protection of the manifest from the workload.
 - `cli`: the `trust` command, trust state in `status`, and approval by `init`.
 
 ## Impact

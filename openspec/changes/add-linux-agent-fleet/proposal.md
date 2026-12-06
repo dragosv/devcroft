@@ -31,9 +31,12 @@
   also settles who may hold `nix-daemon` authority (its P2a/P2b), which fleet
   needs because N agents sharing one host-global store is precisely the case
   where handing a project hook that authority is worst.
-- `add-agent-workload` — for the agent's own tooling and credentials. Fleet
-  runs coding agents; it does not define what a coding agent *is*, how its
-  runtime is declared, or how its credentials reach it. See "Composing with
+- `add-agent-packages` — for the agent itself, a verified package started by
+  absolute path, and `add-agent-workload` for how its credentials reach it.
+  Fleet runs coding agents; it does not define what a coding agent *is*, how
+  its runtime is declared, or how its credentials reach it. The user tooling
+  layer `add-agent-workload` once supplied is removed by
+  `remove-tooling-layer`. See "Composing with
   the agent workload" below.
 - `add-agent-interaction` — for an agent that stops and needs something. Not a
   hard dependency, but it should land **before** this change builds its
@@ -100,14 +103,15 @@ claim; a fleet where agents share the host's database has not made it.
 ## Composing with the agent workload
 
 Fleet runs coding agents. It deliberately does not define what one *is* — that
-is `add-agent-workload`'s subject, and the two compose rather than overlap:
+is `add-agent-packages`' subject, with credentials from `add-agent-workload`,
+and they compose rather than overlap:
 
 ```
 fleet          →  the agent gets a private /workspace, its own netns, its own
                   cgroup leaf, its own service stack, its own SSH endpoint
-agent-workload →  what actually runs in there: the agent's tooling environment
-                  (claude, codex, git), declared and lock-backed like any other
-                  environment, plus how its credentials reach it
+agent-packages →  what actually runs in there: the agent (claude, codex), from a
+                  verified, pinned package, started by absolute path; its
+                  credentials come through agent-workload
 provisioning   →  how both of those environments get materialized without
                   running project code on the host first
 ```
@@ -121,17 +125,27 @@ ssh a18.myrepo.devcroft 'cd /workspace && codex --task "Review a17's changes"'
 ssh a19.myrepo.devcroft 'cd /workspace && cargo test'
 ```
 
+Until a later change lets fleet launch an agent from its package, `fleet up`
+reads only `[agent]` from the user configuration, prints one warning when it
+selects a recipe, and starts the agents without it (`add-agent-packages`,
+"Fleet warns about a selected agent until it runs recipes").
+
 Three constraints this composition imposes, worth stating before either change
 is built, because getting them wrong is expensive later:
 
-1. **The agent's tooling must not be a host binary bind-mounted in.** That would
+1. **The agent must not be a host binary bind-mounted in.** That would
    reintroduce `host` passthrough — the thing `docs/decisions.md` rejects by
    design — and make an agent's behaviour depend on the operator's machine. It
-   is a declared, lock-backed environment or it is not reproducible.
-2. **Composition order must be explicit.** Base runtime → project environment →
-   agent tooling → manifest `env.vars` as the final override. Otherwise a
-   `node`, `python`, `git` or `cargo` from the tooling layer silently shadows
-   the project's, and the failure looks like the project's fault.
+   is a verified, pinned package or it is not reproducible.
+2. **Composition order must be explicit.** From lowest to highest precedence:
+   base runtime → project environment → manifest `env.vars` as the final
+   override. On `PATH` that means the project's entries first, then the POSIX
+   shell's directory, then the runtime. The agent is started from its
+   package by absolute path and never on `PATH`. Otherwise a `node`, `python`,
+   `git` or `cargo` from the agent's runtime could shadow the project's, and
+   the failure would look like the project's fault. An earlier version put a
+   user tooling layer between the project and `env.vars`;
+   `remove-tooling-layer` removes it, and fleet adds no tooling input.
 3. **Credentials need a real mechanism, not a name.** `add-agent-workload`
    currently refers to "the backend's credential mechanism"; the process
    backend has no credential broker, so today that would be ordinary

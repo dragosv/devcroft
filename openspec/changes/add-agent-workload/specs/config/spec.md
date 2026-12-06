@@ -26,6 +26,10 @@ file naming the layer's provider and the directory holding its
 environment, and SHALL accept the same as `up --tools <path>`. The
 system SHALL NOT accept a `[tools]` section in `devcroft.toml`.
 
+**Superseded by `remove-tooling-layer` (2026-12-04), once implemented.** `[tools]` still
+parses as a removed table, and every command that builds a generation
+refuses it.
+
 #### Scenario: Layer declared in the user configuration
 - **WHEN** the user configuration has `[tools]` with a provider and a
   path

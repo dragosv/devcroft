@@ -38,7 +38,7 @@ Alternative rejected: `env.provider = "none"`. It would put a non-executing prof
 
 **D4. Execution confined to the object.**
 
-- **Linux:** the view mounts the workspace, the sandbox `HOME`, `/tmp` and every other writable path with `MS_NOEXEC`, which also refuses executable mappings, so a workspace `.so` cannot be loaded. Only the agent’s object, and any loader or library the recipe declares for the platform, is mounted executable. devcroft’s runtime directory, the tooling layer and any store are not in the view. The keeper is already running when the agent starts and needs no executable grant of its own. Where the kernel supports it (Linux 6.3 and later), the sandbox’s PID namespace sets `vm.memfd_noexec = 2` to close fileless execution.
+- **Linux:** the view mounts the workspace, the sandbox `HOME`, `/tmp` and every other writable path with `MS_NOEXEC`, which also refuses executable mappings, so a workspace `.so` cannot be loaded. Only the agent’s object, and any loader or library the recipe declares for the platform, is mounted executable. devcroft’s runtime directory and any store are not in the view. The keeper is already running when the agent starts and needs no executable grant of its own. Where the kernel supports it (Linux 6.3 and later), the sandbox’s PID namespace sets `vm.memfd_noexec = 2` to close fileless execution.
 - **macOS:** the profile denies `process-exec*` and `file-map-executable` everywhere except the object and its declared libraries, instead of following read grants.
 - **Both:** a host that cannot build this (no mount view, Landlock-only fallback, or a backend without the rule) refuses file-only at layer `backend`.
 

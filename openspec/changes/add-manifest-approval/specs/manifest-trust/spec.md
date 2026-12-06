@@ -4,37 +4,36 @@
 Every checkout's manifest SHALL be `untrusted` unless an approval record for
 that checkout is `approved` for the exact bytes being loaded. An untrusted
 manifest SHALL still select the provider, services, hooks, identity and
-sandbox name, and its narrowing keys (`filesystem.deny`, `network.default =
-"deny"`, `env.require_native_apple_evidence`) and literal `[env.vars]` SHALL
+sandbox name, and its narrowing keys (`network.default = "deny"`,
+`env.require_native_apple_evidence`) and literal `[env.vars]` SHALL
 apply, except `[env.vars]` entries naming loader or trust-store variables
 (`LD_*`, `DYLD_*`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`).
 `network.ports` and service ports SHALL apply where the sandbox has its own
 network namespace, because there they only permit binding inside it. These
 widening keys SHALL NOT apply:
 
-- `filesystem.allow` beyond the workspace, and `filesystem.read`;
 - `network.default = "allow"`, `network.allow` and `network.loopback = "any"`;
 - a service's `expose`, and `network.ports` and service ports where the sandbox shares the host's loopback (macOS), since there a listener is reachable from the host;
 - `provisioning.network.allow`;
 - `env.forward`;
 - `ssh.forward_agent`, which would bridge the user's SSH agent socket into the sandbox;
-- any provider key that grants a host path outside the workspace, such as `env.pixi.macos_sdk`.
+- any provider key that selects a host resource outside the workspace, such as `env.pixi.macos_sdk`.
 
 `up` SHALL print one line naming each key it did not apply, with a summary
 and never a value. When the remaining combination is invalid, `up` SHALL fail
 at layer `config` naming `devcroft trust`.
 
 #### Scenario: Widening keys of an untrusted manifest
-- **WHEN** an unapproved manifest declares `filesystem.read = ["~/notes"]`, `network.allow = ["example.com"]` and `[env] forward = ["MARKER"]`, and `up` runs
-- **THEN** the sandbox cannot read `~/notes`, cannot reach `example.com`, has no `MARKER`, and `up` names the three keys
+- **WHEN** an unapproved manifest declares `network.allow = ["example.com"]`, `[env] forward = ["MARKER"]` and `ssh.forward_agent = true`, and `up` runs
+- **THEN** the sandbox cannot reach `example.com`, has no `MARKER` and no forwarded agent socket, and `up` names the three keys
 
 #### Scenario: Services still bind on Linux
 - **WHEN** an unapproved manifest declares a Postgres service on port 5432 and the Linux sandbox has its own network namespace
 - **THEN** the service binds `127.0.0.1:5432` inside the sandbox, and nothing listens on the host
 
 #### Scenario: Narrowing still applies
-- **WHEN** an unapproved manifest declares `filesystem.deny = ["secrets"]`
-- **THEN** `secrets` under the workspace is denied
+- **WHEN** an unapproved manifest declares `network.default = "deny"` with `network.allow = ["example.com"]`
+- **THEN** egress stays denied, `example.com` included, and `up` names `network.allow` as not applied
 
 #### Scenario: A workload cannot approve its own grants
 - **WHEN** a process in the sandbox adds `network.allow` hosts by any route and the user runs `up --recreate`

@@ -2,8 +2,8 @@
 
 `config::load` reads `devcroft.toml` and the compiled policy follows it key for key. Two facts make that unsafe for a repository the user did not write:
 
-- **The workload can rewrite the file.** `filesystem.allow` defaults to `["."]` (`src/config/mod.rs`). The read-only rule covers only `.devcroft/<name>/` (except `home` and `run`), and the Linux view binds the workspace, manifest included.
-- **The file grants itself authority.** `filesystem.allow` and `read` widen access. `network.default`, `allow`, `loopback` and `ports` open routes, and `provisioning.network.allow` opens the hook's. `[env] forward` reads host values in `apply_manifest_env`. Separately, the user's `[credentials] env` and `[[credentials.broker]]` reach every sandbox the user brings up.
+- **The workload can rewrite the file.** The workspace grant is read-write: today through the default `filesystem.allow = ["."]`, and after `remove-manifest-filesystem` as devcroft’s rule with origin `workspace`. The read-only rule covers only `.devcroft/<name>/` (except `home` and `run`), and the Linux view binds the workspace, manifest included.
+- **The file grants itself authority.** `remove-manifest-filesystem` takes filesystem grants out of the manifest; what remains still widens access. `network.default`, `allow`, `loopback` and `ports` open routes, and `provisioning.network.allow` opens the hook's. `[env] forward` reads host values in `apply_manifest_env`. Separately, the user's `[credentials] env` and `[[credentials.broker]]` reach every sandbox the user brings up.
 
 `maybe_auto_up` accepts any healthy keeper by sandbox name before it discovers the manifest, so an attach is not tied to a checkout either. `Meta` and the compiled profile already live in devcroft's data directory, which the baseline denies to every sandbox.
 
@@ -46,23 +46,22 @@ The data directory is baseline-denied to every sandbox, so no workload can forge
 
 **D5. One effective manifest.** Admission turns the loaded manifest into an `EffectiveManifest`, and every later phase reads only that type: preflight, the proxy decision, provider resolution, provisioning, environment capture, compilation, rendering and `Meta`. When the checkout is untrusted, admission clears each widening key and records it in a `NotApplied` list (key and summary, never a value):
 
-- `filesystem.allow` beyond the workspace, and `filesystem.read`;
 - `network.default = "allow"`, `network.allow` and `network.loopback = "any"`;
 - a service’s `expose`, and `network.ports` and service ports where the loopback is shared with the host (macOS);
 - `provisioning.network.allow`;
 - `env.forward`;
 - `ssh.forward_agent`;
-- any provider key that grants a host path outside the workspace (`env.pixi.macos_sdk`).
+- any provider key that selects a host resource outside the workspace (`env.pixi.macos_sdk`).
 
 Each of these widens what the sandbox can reach or what can reach it. `expose` and a port on a shared loopback make a sandboxed listener reachable from the host, where a browser or a local tool talks to it. `ssh.forward_agent` bridges the user’s SSH agent socket in. Neither is something a repository may grant itself.
 
-On Linux with the sandbox’s own namespace, `network.ports` and service ports stay applied. There they only let a service bind inside a route-less namespace (Landlock refuses `bind` without them), and nothing reaches them from the host except an SSH tunnel the user opens. Clearing them would stop every service the untrusted manifest still selects. A filesystem grant whose path is absent at `up` goes on the same list, with the reason `absent`. Today it's dropped silently while `policy --render` still shows it granted (`docs/known-gaps.md`).
+On Linux with the sandbox’s own namespace, `network.ports` and service ports stay applied. There they only let a service bind inside a route-less namespace (Landlock refuses `bind` without them), and nothing reaches them from the host except an SSH tunnel the user opens. Clearing them would stop every service the untrusted manifest still selects. The `absent` case that an earlier draft listed here is gone: with no filesystem grant in the manifest, `remove-manifest-filesystem` closes that known gap.
 
-Narrowing keys stay applied: `filesystem.deny`, `network.default = "deny"` and `require_native_apple_evidence`. `[env.vars]` is literal data and stays applied, except loader and trust-store variables (`LD_*`, `DYLD_*`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`), which would let the repository redirect how an agent’s runtime starts or what it trusts. When clearing leaves an invalid combination, `up` refuses at layer `config` naming `devcroft trust`.
+Narrowing keys stay applied: `network.default = "deny"` and `require_native_apple_evidence`. `filesystem.deny` was on this list, but no non-empty deny ever compiled, and `remove-manifest-filesystem` removes it. `[env.vars]` is literal data and stays applied, except loader and trust-store variables (`LD_*`, `DYLD_*`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`), which would let the repository redirect how an agent’s runtime starts or what it trusts. When clearing leaves an invalid combination, `up` refuses at layer `config` naming `devcroft trust`.
 
 The alternative was gating in the keeper. It would not cover the phases that run host-side before restriction (`resolve_for_up`, `__provision`). Making the raw grants unreachable after admission is the structural guard.
 
-**D6. The workspace grant is a base rule.** The project root’s read-write grant gets origin `workspace` and is compiled in both states. The parser’s default `allow = ["."]` stops being the source of it. A manifest that writes `"."` explicitly adds nothing.
+**D6. The workspace grant comes from `remove-manifest-filesystem`.** That change makes the project root’s read-write grant devcroft’s rule with origin `workspace` (its D2). This change compiles it in both states, and nothing in the manifest can add or remove it.
 
 **D7. The user’s credentials follow trust.** `[credentials] env` and `[[credentials.broker]]` from the user configuration are delivered only to trusted checkouts, and `up` names the ones it withheld. A selected agent recipe’s credential is an explicit per-sandbox request (`add-agent-packages`), so it is still delivered.
 

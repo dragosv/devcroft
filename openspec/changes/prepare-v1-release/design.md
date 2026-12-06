@@ -24,6 +24,8 @@
 - the `devcroft.toml` and user-configuration keys and their meaning;
 - the behaviors `docs/stability.md` lists.
 
+Keys and flags removed before 1.0 are not part of it: `[filesystem]` in `devcroft.toml` (`remove-manifest-filesystem`), and `[tools]` in the user configuration with `up --tools` (`remove-tooling-layer`). A configuration that still has a removed key is refused at layer `config`, the D4 pattern: never defaulted silently. `docs/stability.md`, once written, lists none of them.
+
 Message wording is not stable, but the layer and code are. After 1.0, semver applies to that surface only. The alternative of covering the `pub` items too was rejected: `src/lib.rs` publishes internals so `tests/` can drive them, and freezing them would freeze the implementation.
 
 **D2. A private channel before 1.0.** `SECURITY.md` names the channel, what to include and the response window. GitHub private vulnerability reporting needs no infrastructure, so it’s the default proposal. The owner sets it up, since it needs the owner’s account.

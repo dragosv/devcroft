@@ -1,10 +1,9 @@
 ## ADDED Requirements
 
 ### Requirement: The workspace grant is a base rule
-The project root's read-write grant SHALL carry origin `workspace` and SHALL be
-compiled whether the checkout is trusted or not. It SHALL NOT depend on the
-parser's default for `filesystem.allow`. An explicit `"."` in the manifest SHALL
-add no second rule.
+The project root's read-write grant, which `remove-manifest-filesystem` makes
+devcroft's rule with origin `workspace`, SHALL be compiled whether the checkout
+is trusted or not. No manifest key SHALL add or remove it.
 
 #### Scenario: Untrusted checkout keeps its workspace
 - **WHEN** an unapproved checkout is brought up and `policy --render` runs
@@ -13,19 +12,12 @@ add no second rule.
 ### Requirement: Unapplied manifest keys are rendered as not applied
 `policy --render` SHALL list each manifest key the effective manifest did not
 apply, with its origin `manifest:<key>` and the reason `not applied:
-untrusted`. A filesystem grant whose path does not exist at `up` SHALL be
-listed the same way with the reason `not applied: absent`, and `up` SHALL name
-it. Today such a grant is dropped silently while still rendered as granted.
-The compiled profile SHALL contain no rule from either kind, and `why` SHALL
+untrusted`. The compiled profile SHALL contain no rule from such a key, and `why` SHALL
 answer from the same list.
 
 #### Scenario: Rendering an untrusted manifest
 - **WHEN** an unapproved manifest allows a host and `policy --render` runs
 - **THEN** the host appears as not applied, and `why` on that host reports it denied
-
-#### Scenario: Grant for a path that does not exist
-- **WHEN** an approved manifest grants `filesystem.read = ["/opt/data"]` and `/opt/data` does not exist at `up`
-- **THEN** `up` names the grant, `policy --render` shows it as `not applied: absent`, and `why` on that path reports it denied
 
 ### Requirement: The workload cannot reach the authoritative manifest
 In every sandbox, trusted or not, processes SHALL be unable to open, write,

@@ -7,4 +7,4 @@
 ## 2. Verify boundary and native build
 
 - [ ] 2.1 Add macOS integration tests in `tests/pixi_provider_e2e.rs` verifying: a Conda C/Rust compile succeeds with `macos_sdk = true`, `policy --render` shows `host:macos-sdk` `(no-exec)` on `.../SDKs/MacOSX*.sdk` alone, `/Library/Developer/CommandLineTools/usr/bin/clang` and `/usr/bin/clang` remain denied (`EPERM`), executing a binary inside a synthetic `MacOSX.sdk` fixture fails `EPERM`, and `base-runtime` provenance records zero `host:` utilities.
-- [ ] 2.2 Document `[env.pixi] macos_sdk` and the data-only `host:macos-sdk` exception in `docs/decisions.md` and `samples/pixi-sample/README.md`.
+- [ ] 2.2 Document `[env.pixi] macos_sdk` and the data-only `host:macos-sdk` exception in `docs/decisions.md` and `samples/pixi-sample/README.md`, and add `host:macos-sdk` to the origin table in `docs/invariants.md` (`remove-manifest-filesystem` D1).
