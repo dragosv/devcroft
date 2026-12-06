@@ -326,23 +326,36 @@ message points to `devcroft logs`.
 
 ## Risks / Trade-offs
 
-- **[Measured, open] Installers that run `bash` by name don't work
-  confined.** devcroft's runtime has no `bash` by design (sessions refuse a
-  `#!/bin/bash` script). Two installers need one:
-  - mise's core `node`: after installing, mise runs `npm -v` through its
-    own `bin/npm` wrapper, a `#!/usr/bin/env bash` script. The runtime's
-    `env` also takes a `-v` after the script as its own option.
-  - pixi with any PyPI dependency: before installing PyPI packages, pixi
-    activates the environment through rattler's shell activator, which
-    runs a named shell, and fails with "failed to activate 'default': No
-    such file or directory" (task 3.2, measured on macOS ARM64).
+- **[Measured, resolved by owner decision 2026-12-06] Installers that run
+  `bash` by name.** devcroft's runtime has no `bash` in sessions, by design.
+  Measured:
+  - pixi, before any PyPI install, activates the environment through
+    rattler's activator, which runs `bash` by name. The activation script
+    then runs `/bin/sh` and `/usr/bin/env` by path.
+  - mise's core `node` wrote its own `bin/npm`, a `#!/usr/bin/env bash`
+    wrapper. It sits in the installed tool, so it reaches sessions.
+  - The runtime's `env` has no option bug: "use -[v]S to pass options in
+    shebang lines" is only the hint it prints after "No such file or
+    directory".
 
-  → Each install fails with the installer's output shown. Admitting them
-  needs an owner decision: give installers the runtime's shell under the
-  name `bash` during materialization only, or require the environment to
-  supply `bash`. Tasks 3.2 and 5.4's `node = "24"` scenario wait on it.
-  Core `go`, aqua tools and Conda environments install confined.
+  → The confined installer's runtime has a `bash` link to the runtime's
+  shell, which turns posix mode off under that name and accepts
+  `--noprofile`, `--norc` and `--posix`. Its namespace maps `/bin/bash` to
+  it. Sessions are unchanged.
 
+  pixi is signed with the hardened runtime, so macOS strips the redirect
+  library from it and from its children. When a runtime applet starts
+  without the library but with `DEVCROFT_REDIRECT_RESTORE`, which only an
+  installer gets, it restores the library and re-executes itself once. So
+  the activation script's `/bin/sh` and `/usr/bin/env` resolve to the
+  runtime's, not the host's.
+
+  mise runs with `MISE_NODE_NPM_SHIM=false`, so `npm` is node's own
+  `#!/usr/bin/env node` script and runs in sessions (`ADAPTER` is
+  `mise-confined-2`).
+
+  If a real `postinstall` or sdist hits something the runtime shell lacks,
+  the fallback is a pinned `bash` for installers only.
 - **[Risk] A backend needs a host or path that can't be derived** (a plugin
   that fetches from an arbitrary URL). → It fails closed with the host named,
   and Group 0 records it. If it's common, a user allow key is added (C3).

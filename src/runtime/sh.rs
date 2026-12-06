@@ -4,7 +4,10 @@
 //! Not brush's own entry point, which parses the process's arguments itself,
 //! loads a configuration file and evaluates startup files. Nothing is read
 //! here before the command: no profile, no rc file, no `ENV` or `BASH_ENV`.
-//! Posix mode is always on, since `sh` is the only name that reaches this.
+//! Posix mode is on under the name `sh`. Under [`BASH_NAME`] it is off, so
+//! bash syntax parses, and bash's `--noprofile`, `--norc` and `--posix` are
+//! accepted. That name exists only in a confined installer's runtime
+//! (`add-confined-materialization`), never in a session's.
 //!
 //! What this shell does not do (traps on signals, `$!`, `wait PID`) is in
 //! `docs/known-gaps.md`; the remedy is a shell in the environment, which
@@ -16,6 +19,19 @@ use brush_builtins::ShellBuilderExt as _;
 
 /// The name that reaches this shell.
 pub const NAME: &str = "sh";
+
+/// The name a confined installer reaches it by, for an installer that runs
+/// `bash` (pixi's environment activator, mise's npm wrapper). Never linked
+/// into a session's runtime or namespace.
+pub const BASH_NAME: &str = "bash";
+
+/// Whether `argv0` names this shell as `bash`, a login form included.
+fn as_bash(argv0: &str) -> bool {
+    std::path::Path::new(argv0)
+        .file_name()
+        .and_then(|b| b.to_str())
+        .is_some_and(|b| b.strip_prefix('-').unwrap_or(b) == BASH_NAME)
+}
 
 /// The pinned upstream, part of the generation.
 pub const UPSTREAM: &str = "brush";
@@ -72,6 +88,14 @@ fn parse(argv0: &str, args: impl IntoIterator<Item = String>) -> Result<Invocati
         }
         if arg == "--login" {
             inv.login = true;
+            continue;
+        }
+        // No profile or rc file is ever read, so these change nothing; and
+        // `--posix` is what `sh` always is.
+        if as_bash(argv0) && ["--noprofile", "--norc", "--posix"].contains(&arg.as_str()) {
+            if arg == "--posix" {
+                inv.on.push("posix".to_owned());
+            }
             continue;
         }
         let (on, letters) = match (arg.strip_prefix('-'), arg.strip_prefix('+')) {
@@ -177,7 +201,7 @@ async fn run(argv0: &str, inv: Invocation) -> u8 {
         .no_editing(true)
         .profile(brush_core::ProfileLoadBehavior::Skip)
         .rc(brush_core::RcLoadBehavior::Skip)
-        .posix(true)
+        .posix(!as_bash(argv0) || inv.on.iter().any(|o| o == "posix"))
         .fds(fds)
         .shell_name(name)
         .shell_args(rest.to_vec())
@@ -356,5 +380,16 @@ mod tests {
         assert!(p(&["-Z"]).is_err());
         assert!(p(&["--bogus"]).is_err());
         assert!(p(&["-o"]).is_err());
+    }
+
+    /// Under `bash` the bash startup options are accepted; under `sh` they
+    /// stay invalid, as POSIX has them.
+    #[test]
+    fn bash_options_are_accepted_only_under_bash() {
+        let args = ["--noprofile", "--norc", "-c", "true"].map(str::to_owned);
+        let inv = parse("/rt/bash", args.clone()).unwrap();
+        assert_eq!(inv.command.as_deref(), Some("true"));
+        assert!(parse("sh", args).is_err());
+        assert!(as_bash("-bash") && as_bash("/x/bash") && !as_bash("sh"));
     }
 }

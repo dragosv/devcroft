@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use toml::Value;
 
-pub(crate) const ADAPTER: &str = "mise-confined-1";
+pub(crate) const ADAPTER: &str = "mise-confined-2";
 pub(crate) const QUALIFIED_VERSION: &str = "2026.11.9";
 
 /// Read-only project diagnostics. Tool installation and activation are never
@@ -1315,6 +1315,10 @@ fn materialize(
         env.remove(key);
     }
     env.insert("MISE_YES".into(), "1".into());
+    // mise wraps core node's `npm` in a `#!/usr/bin/env bash` script of its
+    // own, for reshimming, which a session can't run: sessions have no
+    // `bash` (measured, task 2.2). Without it `npm` is node's own.
+    env.insert("MISE_NODE_NPM_SHIM".into(), "false".into());
     // Verifiers that fetch from hosts beyond the lock's (attestations,
     // SLSA provenance) are off, as in the Group 0 measurement; the lock's
     // checksums are still verified (`MISE_LOCKED_REQUIRE_CHECKSUM`).

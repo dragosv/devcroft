@@ -117,8 +117,16 @@ pub fn dispatch_argv0() {
     else {
         return;
     };
+    let shell =
+        [super::sh::NAME, super::sh::BASH_NAME].contains(&base.strip_prefix('-').unwrap_or(base));
+    // Only for the runtime's shell and applets, never devcroft's own
+    // commands: a hardened process between this and its sandbox's library
+    // (`redirect::restore`).
+    if shell || find(base).is_some() {
+        super::redirect::restore();
+    }
     // A login shell's `argv[0]` is `-sh`.
-    if base.strip_prefix('-').unwrap_or(base) == super::sh::NAME {
+    if shell {
         super::sh::main();
     }
     if let Some(applet) = find(base) {

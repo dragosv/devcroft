@@ -19,6 +19,50 @@ pub const NS_VAR: &str = "DEVCROFT_NS";
 /// The variable dyld loads the library from.
 pub const INSERT_VAR: &str = "DYLD_INSERT_LIBRARIES";
 
+/// The library's path again, under a name dyld doesn't strip. A hardened
+/// process (pixi, Developer ID with the hardened runtime) has every
+/// `DYLD_*` variable removed, so its children start without the library.
+/// When one of them is a runtime applet, it puts [`INSERT_VAR`] back from
+/// this and runs itself again ([`restore`]). Set only for a confined
+/// installer (`add-confined-materialization`), never for a session.
+pub const RESTORE_VAR: &str = "DEVCROFT_REDIRECT_RESTORE";
+
+/// Set by [`restore`] on the process it runs, so it happens at most once.
+const RESTORED_VAR: &str = "DEVCROFT_REDIRECT_RESTORED";
+
+/// When this process is a runtime applet started without the library but
+/// with [`RESTORE_VAR`], run it again with the library loaded: what it then
+/// runs by `/bin/sh` or `/usr/bin/env` resolves through the namespace, as
+/// it would have without the hardened process in between. Returns when there
+/// is nothing to restore, or the restore can't run.
+pub fn restore() {
+    if !cfg!(target_os = "macos")
+        || std::env::var_os(INSERT_VAR).is_some()
+        || std::env::var_os(RESTORED_VAR).is_some()
+    {
+        return;
+    }
+    let Some(lib) = std::env::var_os(RESTORE_VAR) else {
+        return;
+    };
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let mut args = std::env::args_os();
+    let Some(argv0) = args.next() else {
+        return;
+    };
+    use std::os::unix::process::CommandExt as _;
+    let error = std::process::Command::new(exe)
+        .arg0(argv0)
+        .args(args)
+        .env(INSERT_VAR, lib)
+        .env(RESTORED_VAR, "1")
+        .exec();
+    // Not fatal: the applet runs as it would have, without the library.
+    let _ = error;
+}
+
 /// Whether this build carries the library.
 pub fn available() -> bool {
     !LIBRARY.is_empty()

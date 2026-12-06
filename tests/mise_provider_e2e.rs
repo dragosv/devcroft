@@ -528,3 +528,37 @@ fn doctor_names_no_host_shell() {
         assert!(!out.contains(&format!("shell {host_shell}")), "{out}");
     }
 }
+
+/// `add-confined-materialization` 5.4: `node = "24"` through core mise
+/// installs confined, and both `node` and `npm` run in the sandbox. mise's
+/// own `npm` wrapper is a `bash` script, which a session can't run, so the
+/// installer turns it off and `npm` is node's own.
+#[test]
+fn core_node_installs_confined_and_npm_runs() {
+    if qualified_host().is_none() {
+        return;
+    }
+    let name = format!("misenode{}", std::process::id());
+    let dir = std::env::temp_dir().join(format!("devcroft-mise-e2e-{name}"));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir = dir.canonicalize().unwrap();
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/mise-node");
+    for file in ["mise.toml", "mise.lock"] {
+        std::fs::copy(fixture.join(file), dir.join(file)).unwrap();
+    }
+    std::fs::write(
+        dir.join("devcroft.toml"),
+        format!(
+            "[sandbox]\nname = \"{name}\"\n[env]\nprovider = \"mise\"\n\
+             [filesystem]\nallow = [\".\"]\n[network]\ndefault = \"deny\"\n"
+        ),
+    )
+    .unwrap();
+    let p = Project(dir);
+    up(&p);
+    let o = devcroft(&p.0, &["exec", "--", "node", "--version"]);
+    assert_eq!(text(&o).trim(), "v24.23.0", "{}", text(&o));
+    let o = devcroft(&p.0, &["exec", "--", "npm", "--version"]);
+    assert!(o.status.success(), "npm: {}", text(&o));
+}

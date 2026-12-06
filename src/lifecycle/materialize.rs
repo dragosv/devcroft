@@ -246,12 +246,18 @@ pub(crate) fn run(req: Request<'_>) -> io::Result<Finished> {
         let mut runtime_view = crate::runtime::namespace::RuntimeView::default();
         if let Some(dir) = runtime {
             let roots: Vec<PathBuf> = mount_grants.iter().map(|g| g.path.clone()).collect();
-            let namespace = crate::runtime::namespace::compute(
+            let mut namespace = crate::runtime::namespace::compute(
                 &dir.to_string_lossy(),
                 &dir.join("sh"),
                 Some(dir),
                 &roots,
             );
+            // `/bin/bash` too, for a script that names it by path (a Conda
+            // post-link script). Only where the runtime has the link.
+            let bash = dir.join(crate::runtime::sh::BASH_NAME);
+            if bash.symlink_metadata().is_ok() {
+                namespace.push((crate::runtime::sh::BASH_NAME.to_owned(), bash));
+            }
             if cfg!(target_os = "linux") {
                 runtime_view = crate::runtime::namespace::RuntimeView::new(
                     &crate::runtime::namespace::view_entries(&namespace, &roots),
@@ -270,6 +276,10 @@ pub(crate) fn run(req: Request<'_>) -> io::Result<Finished> {
                 )?;
                 env.insert(
                     crate::runtime::redirect::INSERT_VAR.into(),
+                    lib.to_string_lossy().into_owned(),
+                );
+                env.insert(
+                    crate::runtime::redirect::RESTORE_VAR.into(),
                     lib.to_string_lossy().into_owned(),
                 );
                 env.insert(
@@ -444,6 +454,14 @@ pub(crate) fn install(
     let staging = PathBuf::from(&grants.staging);
     let runtime_root = runtime_root(&staging);
     crate::runtime::materialize(&runtime_root, ctx.exe).map_err(fail)?;
+    // The installer's alone: pixi activates an environment, and mise's
+    // npm wrapper runs, through `bash` by name (design, Risks). The
+    // runtime's shell answers to it with bash syntax on.
+    {
+        let bash = runtime_path(&staging).join(crate::runtime::sh::BASH_NAME);
+        let _ = std::fs::remove_file(&bash);
+        std::os::unix::fs::symlink(ctx.exe, &bash).map_err(fail)?;
+    }
     let runtime_dir = runtime_path(&staging);
     // The whole directory: the runtime's links, and on macOS the redirect
     // library and namespace beside them.
