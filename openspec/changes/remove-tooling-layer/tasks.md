@@ -1,0 +1,36 @@
+## 1. Amend other active changes (lands now; spec and design text only)
+
+- [ ] 1.1 `add-agent-workload`: mark every requirement in `specs/tooling/spec.md` as superseded by this change. Do the same for the `cli` requirements "up accepts a tooling layer per invocation", "up and status name the tooling layer" and "doctor reports tooling layer resolvability", the `config` requirement "Tooling layer declaration" and the `lifecycle` requirement "A changed tooling layer is stale, not silently applied". Reword "Tooling and credentials resolve before restriction" to credentials only. Note the supersession in its design (Decision 1) and tasks.
+- [ ] 1.2 `add-agent-packages`: remove "then user tools" from the design's PATH order. Reword "Selecting an agent leaves PATH unchanged" to: the agent adds no entry, and `PATH` is identical with and without an agent under the same user configuration, a `[tools]` layer included until this change lands; the final order (the project's entries, then the POSIX shell's directory, then the runtime) is this change's requirement (design D7). Replace the "Both layers" scenario with two that compare a sandbox with and without an agent, without a layer and with one. Remove "the tooling layer" from the policy spec's composition text and from the design. Record the D7 mapping of the decision's six conditions to its requirements.
+- [ ] 1.3 `add-agent-executor`: remove step 2 ("the tooling layer") from the environment snapshot order, and "tooling" from the canonicalized-grant check.
+- [ ] 1.4 `add-file-only-workflow`: drop the tooling layer from what the file-only view must leave out (`specs/file-only/spec.md`, the proposal, the design and task 3.1). There's no layer left to exclude.
+- [ ] 1.5 `add-linux-agent-fleet`: make the proposal's dependency on `add-agent-workload` "for the agent's own tooling" depend on `add-agent-packages` instead. Change the composition order to: base runtime, then project environment, then manifest `env.vars`, with the agent started from its package by absolute path (design D8).
+- [ ] 1.6 `prepare-v1-release`: leave `--tools` and `[tools]` out of the stable surface. Note that refusing a legacy `[tools]` follows D4 (refuse at layer `config`, never default silently), and that `docs/stability.md`, once written, lists neither.
+- [ ] 1.7 Run `openspec validate <id> --type change --strict` for each change amended in 1.1–1.6, and for this one.
+
+## 2. Gate (blocks groups 3–5)
+
+- [ ] 2.1 Confirm that `add-agent-packages` tasks 3.2, 3.4 and 3.5 are checked on the targeted platforms (design D7). Link the qualifying run's evidence here. Don't start group 3 before then.
+
+## 3. Implementation
+
+- [ ] 3.1 `src/config/user.rs`: parse `[tools]` as a recognized, removed table in any form, without reading its keys, and take `tools` out of `SECTIONS` so it's never a suggestion (design D1). Test an empty table, unknown keys, an invalid `provider` and a misspelled `[tool]`. Add `UserConfig::check_new_generation()` returning `ConfigError::RemovedToolsLayer` (layer `config`, exit code 2) with the D2 message. Unit-test the message: it names the file, the removal, `devcroft agent` and the project's environment, and no path, flag or other key.
+- [ ] 3.2 Call it from `up` when it would start a generation (`--recreate`, or a stopped or missing sandbox), before teardown and provider resolution; from `maybe_auto_up` after its health check; and from `agent run` before it materializes an object or starts `up`. A plain `up` on a healthy sandbox reports it already up. Test every row of the D2 table, including `--recreate` with a running keeper (untouched), a plain `up` on a healthy sandbox (exit 0), `agent run` on a new project (nothing in the store) and `--no-up` on a stopped sandbox.
+- [ ] 3.3 `cli_up`: delete `take_tools_flag` and `select_tools_layer`, refuse leftover `-`-prefixed arguments at the usage layer before counting name arguments (design D3), and give `--tools`, with its value, and `--tools=…` the removal message. Test `up --tools /d`, `up --tools=/d` and `up --recreat`. Remove `--tools` from `USAGE` and `up`'s usage line. Keep `tests/cli_help_and_version.rs` passing, and add a check that `--help` doesn't contain `--tools`.
+- [ ] 3.4 `src/lifecycle/up.rs`: remove `UpOptions.tools`, the layer's resolution and recording, and the layer argument of `compose_path`. Test a new generation's `PATH` (design D6).
+- [ ] 3.5 Legacy generations (design D4): keep `Meta.tools` optional and never written; replace `print_tools_status` with the legacy line; delete `stale_reason`, the fingerprint and the `unknown —` line; replace `print_tools_layer` with the same legacy line, printed once by a plain `up` on a healthy legacy generation. Test with a `Meta` and policy artifact recorded by the previous release.
+- [ ] 3.6 Replace `doctor_tools` with the legacy check (design D5). Test both cases.
+- [ ] 3.7 `src/policy/mod.rs`: keep `Origin::Tools` in display and deserialization, and use `with_tools_grants` only on `policy --render`'s rebuild path for a legacy `Meta`. Test every policy-spec scenario.
+- [ ] 3.8 Change `ToolsInManifest`'s message (design D9) and update its test.
+- [ ] 3.9 Delete `src/tooling.rs`, or reduce it to the legacy record types that 3.5 and 3.7 still read. Delete `ProviderError::ToolsLayer` from `src/provider/mod.rs`.
+
+## 4. Tests and documentation
+
+- [ ] 4.1 `tests/tooling_layer.rs`: delete each test of removed behavior, or turn it into a refusal or legacy test. List each of the 20 tests and what happened to it in the commit message. Check the nine other test files that mention the layer (Proposal, Impact) and migrate their fixtures.
+- [ ] 4.2 `README.md`: replace the coding-agents sentence about `[tools] path` with the agent package route that `add-agent-packages` ships. Check every claim against the code.
+- [ ] 4.3 Add a `docs/decisions.md` entry for "why there's no user tooling layer" that names the property: one project environment, and one artifact list per backend. In the origin table in `docs/invariants.md`, mark `tools:<provider>` as legacy: still read from old generations, never compiled. Update `docs/known-gaps.md` and `docs/agents.md`.
+
+## 5. Verification
+
+- [ ] 5.1 Run `cargo fmt --all -- --check`, `cargo clippy --locked -- -D warnings`, `RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps`, `cargo test --locked --test cli_help_and_version` and `DEVCROFT_TEST_PROVIDER=test cargo test --locked --features test-support -- --nocapture`. Grep for `skipping` and report every skip.
+- [ ] 5.2 On Linux (Landlock) and macOS (Seatbelt), test the decision's checklist. A configuration with `[tools]` fails and changes no state. `--tools` isn't in `--help` and is refused as a flag. A new generation's `PATH` matches design D6. A new policy has no `tools:` origin. A host binary is refused, including one at a path a layer used to make reachable. The qualified agent starts without a layer, isn't on `PATH` and runs the project's tests with the project's toolchain. Recreation keeps the agent selection and brings back no old tools. A legacy sandbox can be inspected, stopped, removed and recreated. Fleet has no tooling input. Report the OS, backend, provider rows and skips, and separate what ran from what was inferred.
