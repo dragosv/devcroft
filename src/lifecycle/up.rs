@@ -469,6 +469,7 @@ fn up_locked(
                 state: &paths.root,
                 log: &paths.log,
                 exe: &exe,
+                brokers: opts.brokers,
             },
         )
         .map_err(UpError::Provider)?;

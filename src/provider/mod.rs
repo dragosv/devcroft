@@ -789,6 +789,9 @@ pub struct Materialization<'a> {
     pub log: &'a Path,
     /// devcroft's own binary, which runs `__materialize`.
     pub exe: &'a Path,
+    /// The user's `[[credentials.broker]]` entries. A provider passes on the
+    /// ones whose host its lock reaches (`materialize::needed_brokers`).
+    pub brokers: &'a [crate::config::BrokerDecl],
 }
 
 /// Everything `up` needs from a provider, in one place.

@@ -596,3 +596,99 @@ fn walk(dir: &Path) -> Vec<String> {
     out.sort();
     out
 }
+
+/// `add-confined-materialization` 3.5, measured: a `[[credentials.broker]]`
+/// for a Conda channel's host sends every package request through the
+/// broker's endpoint, as a pixi mirror presenting the route's token from
+/// rattler's auth file, and never through a `CONNECT` tunnel. The lock's
+/// URLs and hashes are unchanged and still verified: a wrong hash fails.
+/// The channel is public and tolerates the extra header, so no private
+/// server is needed.
+#[test]
+fn a_brokered_channel_is_fetched_through_the_broker_and_still_verified() {
+    let _store = serialized();
+    if !qualified_host() {
+        return;
+    }
+    let pid = std::process::id();
+    let config = std::env::temp_dir().join(format!("devcroft-pixi-broker-config-{pid}"));
+    std::fs::create_dir_all(config.join("devcroft")).unwrap();
+    std::fs::write(
+        config.join("devcroft/config.toml"),
+        "[[credentials.broker]]\nhost = \"conda.anaconda.org\"\nheader = \"authorization\"\n\
+         env = \"MATERIALIZE_BROKER_TEST_KEY\"\n\
+         endpoint_env = \"MATERIALIZE_BROKER_TEST_URL\"\n",
+    )
+    .unwrap();
+    let run = |p: &Project, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_devcroft"))
+            .args(args)
+            .current_dir(&p.0)
+            .env("DEVCROFT_KEEPER_EXE", env!("CARGO_BIN_EXE_devcroft"))
+            .env("XDG_CONFIG_HOME", &config)
+            .env("MATERIALIZE_BROKER_TEST_KEY", "not-a-secret")
+            .output()
+            .unwrap()
+    };
+    let brokered = |name: &str, lock: &dyn Fn(String) -> String| {
+        let p = project(name, "allow = [\"conda.anaconda.org\"]\n");
+        // A lock no other test has, so this installs rather than reusing.
+        let text = std::fs::read_to_string(p.0.join("pixi.lock")).unwrap();
+        std::fs::write(
+            p.0.join("pixi.lock"),
+            lock(format!("{text}# broker {name}\n")),
+        )
+        .unwrap();
+        p
+    };
+
+    let p = brokered(&format!("pixibroker{pid}"), &|l| l);
+    let o = run(&p, &["up"]);
+    assert!(o.status.success(), "up: {}", text(&o));
+    let logs = text(&run(&p, &["logs"]));
+    let egress: Vec<&str> = logs
+        .lines()
+        .filter(|l| l.starts_with("[materialize pixi egress]"))
+        .collect();
+    assert!(
+        egress.iter().any(|l| l.contains("route=broker0")),
+        "no request went through the broker: {egress:?}"
+    );
+    assert!(
+        !egress
+            .iter()
+            .any(|l| l.contains("host=conda.anaconda.org port=443")),
+        "a CONNECT to the brokered host: {egress:?}"
+    );
+    let o = run(&p, &["exec", "--", "python", "-c", "print(1)"]);
+    assert!(o.status.success(), "{}", text(&o));
+    let _ = run(&p, &["rm", "--yes"]);
+
+    // Control: with every package's hash wrong, whatever is fetched through
+    // the broker fails verification.
+    let q = brokered(&format!("pixibrokerbad{pid}"), &|l| {
+        l.lines()
+            .map(|line| match line.strip_prefix("  sha256: ") {
+                Some(hash) if hash.len() == 64 => {
+                    let flipped = if hash.starts_with('0') { "1" } else { "0" };
+                    format!("  sha256: {flipped}{}\n", &hash[1..])
+                }
+                _ => format!("{line}\n"),
+            })
+            .collect()
+    });
+    let o = run(&q, &["up"]);
+    assert_eq!(
+        o.status.code(),
+        Some(3),
+        "a wrong hash installed: {}",
+        text(&o)
+    );
+    assert!(
+        text(&o).contains(", got"),
+        "not a hash mismatch: {}",
+        text(&o)
+    );
+    let _ = run(&q, &["rm", "--yes"]);
+    let _ = std::fs::remove_dir_all(&config);
+}

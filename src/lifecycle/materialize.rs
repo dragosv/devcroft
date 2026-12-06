@@ -73,6 +73,10 @@ pub(crate) struct Request<'a> {
     pub brokers: &'a [crate::config::BrokerDecl],
     /// The CA bundle a broker route trusts beyond the system roots.
     pub tls_ca: Option<String>,
+    /// Files the installer reads whose text names a broker's endpoint by
+    /// [`broker_placeholder`]. Rendered once the proxy runs, and restored
+    /// after, so what is sealed is the placeholder, not a port.
+    pub templates: &'a [PathBuf],
     /// devcroft's runtime directory for the installer, when it has one: its
     /// base names are then where `/bin/sh` and `/usr/bin/env` resolve, as in
     /// a session (`runtime::namespace`). Linux mounts them into the view;
@@ -109,6 +113,7 @@ pub(crate) fn run(req: Request<'_>) -> io::Result<Finished> {
         mount_root,
         brokers,
         tls_ca,
+        templates,
         runtime,
     } = req;
     let mut env = installer.env;
@@ -219,6 +224,46 @@ pub(crate) fn run(req: Request<'_>) -> io::Result<Finished> {
             );
             env.insert(b.env.clone(), phantom);
         }
+    }
+    // A provider names a broker's endpoint before the proxy has a port:
+    // rendered here, in the environment and in the files it lists.
+    let render = |text: &str| -> String {
+        let mut out = text.to_owned();
+        if let Some((_, port, token)) = &proxy {
+            for i in 0..brokers.len() {
+                out = out.replace(
+                    &broker_placeholder(i),
+                    &crate::proxy::broker_endpoint(*port, &crate::proxy::broker_prefix(i)),
+                );
+                // What the route accepts in place of the credential, for an
+                // installer that composes the header itself (pixi's auth
+                // file adds `Bearer `). Never the real value.
+                out = out.replace(&broker_token_placeholder(i), token);
+            }
+        }
+        out
+    };
+    for value in env.values_mut() {
+        *value = render(value);
+    }
+    let mut restore: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+    for path in templates {
+        let original = match std::fs::read(path) {
+            Ok(bytes) => bytes,
+            // An object built before the template existed (a broker added
+            // since): nothing in it names the endpoint.
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => {
+                stop_proxy();
+                return Err(e);
+            }
+        };
+        let rendered = render(&String::from_utf8_lossy(&original));
+        if let Err(e) = std::fs::write(path, rendered) {
+            stop_proxy();
+            return Err(e);
+        }
+        restore.push((path.clone(), original));
     }
     let relay = isolate_network
         .then(|| proxy.as_ref().map(|(_, port, _)| *port))
@@ -336,6 +381,9 @@ pub(crate) fn run(req: Request<'_>) -> io::Result<Finished> {
         cmd.status()
     })();
     stop_proxy();
+    for (path, original) in &restore {
+        let _ = std::fs::write(path, original);
+    }
     if isolate_filesystem {
         let _ = std::fs::remove_dir_all(mount_root);
     }
@@ -405,6 +453,10 @@ pub(crate) fn failure(
     ))
 }
 
+fn egress_log_path(state: &Path) -> PathBuf {
+    state.join("materialize-egress.log")
+}
+
 /// Where [`install`] puts devcroft's runtime for an installer building
 /// `staging`: beside the object, under its lock. Never in the state
 /// directory, whose parent the baseline denies, and never inside the object,
@@ -435,6 +487,8 @@ pub(crate) fn install(
     mut grants: crate::policy::MaterializationGrants,
     mut installer: Installer,
     project: &Path,
+    brokers: &[crate::config::BrokerDecl],
+    templates: &[PathBuf],
 ) -> Result<CompiledPolicy, crate::provider::ProviderError> {
     use crate::provider::ProviderError;
     use std::io::Write;
@@ -515,13 +569,30 @@ pub(crate) fn install(
         staging: &staging,
         temp: &temp,
         log: ctx.log,
-        egress_log: &ctx.state.join("materialize-egress.log"),
+        egress_log: &egress_log_path(ctx.state),
         proxy_socket: &ctx.state.join("materialize.sock"),
         mount_root: &ctx.state.join("materialize-view"),
-        brokers: &[],
+        brokers,
         tls_ca: None,
+        templates,
         runtime: Some(&runtime_dir),
     });
+    // The proxy's log is truncated each time it starts: its records go to
+    // the sandbox's log, beside the installer's output, so `devcroft logs`
+    // keeps every run's.
+    let egress_log = egress_log_path(ctx.state);
+    if let Ok(records) = std::fs::read_to_string(&egress_log)
+        && !records.is_empty()
+    {
+        let _ = std::fs::OpenOptions::new()
+            .append(true)
+            .open(ctx.log)
+            .and_then(|mut log| {
+                records
+                    .lines()
+                    .try_for_each(|l| writeln!(log, "[materialize {provider} egress] {l}"))
+            });
+    }
     let _ = std::fs::remove_dir_all(&temp);
     let _ = std::fs::remove_dir_all(&runtime_root);
     let finished = finished.map_err(fail)?;
@@ -531,11 +602,23 @@ pub(crate) fn install(
     Ok(finished.policy)
 }
 
+/// What a provider writes where the endpoint of the broker at `index` (in
+/// the list it passes to [`install`]) belongs. [`run`] replaces it once the
+/// proxy runs.
+pub(crate) fn broker_placeholder(index: usize) -> String {
+    format!("__devcroft_broker_endpoint_{index}__")
+}
+
+/// Where the bare session token belongs, for an installer that writes the
+/// broker's header itself: the route accepts `<scheme> <token>` when the
+/// broker's placeholder is `<scheme> {}`. [`run`] replaces it.
+pub(crate) fn broker_token_placeholder(index: usize) -> String {
+    format!("__devcroft_broker_token_{index}__")
+}
+
 /// The `[[credentials.broker]]` entries whose host the materialization
 /// reaches: one the lock names or a backend is measured to need (C3, C6).
 /// The rest stay the sessions' business.
-// Called by the providers once they route brokered hosts (2.6, 3.5).
-#[allow(dead_code)]
 pub(crate) fn needed_brokers(
     brokers: &[crate::config::BrokerDecl],
     hosts: &[String],
@@ -660,6 +743,7 @@ pub fn run_for_test(
         mount_root: &paths.mount_root,
         brokers,
         tls_ca: None,
+        templates: &[],
         runtime: None,
     })?;
     Ok((finished.status, finished.policy))
@@ -690,6 +774,7 @@ pub fn run_and_attribute_for_test(
         mount_root: &paths.mount_root,
         brokers: &[],
         tls_ca: None,
+        templates: &[],
         runtime: None,
     })?;
     Ok((!finished.status.success())

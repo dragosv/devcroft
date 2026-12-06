@@ -1,0 +1,24 @@
+{
+  "measured_on": "macOS 15 arm64, 2026-12-06, with devcroft's own __materialize (tasks 2.6 and 3.5); repeated on Linux ARM64 by the same tests",
+  "versions": {
+    "mise": "2026.11.12 (macOS), 2026.11.9 (Linux)",
+    "pixi": "0.84.2",
+    "nono-proxy": "0.82"
+  },
+  "method": "A [[credentials.broker]] for a public host the lock reaches, with a dummy value, so no private server is needed. conda.anaconda.org and dl.google.com answer 200 with an unknown `Authorization: Bearer` header; api.github.com answers 401, so the GitHub path could not be measured without a real token. The materialization proxy's records are copied into the sandbox log, where `route=broker0` marks a request through the broker's endpoint and `host=<h> port=443` a CONNECT tunnel.",
+  "route_admission": "nono-proxy admits a reverse-route request only when the broker's header carries the session token, a leading `Bearer ` stripped (reverse.rs validate_phantom_token); otherwise 401. So an installer must both be pointed at the endpoint and present the token.",
+  "mise": {
+    "routing_setting": "MISE_URL_REPLACEMENTS={\"https://<host>\": \"http://127.0.0.1:<port>/broker0\"} rewrites every URL mise fetches, the lock's included: the request reached the endpoint.",
+    "credential": "none: mise sends no credential header on a download, so the route answered 401 Unauthorized (http:go from dl.google.com).",
+    "outcome": "A lock reaching a brokered host is refused at layer provider, naming the broker and the host, before anything installs.",
+    "not_measured": "GitHub hosts, where mise sends a token header from GITHUB_TOKEN/MISE_GITHUB_TOKEN; needs a real token, and the header's scheme decides whether the route accepts it."
+  },
+  "pixi": {
+    "routing_setting": "`[mirrors] \"https://<host>\" = [\"http://127.0.0.1:<port>/broker0\"]` in the staged .pixi/config.toml (read with PIXI_NO_CONFIG set) sends every package request for that channel to the endpoint; the lock is unchanged.",
+    "credential": "rattler's auth file (RATTLER_AUTH_FILE) with {\"127.0.0.1\": {\"BearerToken\": <session token>}} makes pixi send `Authorization: Bearer <token>`, which the route accepts.",
+    "broker_shape": "header = \"authorization\", no placeholder; any other shape is refused by name.",
+    "verification": "With every sha256 in the lock altered, the install through the broker fails with pixi's `expected …, got …`: hashes are still verified.",
+    "no_connect": "No `host=conda.anaconda.org port=443` record: nothing reached the channel outside the route.",
+    "not_measured": "PyPI indexes through a mirror; a brokered PyPI host is refused by name."
+  }
+}

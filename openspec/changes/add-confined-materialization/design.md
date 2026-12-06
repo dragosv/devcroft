@@ -280,6 +280,19 @@ environment across two places for `policy --render` and staleness to track.
   work, and whether the installer then still verifies the lock's checksums,
   is measured per provider (tasks 2.6 and 3.5). A host whose installer has
   no such setting can't be brokered, and fails with that named.
+- **Measured (tasks 2.6, 3.5, `evidence/broker-routing-macos-arm64.json`):**
+  - **Admission:** a route admits a request only when the broker's header
+    carries the session token (a leading `Bearer ` stripped). So the
+    installer must present it as well as reach the endpoint.
+  - **pixi:** does both. Each brokered channel becomes a mirror pointing at
+    the endpoint, and rattler's auth file sends `Authorization: Bearer` with
+    the token. The broker takes `header = "authorization"` and no
+    placeholder.
+  - **Placeholders:** `__materialize` renders the endpoint and token
+    placeholders once its proxy runs, and restores them after, so what is
+    sealed carries no port or token.
+  - **mise:** sends no header on a download, so a lock reaching a brokered
+    host is refused by name.
 - **Unauthenticated failures:** a host that answers 401 or 403 without a
   broker fails with a hint naming `[[credentials.broker]]`.
 

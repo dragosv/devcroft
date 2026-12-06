@@ -562,3 +562,73 @@ fn core_node_installs_confined_and_npm_runs() {
     let o = devcroft(&p.0, &["exec", "--", "npm", "--version"]);
     assert!(o.status.success(), "npm: {}", text(&o));
 }
+
+/// `add-confined-materialization` 2.6, measured: mise sends no credential
+/// header on a download, so a broker's endpoint refuses its requests (401),
+/// and a CONNECT tunnel would carry no credential. A lock that reaches a
+/// brokered host is refused at layer `provider`, naming the broker and the
+/// host, before anything is installed.
+#[test]
+fn a_brokered_host_is_refused_for_mise_by_name() {
+    let Some(variant) = qualified_host() else {
+        return;
+    };
+    let pid = std::process::id();
+    let config = std::env::temp_dir().join(format!("devcroft-mise-broker-config-{pid}"));
+    std::fs::create_dir_all(config.join("devcroft")).unwrap();
+    std::fs::write(
+        config.join("devcroft/config.toml"),
+        "[[credentials.broker]]\nhost = \"dl.google.com\"\nheader = \"x-devcroft-broker-test\"\n\
+         env = \"MATERIALIZE_BROKER_TEST_KEY\"\nendpoint_env = \"MATERIALIZE_BROKER_TEST_URL\"\n",
+    )
+    .unwrap();
+    let run = |p: &Project, args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_devcroft"))
+            .args(args)
+            .current_dir(&p.0)
+            .env("DEVCROFT_KEEPER_EXE", env!("CARGO_BIN_EXE_devcroft"))
+            .env("XDG_CONFIG_HOME", &config)
+            .env("MATERIALIZE_BROKER_TEST_KEY", "not-a-secret")
+            .output()
+            .unwrap()
+    };
+    let brokered = |name: &str, lock: &dyn Fn(String) -> String| {
+        let p = project(variant, name);
+        // A lock no other test has, so this installs rather than reusing an
+        // object; and the host in the session's allowlist, which a broker
+        // requires.
+        let text = std::fs::read_to_string(p.0.join("mise.lock")).unwrap();
+        std::fs::write(
+            p.0.join("mise.lock"),
+            lock(format!("{text}# broker {name}\n")),
+        )
+        .unwrap();
+        let manifest = std::fs::read_to_string(p.0.join("devcroft.toml")).unwrap();
+        std::fs::write(
+            p.0.join("devcroft.toml"),
+            manifest.replace(
+                "default = \"deny\"\n",
+                "default = \"deny\"\nallow = [\"dl.google.com\"]\n",
+            ),
+        )
+        .unwrap();
+        p
+    };
+
+    let p = brokered(&format!("misebroker{pid}"), &|l| l);
+    let o = run(&p, &["up"]);
+    assert_eq!(o.status.code(), Some(3), "{}", text(&o));
+    for needle in [
+        "credentials.broker (`MATERIALIZE_BROKER_TEST_KEY`)",
+        "`dl.google.com`",
+        "mise sends no credential header",
+    ] {
+        assert!(text(&o).contains(needle), "{needle}: {}", text(&o));
+    }
+    assert!(
+        !text(&run(&p, &["logs"])).contains("[materialize mise]"),
+        "the installer ran"
+    );
+    let _ = run(&p, &["rm", "--yes"]);
+    let _ = std::fs::remove_dir_all(&config);
+}

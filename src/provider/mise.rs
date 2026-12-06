@@ -1334,6 +1334,26 @@ fn materialize(
         env.insert(key.into(), "false".into());
     }
     let (lock_hosts, backend_hosts) = hosts(locked);
+    // C6, measured (task 2.6): `url_replacements` does send a brokered
+    // host's requests to the broker's endpoint, but the route admits only a
+    // request carrying the session token in the broker's header, and mise
+    // sends none on a download (401). A CONNECT tunnel would carry no
+    // credential either. So a brokered host can't be served for mise, and is
+    // refused by name rather than fetched without its credential.
+    let reached: Vec<String> = lock_hosts
+        .iter()
+        .cloned()
+        .chain(backend_hosts.iter().map(|(_, h)| h.clone()))
+        .collect();
+    let brokers = crate::lifecycle::materialize::needed_brokers(ctx.brokers, &reached);
+    if let Some(b) = brokers.first() {
+        return Err(fail(format!(
+            "credentials.broker (`{}`): this lock reaches `{}`, and mise sends no credential \
+             header on a download, so a broker's endpoint refuses it; mise can't install from \
+             a brokered host (add-confined-materialization 2.6)",
+            b.env, b.host
+        )));
+    }
     let grants = crate::policy::MaterializationGrants {
         provider: PROVIDER,
         staging: object.to_string_lossy().into_owned(),
@@ -1369,12 +1389,16 @@ fn materialize(
         grants.clone(),
         installer(&["install", "--locked"], None),
         &project,
+        &[],
+        &[],
     )?;
     crate::lifecycle::materialize::install(
         ctx,
         grants,
         installer(&["env", "--json"], Some(object.join(ENV_CAPTURE))),
         &project,
+        &[],
+        &[],
     )?;
     if read(&object.join("mise.lock"))? != input.lock {
         return Err(fail(

@@ -306,6 +306,12 @@ impl Input {
     /// The hosts of every package URL in the selected environment's
     /// solution for this target: what the materialization proxy allows (C3).
     fn lock_hosts(&self) -> Result<Vec<String>, ProviderError> {
+        self.hosts_of(&["conda", "pypi"])
+    }
+
+    /// The hosts of the selected solution's packages of `kinds` (`conda`,
+    /// `pypi`).
+    fn hosts_of(&self, kinds: &[&str]) -> Result<Vec<String>, ProviderError> {
         let target = target().ok_or_else(|| fail("this platform has not been qualified"))?;
         let lock: Yaml =
             serde_norway::from_slice(self.lock()?).map_err(|e| fail(format!("pixi.lock: {e}")))?;
@@ -319,7 +325,7 @@ impl Input {
             .into_iter()
             .flatten()
         {
-            let Some(url) = ["conda", "pypi"]
+            let Some(url) = kinds
                 .iter()
                 .find_map(|k| entry.get(*k).and_then(Yaml::as_str))
             else {
@@ -1016,6 +1022,62 @@ pub(crate) fn resolve(
     let prefix = object.join(".pixi/envs").join(&input.environment);
     let manifest_arg = object.join(&input.manifest);
     let manifest_arg = manifest_arg.to_string_lossy().into_owned();
+    // C6: a brokered Conda channel is reached through its broker's endpoint,
+    // as a pixi mirror of the channel's host, never through a CONNECT tunnel,
+    // which carries no credential. The lock's URLs and hashes are unchanged
+    // (task 3.5). A PyPI index has no measured setting yet, so a brokered
+    // one is refused by name.
+    let brokers = crate::lifecycle::materialize::needed_brokers(ctx.brokers, &input.lock_hosts()?);
+    let pypi_hosts = input.hosts_of(&["pypi"])?;
+    if let Some(b) = brokers.iter().find(|b| pypi_hosts.contains(&b.host)) {
+        return Err(fail(format!(
+            "credentials.broker (`{}`): `{}` serves PyPI packages in this lock, and pixi has \
+             no measured setting that sends a PyPI index through a broker's endpoint",
+            b.env, b.host
+        )));
+    }
+    // The route accepts a request only with the session token in the
+    // broker's header, a `Bearer ` prefix stripped (measured, task 3.5;
+    // `nono-proxy`'s `validate_phantom_token`). pixi sends a header only from
+    // its auth file, as `Authorization: Bearer <token>`, so that is the one
+    // broker shape it can use: `header = "authorization"`, no placeholder.
+    if let Some(b) = brokers
+        .iter()
+        .find(|b| !b.header.eq_ignore_ascii_case("authorization") || b.placeholder.is_some())
+    {
+        return Err(fail(format!(
+            "credentials.broker (`{}`): pixi presents a credential to a mirror only as \
+             `Authorization: Bearer <token>`, so a broker for `{}` needs \
+             `header = \"authorization\"` and no `placeholder`",
+            b.env, b.host
+        )));
+    }
+    // The staged configuration: the project's own, plus a mirror per broker.
+    let mut config = input.config.clone().unwrap_or_default();
+    if !brokers.is_empty() {
+        config.extend_from_slice(b"\n[mirrors]\n");
+        for (i, b) in brokers.iter().enumerate() {
+            config.extend_from_slice(
+                format!(
+                    "\"https://{}\" = [\"{}\"]\n",
+                    b.host,
+                    crate::lifecycle::materialize::broker_placeholder(i)
+                )
+                .as_bytes(),
+            );
+        }
+    }
+    let config_path = object.join(".pixi/config.toml");
+    // rattler's auth file: the endpoint's host, with the token the route
+    // accepts. One endpoint host serves every broker, since routes differ by
+    // path, so one entry carries the first broker's token: the proxy issues
+    // one token per run.
+    let auth_path = object.join(".state/broker-auth.json");
+    let templates: Vec<PathBuf> = if brokers.is_empty() {
+        Vec::new()
+    } else {
+        vec![config_path.clone(), auth_path.clone()]
+    };
     let grants = crate::policy::MaterializationGrants {
         provider: PROVIDER,
         staging: object.to_string_lossy().into_owned(),
@@ -1051,14 +1113,23 @@ pub(crate) fn resolve(
         } else {
             Vec::new()
         },
-        broker_hosts: Vec::new(),
+        broker_hosts: brokers.iter().map(|b| b.host.clone()).collect(),
         keychain: crate::policy::KeychainDenial::All,
     };
     let installer = |args: &[&str], stdout: Option<PathBuf>| -> Result<_, ProviderError> {
         Ok(crate::lifecycle::Installer {
             program: binary.clone(),
             args: args.iter().map(|a| (*a).to_owned()).collect(),
-            env: object_env(&object)?,
+            env: {
+                let mut env = object_env(&object)?;
+                if !brokers.is_empty() {
+                    env.insert(
+                        "RATTLER_AUTH_FILE".to_owned(),
+                        auth_path.to_string_lossy().into_owned(),
+                    );
+                }
+                env
+            },
             stdout,
         })
     };
@@ -1079,11 +1150,22 @@ pub(crate) fn resolve(
                 (staged_manifest.clone(), input.manifest_bytes.as_slice()),
                 (object.join("pixi.lock"), lock),
             ];
-            if let Some(config) = &input.config {
-                let path = object.join(".pixi/config.toml");
+            if !brokers.is_empty() {
+                std::fs::create_dir_all(object.join(".state")).map_err(io(&object))?;
+                let entry = format!(
+                    "{{\"BearerToken\":\"{}\"}}",
+                    crate::lifecycle::materialize::broker_token_placeholder(0)
+                );
+                std::fs::write(
+                    &auth_path,
+                    format!("{{\"127.0.0.1\":{entry},\"*.127.0.0.1\":{entry}}}"),
+                )
+                .map_err(io(&auth_path))?;
+            }
+            if input.config.is_some() || !brokers.is_empty() {
                 std::fs::create_dir_all(object.join(".pixi")).map_err(io(&object))?;
-                std::fs::write(&path, config).map_err(io(&path))?;
-                inputs.push((path, config.as_slice()));
+                std::fs::write(&config_path, &config).map_err(io(&config_path))?;
+                inputs.push((config_path.clone(), config.as_slice()));
             }
             // C5: pixi resolves an in-tree path (`path = "."`) against the
             // manifest, which is the copy in the object. The project's own
@@ -1109,6 +1191,8 @@ pub(crate) fn resolve(
                     None,
                 )?,
                 &input.root,
+                &brokers,
+                &templates,
             );
             for link in &links {
                 let _ = std::fs::remove_file(link);
@@ -1166,6 +1250,8 @@ pub(crate) fn resolve(
             Some(hook_file.clone()),
         )?,
         &input.root,
+        &brokers,
+        &templates,
     )?;
     let hook = String::from_utf8(std::fs::read(&hook_file).map_err(io(&hook_file))?)
         .map_err(|e| fail(e.to_string()))?;
