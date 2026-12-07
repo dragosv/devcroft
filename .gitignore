@@ -45,3 +45,6 @@ __pycache__/
 # committed: what a change relies on from them is restated in that change's
 # own openspec/ artifacts, so the repository stands alone without them.
 /new/
+
+# Local microvm experiment artifacts, caches, and run outputs.
+/experiments/microvm/
