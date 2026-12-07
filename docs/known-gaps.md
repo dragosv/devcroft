@@ -385,13 +385,12 @@ nothing:**
 - **Reachability only, not visibility.** macOS gets no filesystem view, so
   nothing narrows what a sandbox can *see*; only what it can dial. The
   broader `add-mount-isolation` claim stays Linux-only, honestly.
-- **A `filesystem.allow` grant does not open a socket on macOS, and does
-  on Linux.** The two layers are orthogonal in the backend library
-  (measured: granting the socket's path makes `stat()` succeed and leaves
-  `connect()` refused), whereas a Linux mount view includes granted paths
-  and so admits the socket. Nothing in devcroft's manifest surface can
-  express a macOS unix-socket grant today; the only one compiled is the
-  sandbox's own egress path.
+- **A manifest grant does not open a socket on macOS, even conceptually.**
+  Filesystem and unix-socket grants are orthogonal layers in the backend
+  library (`[filesystem]` itself was removed in `remove-manifest-filesystem`,
+  and nothing in `devcroft.toml` can open an arbitrary unix socket beyond
+  `[ssh] forward_agent` for `SSH_AUTH_SOCK` and the sandbox's own egress
+  proxy socket).
 
 `devcroft doctor` reports this as `pathname-unix-sockets:
 enforced (degraded)` on macOS, with both degradations named in the entry
@@ -685,9 +684,7 @@ Not yet attributed.
 macOS sandboxes get a private temp directory. Use `TMPDIR` for a path that
 also works in Apple-signed and hardened executables. Calls outside the
 library's coverage are refused when they name the host's temp directory.
-A manifest that needs to share the host's temp directory can add `/tmp`
-to `[filesystem].allow`. The policy still protects the private temp
-directories managed by devcroft.
+The policy still protects the private temp directories managed by devcroft.
 
 A devenv script that hardcodes `.devenv/run` should use `$DEVENV_RUNTIME`
 or `$DEVENV_DOTFILE/run` on macOS. The latter points at the private runtime
@@ -953,30 +950,12 @@ firmlink table; `xcodebuild -find swift` segfaulted in
 `DVTFilePathEventWatcher` without it, and no subdirectory of
 `/usr/share` sufficed where the one 680-byte file did.
 
-## A home-relative `filesystem` grant has no effect on macOS
+## A home-relative `filesystem` grant has no effect on macOS — closed
 
-`filesystem.read = ["~/.config/example"]` compiles into the policy — it is
-visible in `policy --render` with its `manifest:filesystem.read` origin — and
-the sandbox still cannot read the path:
-
-```
-$ devcroft exec -- cat /Users/me/.config/example/marker
-cat: …: Operation not permitted
-```
-
-Found while checking something else, and confirmed against an **unmodified**
-tree, so it is not a regression from `own-sandbox-environment` — that change
-only made it worth looking at, because the `HOME`-ordering it depends on is the
-kind of thing this would have masked.
-
-Distinct from the symlinked-spelling gap above: `/Users/<me>` is not a symlink,
-and the query used the same canonical spelling the grant resolves to. The
-mechanism is undetermined; only the observable is established.
-
-**Consequence**: a project that grants a path under `$HOME` gets a policy that
-*renders* correctly and *enforces* nothing, which is the worst combination —
-`policy --render` is the tool a user would reach for to check, and it agrees
-with them. Whether the same holds on Linux is unmeasured.
+**Closed by `remove-manifest-filesystem`**: `[filesystem]` was removed from
+`devcroft.toml`, so projects can no longer declare home-relative grants in the
+manifest. (A sandbox's home directory stays denied by the baseline except for a
+provider/runtime rule validated by effective-grant component checks.)
 
 ## No inter-sandbox process visibility separation — fixed on Linux where the host allows
 
@@ -1159,12 +1138,13 @@ and Bun reads `/proc/self/maps`, `/proc/self/cgroup`, `/proc/self/stat` and
 `/proc`. A rule on `/proc/self` does not help: it binds the pid directory of
 the process that adds the rule, not of the agent.
 
-Granting `/proc` makes it run, and **that is not done in `up` on purpose.**
-An `up` sandbox takes no PID namespace and bind-mounts the host's procfs, so a
-`/proc` grant would let it read `/proc/<pid>/environ` of every process its user
-owns. The default deny on `/proc` is the protection the "No inter-sandbox
-process visibility separation" section above relies on. A user can still add
-`[filesystem] read = ["/proc"]` knowingly; devcroft will not do it for them.
+Granting `/proc` makes it run, and **that is not done in `up` without a PID
+namespace on purpose.** An `up` sandbox that falls back to the host procfs
+does not grant `/proc` because a bind-mounted host `/proc` would let it read
+`/proc/<pid>/environ` of every process its user owns. The default deny on
+`/proc` is the protection the "No inter-sandbox process visibility separation"
+section above relies on; `/proc` is granted only alongside a fresh PID
+namespace (`origin: pid-namespace`).
 
 Fleet agents are not affected: each is under a PID 1 of its own PID namespace
 with a fresh procfs, so its policy grants `/proc` (origin `pid-namespace`) and
@@ -1317,18 +1297,13 @@ real Mac:
 - **No PID namespace**, so the background-process case above is the macOS
   behaviour.
 - **Home substitution is by environment** on both platforms; on macOS the
-  real home is refused rather than absent, with the caveat in "A
-  home-relative `filesystem` grant has no effect on macOS".
+  real home stays refused by the baseline.
 
-## A `filesystem.allow` grant for a nonexistent path is silently dropped
+## A `filesystem.allow` grant for a nonexistent path is silently dropped — closed
 
-`policy --render` still shows it as granted, with its `manifest:` origin,
-but the backend ignores grants whose target is missing when the profile is
-applied — so the rendered policy is not the policy in force. This is the
-one gap that contradicts a stated invariant ("deterministic and
-inspectable", "degraded capabilities are surfaced, never silent") rather
-than just missing a feature. Create the directory before `up` as a
-workaround. Found during task 6.5.
+**Closed by `remove-manifest-filesystem`**: `[filesystem]` was removed from
+`devcroft.toml`, so a project manifest can no longer declare arbitrary paths
+that might be missing when the backend compiles its rules.
 
 ## Zed's remote server connects and transfers but does not start
 
@@ -1377,4 +1352,25 @@ ssh -L LOCAL:127.0.0.1:PORT -N NAME.devcroft
 
 Replace *`LOCAL`* with the port to open on your machine, *`PORT`* with the
 sandbox's declared port, and *`NAME`* with the sandbox name.
+
+## Project roots overlapping baseline-denied paths are refused (`remove-manifest-filesystem` D3)
+
+A project checkout whose canonical path equals, contains, or lies inside any
+baseline-denied path (`~/.local/share/devcroft`, `~/.ssh`, `~/.aws`,
+`~/.config/gcloud`, `~/.kube`), whether or not the denied path exists yet,
+cannot be used as a devcroft workspace. `up`, `fleet up`, `policy --render`,
+and `why` refuse it at layer `config` (exit 2) before creating state. This
+closes the macOS Seatbelt divergence previously observed under `$HOME/.ssh/proj`
+where writes inside the workspace succeeded while `why` reported `DENIED`.
+
+## Linked git worktrees cannot reach the main repo's `.git/worktrees/` gitdir (`remove-manifest-filesystem` D10)
+
+Measured on macOS ARM64 (Seatbelt, `nix` + `git 2.55.0`): a linked worktree
+(`git worktree add`) has a `.git` file whose `gitdir:` points outside the
+worktree to the main repository's `.git/worktrees/<name>`. Under the
+workspace-scoped policy, `git status` inside the sandbox fails with exit 128
+(`fatal: not a git repository: .../.git/worktrees/<name>`) because the main
+repo's gitdir lies outside `workspace`. First-class worktree gitdir handling
+remains unbuilt; Linux Landlock behavior is expected to deny the same lookup
+when outside the worktree (unmeasured on Linux here).
 

@@ -297,15 +297,17 @@ mod tests {
     #[test]
     fn an_absolute_path_is_judged_against_resolved_rules() {
         use std::path::Path;
-        let (manifest, _) = crate::config::parse(
-            "[sandbox]\nname = \"w\"\n\n[filesystem]\nread = [\"~/.cargo\"]\n",
-        )
-        .unwrap();
-        let compiled = crate::policy::compile(&manifest);
+        let (manifest, _) = crate::config::parse("[sandbox]\nname = \"w\"\n").unwrap();
+        let compiled =
+            crate::policy::compile(&manifest).with_provider_grants("nix", &["~/.cargo".into()]);
         let (root, home) = (Path::new("/work/p"), Some(Path::new("/home/u")));
         let at = |p: &str, op| why_resolved(&compiled, Path::new(p), root, home, op);
 
         assert!(at("/work/p/src/x.rs", Op::Write).allowed);
+        assert_eq!(
+            at("/work/p/src/x.rs", Op::Write).origin,
+            Some(Origin::Workspace)
+        );
         assert!(
             !at("/work/p/../q/x", Op::Read).allowed,
             "`..` leaves the root"
@@ -350,37 +352,22 @@ mod tests {
     use super::*;
     use crate::config::parse;
 
-    fn manifest_with_src_allow() -> crate::config::Manifest {
-        parse(
-            r#"
-            [sandbox]
-            name = "myproj"
-            [filesystem]
-            allow = ["src"]
-            "#,
-        )
-        .unwrap()
-        .0
+    fn minimal_manifest() -> crate::config::Manifest {
+        parse("[sandbox]\nname = \"myproj\"\n").unwrap().0
     }
 
     #[test]
     fn why_path_denies_credential_dir_as_baseline() {
-        let compiled = compile(&manifest_with_src_allow());
+        let compiled = compile(&minimal_manifest());
         let explanation = why_path(&compiled, "~/.aws/credentials", Op::Read);
 
         assert!(!explanation.allowed);
         assert_eq!(explanation.origin, Some(Origin::Baseline));
     }
 
-    /// Under the library-based process tier, a path nothing grants is
-    /// simply denied by Landlock's own default — there is no backend
-    /// group left that could grant it outside devcroft's own rules, so
-    /// `~/.bashrc` (a nono-cli `deny_shell_configs` concern the process
-    /// tier no longer enforces at all, design.md Decision 5) is denied
-    /// the same way any other ungranted path is: no rule, no origin.
     #[test]
     fn why_path_ungranted_path_has_no_origin() {
-        let compiled = compile(&manifest_with_src_allow());
+        let compiled = compile(&minimal_manifest());
         let explanation = why_path(&compiled, "~/.bashrc", Op::Read);
 
         assert!(!explanation.allowed);
@@ -390,7 +377,7 @@ mod tests {
 
     #[test]
     fn why_path_ungranted_host_binary_has_no_origin() {
-        let compiled = compile(&manifest_with_src_allow());
+        let compiled = compile(&minimal_manifest());
         let explanation = why_path(&compiled, "/usr/bin/gcc", Op::Read);
 
         assert!(!explanation.allowed);
@@ -399,33 +386,21 @@ mod tests {
     }
 
     #[test]
-    fn why_path_allows_granted_dir_as_manifest() {
-        let compiled = compile(&manifest_with_src_allow());
+    fn why_path_allows_workspace_dir_with_workspace_origin() {
+        let compiled = compile(&minimal_manifest());
         let explanation = why_path(&compiled, "src/main.rs", Op::Write);
 
         assert!(explanation.allowed);
-        assert_eq!(
-            explanation.origin,
-            Some(Origin::Manifest("filesystem.allow"))
-        );
+        assert_eq!(explanation.origin, Some(Origin::Workspace));
     }
 
     #[test]
-    fn why_path_write_is_denied_for_read_only_grant() {
-        let (manifest, _) = parse(
-            r#"
-            [sandbox]
-            name = "myproj"
-            [filesystem]
-            allow = []
-            read = ["docs"]
-            "#,
-        )
-        .unwrap();
-        let compiled = compile(&manifest);
-        let explanation = why_path(&compiled, "docs/readme.md", Op::Write);
+    fn why_path_write_is_denied_for_provider_read_only_grant() {
+        let compiled =
+            compile(&minimal_manifest()).with_provider_grants("nix", &["/nix/store".into()]);
+        let explanation = why_path(&compiled, "/nix/store/abc/bin/tool", Op::Write);
 
-        // devcroft attributes no rule: `filesystem.read` never grants write.
+        assert!(!explanation.allowed);
         assert_eq!(explanation.origin, None);
     }
 

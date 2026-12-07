@@ -85,26 +85,23 @@ fn policy_render_refuses_a_manifest_whose_grant_symlinks_outside_the_project() {
         .output()
         .unwrap();
 
-    assert!(
-        !out.status.success(),
-        "rendering a policy that cannot actually be enforced must fail, not succeed silently"
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "rendering a manifest with [filesystem] must fail with exit 2"
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("escape-link") && stderr.contains("outside the project root"),
-        "stderr should name the entry and explain the escape, got: {stderr}"
+        stderr.contains("[filesystem]") && stderr.contains("was removed"),
+        "stderr should report the removed [filesystem] section, got: {stderr}"
     );
 }
 
 #[test]
-fn up_refuses_a_manifest_whose_grant_symlinks_outside_the_project() {
+fn up_refuses_a_manifest_containing_filesystem_escape_link() {
     if !devcroft::policy::backend_supported() {
         eprintln!("skipping: this host has no usable Landlock/Seatbelt support");
         return;
-    }
-    // SAFETY: this process runs a single test.
-    unsafe {
-        std::env::set_var("DEVCROFT_KEEPER_EXE", env!("CARGO_BIN_EXE_devcroft"));
     }
 
     for_each_row("symlinkescape", |fx| {
@@ -116,8 +113,6 @@ fn up_refuses_a_manifest_whose_grant_symlinks_outside_the_project() {
         let link = root.join("escape-link");
         let _ = std::fs::remove_file(&link);
         std::os::unix::fs::symlink(&outside, &link).unwrap();
-        // Appended to the row's own manifest, so the row keeps whatever
-        // else it declares (its provider, its sandbox name).
         let manifest = root.join("devcroft.toml");
         let text = std::fs::read_to_string(&manifest).unwrap();
         std::fs::write(
@@ -126,22 +121,24 @@ fn up_refuses_a_manifest_whose_grant_symlinks_outside_the_project() {
         )
         .unwrap();
 
-        let result = fx.bring_up(&devcroft::lifecycle::UpOptions::default());
-        // Refused, so normally there is nothing to take down; `rm` keeps a
-        // regression that started a sandbox from leaking one.
+        let out = Command::new(env!("CARGO_BIN_EXE_devcroft"))
+            .current_dir(&root)
+            .args(["up"])
+            .output()
+            .unwrap();
         let _ = devcroft::lifecycle::rm(fx.sandbox_name());
         let _ = std::fs::remove_dir_all(&outside);
 
-        let err = match result {
-            Ok(outcome) => panic!(
-                "row {}: up must refuse a grant that symlinks outside the project, got {outcome:?}",
-                fx.name()
-            ),
-            Err(e) => e.to_string(),
-        };
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "row {}: up must refuse [filesystem] at config layer, got: {stderr}",
+            fx.name()
+        );
         assert!(
-            err.contains("escape-link") && err.contains("outside the project root"),
-            "row {}: the error should name the entry and explain the escape, got: {err}",
+            stderr.contains("[filesystem]") && stderr.contains("was removed"),
+            "row {}: stderr should report the removed [filesystem] section, got: {stderr}",
             fx.name()
         );
     });

@@ -98,6 +98,10 @@ toml = "1.1.4"
 toml_edit = { version = "0.25.13", default-features = false, features = ["parse", "display"] }
 sha2 = "0.11.0"
 object = { version = "0.37.3", default-features = false, features = ["read", "std", "elf", "macho"] }
+# Rebuilt trust-store CA bundles (remove-manifest-filesystem D12); both are
+# already in Cargo.lock.
+pem = "4.0.0"
+x509-parser = "0.18.1"
 
 # The base runtime (`add-own-userland`): uutils coreutils linked into the
 # `devcroft` binary and dispatched on `argv[0]` (`src/runtime/applets.rs`).

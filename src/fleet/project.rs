@@ -115,10 +115,15 @@ pub fn prepare(
         }
     };
 
+    // Refuse a workspace overlapping baseline denials early (`remove-manifest-filesystem` D3).
+    crate::policy::check_project_root_against_baseline_denials(workspace)
+        .map_err(|e| PrepareError::Config(e.to_string()))?;
+
+    let artifact_dir = crate::services::artifact_dir(workspace, agent_id);
     // `up`'s CA bundle rule (`crate::trust_store`), against the narrowed
     // grants: a bundle in the store is in them already, since the
     // environment names it and its roots are what the closure is built from.
-    let trust_store = crate::trust_store::resolve(&resolution.env, &provider_grants);
+    let trust_store = crate::trust_store::resolve(&resolution.env, &provider_grants, &artifact_dir);
     for line in &trust_store.refused {
         eprintln!("devcroft fleet: warning: {line}");
     }
@@ -205,6 +210,15 @@ pub fn prepare(
         compiled = compiled.with_identity(&identity.write);
     } else {
         compiled.sandbox_identity = None;
+    }
+    if let Err(overlap) = compiled.check_effective_grants(workspace) {
+        return Err(match overlap.layer() {
+            crate::policy::OverlapLayer::Config => PrepareError::Config(overlap.to_string()),
+            crate::policy::OverlapLayer::Provider => {
+                PrepareError::Provider(ProviderError::ResolutionFailed(overlap.to_string()))
+            }
+            crate::policy::OverlapLayer::Backend => PrepareError::Config(overlap.to_string()),
+        });
     }
     let plan = compiled.to_capability_plan();
     let grants = plan

@@ -526,13 +526,11 @@ mod tests {
     }
 
     #[test]
-    fn render_shows_manifest_and_baseline_origins() {
+    fn render_shows_workspace_and_baseline_origins() {
         let (manifest, _) = parse(
             r#"
             [sandbox]
             name = "myproj"
-            [filesystem]
-            allow = ["src"]
             [network]
             default = "allow"
             allow = ["github.com"]
@@ -542,7 +540,8 @@ mod tests {
         let out = render(&compile(&manifest));
 
         assert!(out.contains("sandbox: myproj"));
-        assert!(out.contains("src") && out.contains("manifest:filesystem.allow"));
+        assert!(out.contains("workspace"), "{out}");
+        assert!(!out.contains("manifest:filesystem"), "{out}");
         assert!(out.contains("~/.ssh") && out.contains("baseline"));
         assert!(out.contains("network.block: false"));
         assert!(out.contains("github.com") && out.contains("manifest:network.allow"));
@@ -681,9 +680,10 @@ mod tests {
 
     #[test]
     fn origin_display_matches_spec_vocabulary() {
+        assert_eq!(Origin::Workspace.to_string(), "workspace");
         assert_eq!(
-            Origin::Manifest("filesystem.allow").to_string(),
-            "manifest:filesystem.allow"
+            Origin::Manifest("ssh.forward_agent").to_string(),
+            "manifest:ssh.forward_agent"
         );
         assert_eq!(Origin::Provider("flox").to_string(), "provider:flox");
         assert_eq!(Origin::Baseline.to_string(), "baseline");

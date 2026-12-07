@@ -294,11 +294,33 @@ fn a_grant_reaching_the_daemon_or_writing_the_store_is_refused() {
         eprintln!("skipping: no Nix daemon socket on this host, so no grant can reach one");
         return;
     }
-    let try_prepare = |extra: &str| {
+    struct WithGrant(&'static str);
+    impl ProviderEntry for WithGrant {
+        fn resolve(&self, _: &Path) -> Result<Resolution, ProviderError> {
+            Ok(Resolution {
+                env: [("PATH".to_owned(), "/usr/bin".to_owned())].into(),
+                unset: Vec::new(),
+                read_only_grants: vec![self.0.to_owned()],
+                activation_script: None,
+                services: ServiceSupport::Unsupported,
+                ran_activation_hook: false,
+            })
+        }
+        fn fingerprint(&self, _: &Path) -> Result<String, ProviderError> {
+            Ok(String::new())
+        }
+        fn tier(&self) -> Tier {
+            Tier::Closure
+        }
+        fn static_name(&self) -> &'static str {
+            "nix"
+        }
+    }
+    let try_prepare = |grant: &'static str, ws: &Path| {
         prepare(
-            &HostUsr::new(),
-            &manifest(extra),
-            &workspace("w"),
+            &WithGrant(grant),
+            &manifest(""),
+            ws,
             "a1",
             exe(),
             "key",
@@ -306,20 +328,33 @@ fn a_grant_reaching_the_daemon_or_writing_the_store_is_refused() {
             true,
         )
     };
-    for (extra, names) in [
-        (
-            "[filesystem]\nread = [\"/nix/var/nix/daemon-socket\"]\n",
-            "daemon socket",
-        ),
-        ("[filesystem]\nread = [\"/nix\"]\n", "daemon socket"),
-        ("[filesystem]\nallow = [\"/nix/store\"]\n", "store writable"),
+    for (grant, names) in [
+        ("/nix/var/nix/daemon-socket", "daemon socket"),
+        ("/nix", "daemon socket"),
     ] {
-        let err = try_prepare(extra).unwrap_err();
-        assert!(matches!(err, PrepareError::Config(_)), "{extra}: {err}");
-        assert!(err.to_string().contains(names), "{extra}: {err}");
+        let err = try_prepare(grant, &workspace("w")).unwrap_err();
+        assert!(matches!(err, PrepareError::Config(_)), "{grant}: {err}");
+        assert!(err.to_string().contains(names), "{grant}: {err}");
     }
     // Reading the store is what every agent does with its toolchain.
-    try_prepare("[filesystem]\nread = [\"/nix/store\"]\n").unwrap();
+    try_prepare("/nix/store", &workspace("w")).unwrap();
+    // Putting the project workspace itself inside `/nix/store` makes the
+    // store writable (`workspace`), which must also be refused when the path exists.
+    if Path::new("/nix/store").is_dir() {
+        let err = prepare(
+            &HostUsr::new(),
+            &manifest(""),
+            Path::new("/nix/store"),
+            "a1",
+            exe(),
+            "key",
+            Limits::default(),
+            true,
+        )
+        .unwrap_err();
+        assert!(matches!(err, PrepareError::Config(_)), "{err}");
+        assert!(err.to_string().contains("store writable"), "{err}");
+    }
 }
 
 /// What an agent needs to run inside that a project never declares

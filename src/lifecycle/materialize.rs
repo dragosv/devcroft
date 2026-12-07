@@ -532,7 +532,7 @@ pub(crate) fn install(
     // panics with "No CA certificates were loaded from the system". macOS
     // installers use Security.framework instead.
     if cfg!(target_os = "linux") {
-        let trust = crate::trust_store::resolve(&BTreeMap::new(), &[]);
+        let trust = crate::trust_store::resolve(&BTreeMap::new(), &[], ctx.state);
         grants.trust_store = trust.grants.clone();
         trust.rewrite(&mut installer.env);
     }

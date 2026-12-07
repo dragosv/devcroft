@@ -4,9 +4,6 @@ name = "flox-clap-sample"
 [env]
 provider = "flox"
 
-[filesystem]
-allow = [".", "/tmp"]
-
 # Uncomment to change the network default:
 #
 # [network]

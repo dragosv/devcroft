@@ -82,11 +82,10 @@ the code comments.
   before it admits a session. Workloads never inherit control descriptors.
 - **Two-phase execution.** Provider provisioning runs host-side at `up`,
   before restriction. Sessions, devcroft's hooks and provider activation
-  scripts run inside the boundary. `[network]` and `[filesystem]` govern
-  runtime only, and provisioning egress never carries into sessions. For a new
-  provider, use the entry point that returns the environment as data, and
-  never run a provider hook host-side. If no such entry point exists, report
-  it.
+  scripts run inside the boundary. `[network]` governs runtime only, and
+  provisioning egress never carries into sessions. For a new provider, use
+  the entry point that returns the environment as data, and never run a
+  provider hook host-side. If no such entry point exists, report it.
 - **Environment resolves once, at `up`.** Sessions inherit the captured
   environment. Don't add per-session activation.
 - **Provider resolution must not widen the policy.** Fail and name the path.

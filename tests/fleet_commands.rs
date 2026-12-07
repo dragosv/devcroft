@@ -90,8 +90,7 @@ impl Setup {
         std::fs::write(
             proj.join("devcroft.toml"),
             format!(
-                "[sandbox]\nname = \"{name}\"\n\n[env]\nprovider = \"nix\"\n\n\
-                 [filesystem]\nread = [\"/proc\"]\n{manifest_extra}"
+                "[sandbox]\nname = \"{name}\"\n\n[env]\nprovider = \"nix\"\n\n{manifest_extra}"
             ),
         )
         .unwrap();
@@ -156,10 +155,10 @@ impl Setup {
 
     /// Run a command after `up` on this fleet, named as the CLI names it.
     fn cmd<T>(&self, run: impl FnOnce(&commands::FleetRef) -> T) -> T {
-        let (state, manifest, project) = (self.state(), self.manifest(), self.project());
+        let (state, sandbox_name, project) = (self.state(), self.name.as_str(), self.project());
         run(&commands::FleetRef {
             state_dir: &state,
-            manifest: &manifest,
+            sandbox_name,
             project_root: &project,
             exe: exe(),
         })
@@ -616,7 +615,7 @@ fn a_real_devbox_agent_builds_its_project_in_its_clone() {
     commands::stop(
         &commands::FleetRef {
             state_dir: &state,
-            manifest: &manifest,
+            sandbox_name: &manifest.sandbox.name,
             project_root: &project,
             exe: exe(),
         },
@@ -1050,7 +1049,7 @@ fn a_second_checkout_with_the_same_name_cannot_take_over_the_fleet() {
     let manifest = owner.manifest();
     let theirs = commands::FleetRef {
         state_dir: &owner.state(),
-        manifest: &manifest,
+        sandbox_name: &manifest.sandbox.name,
         project_root: &other.project(),
         exe: exe(),
     };
@@ -1176,7 +1175,7 @@ fn an_agent_is_reachable_as_id_dot_name_dot_devcroft_over_real_ssh() {
     // A stopped agent is named as such, not as a missing sandbox.
     let fleet = commands::FleetRef {
         state_dir: &state,
-        manifest: &manifest,
+        sandbox_name: &manifest.sandbox.name,
         project_root: &s.project(),
         exe: exe(),
     };
@@ -1430,7 +1429,7 @@ fn two_fleets_in_one_repository_never_share_or_remove_each_others_clones() {
     let name_b = format!("{}b", a.name);
     std::fs::write(
         proj2.join("devcroft.toml"),
-        format!("[sandbox]\nname = \"{name_b}\"\n\n[env]\nprovider = \"nix\"\n\n[filesystem]\nread = [\"/proc\"]\n"),
+        format!("[sandbox]\nname = \"{name_b}\"\n\n[env]\nprovider = \"nix\"\n"),
     )
     .unwrap();
     for args in [
@@ -1505,7 +1504,7 @@ fn two_fleets_in_one_repository_never_share_or_remove_each_others_clones() {
 
     let fleet_b = commands::FleetRef {
         state_dir: &state_b,
-        manifest: &manifest_b,
+        sandbox_name: &manifest_b.sandbox.name,
         project_root: &proj2,
         exe: exe(),
     };

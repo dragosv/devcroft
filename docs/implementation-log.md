@@ -1417,3 +1417,78 @@ with the fix removed
 leaking state dirs, the egress proxy's recovery test (`down` but never
 `rm`) and `symlink_escape_cli` (a refused `up` still writes `meta.json`),
 now remove their sandbox on every exit.
+
+**`remove-manifest-filesystem` pre-removal evidence (2026-12-06, macOS ARM64 / Seatbelt).**
+Measured against `dev` (`e836857`) before removing `[filesystem]` (design
+D3, D4, D10; Linux Landlock and mount view not measured on this host):
+
+- **Task 1.1 (no non-empty `filesystem.deny` compiles):**
+  `tests/filesystem_deny_never_compiles.rs` (`3 passed, 0 failed` on
+  macOS ARM64) confirms every placement fails at layer `config` (exit code 2)
+  in both `devcroft up` and `devcroft policy --render`:
+  - outside every grant (`allow = ["."], deny = ["/opt/outside"]`): refused
+    at parse (`is never granted by allow or read`, `UselessDeny`);
+  - nested in a grant (`allow = ["."], deny = ["secrets"]`): refused with
+    `cannot sit inside allow/read grant` / `falls inside the broader grant`
+    (`DenyOverlapsAllow`);
+  - exact match (`allow = [".", "/tmp"], deny = ["/tmp"]` and `allow = ["."],
+    deny = ["."]`) : refused identically (`DenyOverlapsAllow`).
+- **Task 1.2 (project root overlapping baseline denials, macOS ARM64 / Seatbelt, offline `flox` row):**
+  - *Test `HOME` as project root (with `.ssh/id_rsa`, and fresh without
+    `.ssh` or data dir):* `up` already fails before keeper start at layer
+    `config` (exit code 2) because `artifact_store_write_overlap` checks
+    `$HOME/.local/share/devcroft-artifacts` (ignoring `XDG_DATA_HOME`);
+    however `devcroft policy --render` still exits 0 without refusing the
+    overlap.
+  - *Project root inside a denied subtree (`$HOME/.ssh/proj` under `/var/tmp`
+    so temp redirect does not mask paths):* `up` succeeded (`exit=0`),
+    writing `$HOME/.ssh/proj/written` inside `exec` succeeded (`exit=0`),
+    and reading sibling `$HOME/.ssh/id_rsa` failed (`Operation not permitted`,
+    `exit=1`) — while `why --path <HOME>/.ssh/proj/written --op write`
+    reported `DENIED` (`denied by rule baseline`, `exit=0`). Recorded in
+    `docs/known-gaps.md` until D3 lands.
+- **Task 1.3 (linked worktree `git status`, macOS ARM64 / Seatbelt, `nix` + `git 2.55.0`, under `/var/tmp`):**
+  - Without a `[filesystem]` grant for `<main>/.git`: `git status` fails with
+    `fatal: not a git repository: (null)` (`exit=128`).
+  - With `[filesystem] allow = ["."]`, `read = ["<main>/.git"]`: `git status`
+    succeeds (`exit=0`).
+  - With `[filesystem] allow = [".", "<main>/.git"]`: `git status` succeeds
+    (`exit=0`).
+  - Note: when `main/.git` lived under `/tmp` (`/private/tmp`), macOS temp
+    redirection intercepted ancestor resolution (`fatal: Invalid path
+    '/private/tmp/...': No such file or directory`, `exit=128`).
+- **Task 1.4 (complete `[filesystem]` inventory across `samples/`, `tests/`, `docs/`):**
+
+| Location | What `[filesystem]` granted | Replacement |
+|---|---|---|
+| `samples/devbox-citytime-sample/devcroft.toml` (+ `README.md`) | `allow = [".", "/tmp"]` | `nothing` (`.` → `workspace`; `cargo` uses private `TMPDIR`) |
+| `samples/flox-clap-sample/devcroft.toml` | `allow = [".", "/tmp"]` | `nothing` (`.` → `workspace`; `TMPDIR` + redirect) |
+| `samples/nix-go-sample/devcroft.toml` | `allow = [".", "/tmp"]` | `nothing` (`.` → `workspace`; `go` uses private `TMPDIR` / redirect) |
+| `samples/nix-probe-sample/devcroft.toml` | `allow = [".", "/tmp"]` | `nothing` (`.` → `workspace`; `go` uses private `TMPDIR` / redirect) |
+| `samples/mise-sample/{,macos-arm64/}devcroft.toml`, `samples/pixi{,-go}-sample/devcroft.toml` | `allow = ["."]` | `nothing` (`.` → `workspace`) |
+| `samples/flox-rustup-sample/devcroft.toml`, `samples/nix-flake-sample/devcroft.toml` | Commented `[filesystem]` example | `nothing` (remove comment) |
+| `samples/swift-spm-sample/devcroft.toml` | `allow = ["."]` | `nothing` (`research-swift-provider` sample) |
+| `tests/config_warnings_cli.rs` | `allow = ["~/.ssh", "~/.aws"]`, `allow = ["~/.ssh"]` | Replaced by D5 refusal tests (unconditional baseline denials remove `Warning::SensitivePath`) |
+| `tests/data_dir_grant_cli.rs` | `allow = [".", "~/.local/share/devcroft"]` | Replaced by D3/D5 refusal (or removed) |
+| `tests/symlink_escape_cli.rs` | `allow = [".", "escape-link"]` | Replaced by D5 refusal / removed (`SymlinkEscapesProjectRoot` deleted per D9) |
+| `tests/tmp_grant_ordering.rs` | `allow = [".", "/tmp"]` and `read = ["/tmp"]` | Keep project-under-`/tmp` baseline ordering coverage without `[filesystem]` |
+| `tests/{cli_lifecycle_and_policy,devbox_provider_e2e,macos_exec_redirect,macos_local_temp,mise_provider_e2e,pixi_provider_e2e,provider_addition_is_inert,provisioning_attribution,runtime_namespace,sandbox_attention}.rs` | `allow = ["."]`, `allow = [".", "/tmp"]`, `read = ["/opt/shared"]`, `read = [...]`, golden manifests | `nothing` (`.` → `workspace`; historical `manifest:filesystem.*` origin tests become artifact-deserialization tests; `policy_without_devenv` goldens drop `[filesystem]` and expect `workspace`) |
+| `tests/fleet_{commands,init,project,supervisor}.rs`, `tests/mount_locked_flags.rs`, `tests/up_pid_namespace.rs`, `tests/unix_socket_not_mediated.rs` | `read = ["/proc"]`, `allow = ["."]`, `read = [dir]`, `read = ["/etc/hosts"]`, `allow/read` negative controls | `nothing` where redundant (`.` → `workspace`); `read = ["/proc"]` / `read = [host path]` removed (Linux mount view / D5 refusal; check `fleet_project` D5 test updates) |
+| `README.md`, `docs/{base-runtime,comparison,decisions,invariants,known-gaps,ssh-validation}.md` | Example `[filesystem] read = ["/opt/reference-data"]`, `~/.zed_server`, `/tmp`, `~/.config/example`, `/proc`, host-bin refusals | Replace with `workspace` framing, versioned-input rule (D5), D10 worktree note, D11/D12; close obsolete macOS `~` and nonexistent-path gaps |
+
+- **Task 5.1 pre-removal `/tmp` sample check (macOS ARM64 / Seatbelt):**
+  - `devbox-citytime-sample` (`rm -rf target && cargo build && ./target/debug/citytime version`): succeeded both with `allow = [".", "/tmp"]` (`exit=0`) and with `allow = ["."]` (`0.91s`, printed `0.1.0`, `exit=0`).
+  - `nix-probe-sample` (`go build -a -o /dev/null .` and `go run .`): succeeded both with `/tmp` (`exit=0`) and without `/tmp` (`exit=0`); inside the sandbox without `/tmp`, writing `/tmp/devcroft-m51-lit` succeeded in private redirected temp (`exit=0`) and left no file on host `/tmp`.
+  - `flox-clap-sample` and `nix-go-sample`: in isolated offline copies, `flox`'s `on-activate` hook (`cargo fetch`) failed at `up` (`status 101`, `Could not resolve host: index.crates.io`, empty `[provisioning.network]`) and `nix-go-sample`'s `go build` failed in session trying to reach `proxy.golang.org` (needs prior host-side `go mod download` from `flake.nix` `shellHook`); neither reached a `/tmp` failure. Linux not measured on this host.
+
+**`remove-manifest-filesystem` implementation & verification (2026-12-06, macOS ARM64 / Seatbelt).**
+Implemented groups 2–5 across `src/` (`config`, `policy`, `trust_store`, `lifecycle`, `fleet`, `agent_hook`, CLI), `Cargo.toml` (`pem`, `x509-parser` — already locked in `Cargo.lock`, regenerated `THIRD-PARTY-LICENSES.md`), all 11 sample manifests + `samples/devbox-citytime-sample/README.md`, 22 existing test files + goldens, `tests/remove_manifest_filesystem.rs`, and `README.md`/`AGENTS.md`/`openspec/config.yaml`/`docs/`.
+
+- **Static & doc checks (sandboxed, macOS ARM64):** `cargo fmt --all -- --check`, `cargo clippy --locked -- -D warnings`, `cargo clippy --locked --all-targets --features test-support -- -D warnings`, `RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps`, and `cargo test --locked --test cli_help_and_version` (`5 passed`). `openspec validate --type change --strict` passed on `remove-manifest-filesystem` and all 11 Group 6 amended changes.
+- **Unit & integration verification (macOS ARM64 / Seatbelt, host `BypassSandbox` run):**
+  - `cargo test --locked --lib`: `515 passed; 0 failed`.
+  - `DEVCROFT_TEST_PROVIDER=nix cargo test --locked --test process_tier_landlock_boundaries -- --nocapture`: `3 passed; 0 failed` (`nix` closure row).
+  - Targeted post-fix re-runs: `cli_lifecycle_and_policy` (`10 passed`, `nix` row), `config_warnings_cli` (`4 passed`), `filesystem_deny_never_compiles` (`1 passed`), `provider_addition_is_inert` (`1 passed`), `provisioning_attribution` (`4 passed`), `pixi_provider_e2e` (`6 passed`), `remove_manifest_filesystem` (`8 passed`, including D3, D6, D7, D11, D12, and Seatbelt write/read boundary controls).
+  - Full `--no-fail-fast` sweep with `DEVCROFT_TEST_PROVIDER=test`: ~60 integration targets passed (`nix`, `devbox`, `devenv`, `mise`, `test` rows); the 5 migrated assertion failures (`config_warnings_cli`, `filesystem_deny_never_compiles`, `provider_addition_is_inert`, `provisioning_attribution`, `pixi_provider_e2e`) were fixed and re-verified green above. One unrelated failure remained: `tests/broker_claude.rs` (`claude-code-2.1.293` / Bun v1.4.3 macOS arm64 exited with `TypeError: Failed to format a number` inside Bun's bundle before making an HTTP request; `provider_addition_is_inert` confirms baseline Seatbelt grants did not change).
+  - **Material skips on macOS ARM64:** Linux mount/PID/user/network namespace & Landlock tests (`mount_locked_flags`, `mount_view_e2e`, `up_pid_namespace`, `runtime_namespace`, `isolated_egress_e2e`, `network_isolation_e2e`, `abstract_socket_not_reachable`, `fleet_*`), `postgres` (`shmget` unsupported under Seatbelt), `rsync` (`chdir` refused under Seatbelt), unauthenticated `flox` FloxHub tests under `DEVCROFT_TEST_PROVIDER=test`, `DEVCROFT_TEST_NODE` JS test, and `script` PTY test.
+  - **Linux pending:** tasks `1.1`–`1.3`, `2.4` (live `fleet` CLI), `3.3`/`3.10`/`7.2` (Landlock), `3.6` (fleet mount view), `3.7` (curl/git/Go/Node TLS matrix), and `5.1` (Linux sample `/tmp` checks + online `flox-clap`/`nix-go`).

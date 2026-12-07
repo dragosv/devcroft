@@ -24,7 +24,7 @@ fn mount_namespaces_available() -> bool {
 }
 
 /// A project whose manifest reads `read`, and an empty view root.
-fn project(tag: &str, read: &str) -> (PathBuf, PathBuf) {
+fn project(tag: &str) -> (PathBuf, PathBuf) {
     let base = std::env::temp_dir().join(format!("devcroft-locked-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     let (project, view) = (base.join("project"), base.join("view"));
@@ -32,19 +32,17 @@ fn project(tag: &str, read: &str) -> (PathBuf, PathBuf) {
     std::fs::create_dir_all(&view).unwrap();
     std::fs::write(
         project.join("devcroft.toml"),
-        format!(
-            "[sandbox]\nname = \"locked\"\n\n[env]\nprovider = \"flox\"\n\n\
-             [filesystem]\nallow = [\".\"]\nread = [{read:?}]\n"
-        ),
+        "[sandbox]\nname = \"locked\"\n\n[env]\nprovider = \"flox\"\n",
     )
     .unwrap();
     (project, view)
 }
 
-/// Build the view with `read` granted, run `script` in it, return
-/// (exit code, combined output).
+/// Build the view with `read` granted via provider grant, run `script` in
+/// it, return (exit code, combined output).
 fn in_view(tag: &str, read: &str, script: &str) -> (i32, String) {
-    let (project, view) = project(tag, read);
+    let (project, _view_holder) = project(tag);
+    let view = _view_holder;
     let out = Command::new(env!("CARGO_BIN_EXE_devcroft"))
         .arg("__mount_view_probe")
         .arg(&project)
@@ -52,6 +50,8 @@ fn in_view(tag: &str, read: &str, script: &str) -> (i32, String) {
         .args([
             "--provider-grant",
             "/usr",
+            "--provider-grant",
+            read,
             "--",
             "/usr/bin/sh",
             "-c",

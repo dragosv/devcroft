@@ -193,10 +193,40 @@ fn a_hook_that_installs_a_package_is_told_to_declare_it() {
     );
 }
 
+struct DaemonGrantRow {
+    store: PathBuf,
+    grant: &'static str,
+    hook: String,
+}
+
+impl ProviderEntry for DaemonGrantRow {
+    fn resolve(&self, _: &Path) -> Result<Resolution, ProviderError> {
+        Ok(Resolution {
+            env: BTreeMap::from([(
+                "PATH".to_owned(),
+                format!("{}:/usr/bin", self.store.join("bin").display()),
+            )]),
+            unset: Vec::new(),
+            read_only_grants: vec![self.grant.to_owned(), "/usr".to_owned()],
+            activation_script: Some(self.hook.clone()),
+            services: ServiceSupport::Unsupported,
+            ran_activation_hook: false,
+        })
+    }
+    fn fingerprint(&self, _: &Path) -> Result<String, ProviderError> {
+        Ok("provisioning-attribution-daemon-row".to_owned())
+    }
+    fn static_name(&self) -> &'static str {
+        "nix"
+    }
+    fn tier(&self) -> Tier {
+        Tier::Closure
+    }
+}
+
 /// The policy spec's "A profile exposing daemon authority to project code is
-/// rejected": a manifest that grants the daemon socket's directory fails
-/// `up` at layer `config` before the hook runs. Measured before this check
-/// (2026-11-05): with that grant, a devenv `enterShell` queried the daemon.
+/// rejected": a profile whose grants reach the daemon socket fails `up` at
+/// layer `config` before the hook runs.
 #[test]
 fn a_grant_of_the_daemon_socket_is_refused_before_any_hook_runs() {
     if !devcroft::policy::backend_supported() {
@@ -218,26 +248,29 @@ fn a_grant_of_the_daemon_socket_is_refused_before_any_hook_runs() {
     let _ = std::fs::remove_dir_all(&paths.root);
     let _ = std::fs::remove_file(&paths.lifecycle_lock);
 
-    for grant in [
-        "read = [\"/nix/var/nix/daemon-socket\"]",
-        "allow = [\".\", \"/nix/var\"]",
-        "allow = [\".\", \"/nix/store\"]",
-    ] {
-        let (manifest, _) = parse(&format!(
-            "[sandbox]\nname = {name:?}\n\n[filesystem]\n{grant}\n"
-        ))
-        .unwrap();
+    for (i, grant) in ["/nix/var/nix/daemon-socket", "/nix/var"]
+        .into_iter()
+        .enumerate()
+    {
+        let iter_name = format!("e2eprovattrsock{i}{pid}");
+        let iter_paths = StatePaths::new(&iter_name).unwrap();
+        let _ = std::fs::remove_dir_all(&iter_paths.root);
+        let _ = std::fs::remove_file(&iter_paths.lifecycle_lock);
+        let (manifest, _) = parse(&format!("[sandbox]\nname = {iter_name:?}\n")).unwrap();
         let marker = project.join("hook-ran");
         let outcome = up_with_provider(
             &manifest,
             &project,
             &UpOptions::default(),
-            &Row {
+            &DaemonGrantRow {
                 store: store.clone(),
+                grant,
                 hook: format!("touch {}", marker.display()),
             },
         );
-        let _ = down(&name);
+        let _ = down(&iter_name);
+        let _ = std::fs::remove_dir_all(&iter_paths.root);
+        let _ = std::fs::remove_file(&iter_paths.lifecycle_lock);
         match outcome {
             Err(UpError::Policy(msg)) => {
                 assert!(

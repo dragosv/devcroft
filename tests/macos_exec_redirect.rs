@@ -44,7 +44,7 @@ fn absolute_paths_resolve_as_names_do_and_the_keeper_stays_clean() {
         root.join("devcroft.toml"),
         format!(
             "[sandbox]\nname = \"{name}\"\n[env]\nprovider = \"nix\"\n\
-             [filesystem]\nallow = [\".\"]\n[hooks]\npost_create = './s.sh > hook.out; \
+             [hooks]\npost_create = './s.sh > hook.out; \
              if [ -x ./p ]; then ./p >> hook.out; fi'\n"
         ),
     )
@@ -203,10 +203,7 @@ fn a_minimal_environment_gets_the_runtime_by_absolute_path() {
     }
     std::fs::write(
         root.join("devcroft.toml"),
-        format!(
-            "[sandbox]\nname = \"{name}\"\n[env]\nprovider = \"flox\"\n\
-             [filesystem]\nallow = [\".\"]\n"
-        ),
+        format!("[sandbox]\nname = \"{name}\"\n[env]\nprovider = \"flox\"\n"),
     )
     .unwrap();
     {

@@ -494,9 +494,9 @@ pub(crate) fn explain(
     {
         msg.push_str(match ctx {
             Context::Provisioning => {
-                "\ngrant what else it needs in devcroft.toml ([filesystem], or \
-                 [provisioning.network] allow for a host); `devcroft why --provisioning` \
-                 explains each"
+                "\nfor an external host, declare it in [provisioning.network] allow; for a \
+                 missing command or file, declare it in the project's environment; \
+                 `devcroft why --provisioning` explains each"
             }
             // C2, C3: the grants and hosts come from the lock and the
             // provider, and no manifest key widens them.
@@ -630,7 +630,7 @@ mod tests {
                 "{msg}"
             );
             assert!(
-                !msg.contains("grant what else"),
+                !msg.contains("for a missing command or file") && !msg.contains("[filesystem]"),
                 "no grant to suggest: {msg}"
             );
         }
@@ -649,7 +649,9 @@ mod tests {
             "t",
         );
         assert!(
-            msg.contains("declare them") && msg.contains("grant what else"),
+            msg.contains("declare them")
+                && msg.contains("declare it in the project's environment")
+                && !msg.contains("[filesystem]"),
             "{msg}"
         );
     }

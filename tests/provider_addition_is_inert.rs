@@ -42,19 +42,14 @@
 
 use devcroft::policy::compile;
 
-/// Deliberately exercises more than the defaults: a manifest with only
-/// `[sandbox]` would compile to the baseline alone and would not notice a
-/// change in how manifest-sourced rules are annotated or ordered.
+/// Updated for `remove-manifest-filesystem`: `[filesystem]` was removed,
+/// so `.` carries `Origin::Workspace` and there is no `filesystem.read` entry.
 const MANIFEST: &str = r#"
 [sandbox]
 name = "inert"
 
 [env]
 provider = "flox"
-
-[filesystem]
-allow = ["."]
-read = ["/opt/shared"]
 
 [network]
 default = "deny"

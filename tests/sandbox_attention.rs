@@ -40,7 +40,7 @@ struct Sandbox {
 
 impl Sandbox {
     /// A devenv project with a shell and nothing else, under the default
-    /// deny-by-default policy: no `[filesystem]` grant, no network.
+    /// Workspace-only policy: no extra grants, no network.
     fn new(tag: &str) -> Self {
         unsafe {
             std::env::set_var("DEVCROFT_KEEPER_EXE", devcroft_bin());

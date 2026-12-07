@@ -211,6 +211,11 @@ pub fn up_with_provider(
     opts: &UpOptions,
     provider: &dyn crate::provider::ProviderEntry,
 ) -> Result<UpOutcome, UpError> {
+    // `remove-manifest-filesystem` D3: refuse a project root that equals,
+    // contains, or lies inside a baseline-denied path before creating state or
+    // touching the lifecycle lock directory.
+    policy::check_project_root_against_baseline_denials(project_root)
+        .map_err(|e| UpError::Config(e.to_string()))?;
     let paths = StatePaths::new(&manifest.sandbox.name)?;
     // Held for the whole of `up` — see `acquire_lifecycle_lock`'s doc for
     // the concurrent-`up` race this closes.
@@ -444,7 +449,7 @@ fn up_locked(
         .then(|| crate::runtime::local_temp::path(&paths.root));
     if local_temp.is_some() && !previous_local_temp {
         eprintln!(
-            "devcroft: macOS uses private temp by default; add /tmp to [filesystem].allow to share the host's /tmp"
+            "devcroft: macOS uses private temp by default; the host's /tmp is not shared and TMPDIR is this sandbox's own"
         );
     }
     let home = crate::services::artifact_dir(project_root, &manifest.sandbox.name).join("home");
@@ -613,7 +618,8 @@ fn up_locked(
     // (`crate::trust_store`): granted with its own origin, and the variable
     // pointed at the path the grant is mounted at. Before `Meta`, which
     // records it, and before anything reads the environment.
-    let trust_store = crate::trust_store::resolve(&resolution.env, &provider_grants);
+    let artifact_dir = crate::services::artifact_dir(project_root, &manifest.sandbox.name);
+    let trust_store = crate::trust_store::resolve(&resolution.env, &provider_grants, &artifact_dir);
     for line in &trust_store.refused {
         eprintln!("devcroft: warning: {line}");
     }
@@ -1202,6 +1208,16 @@ fn up_process(
         meta.identity = identity.clone();
         meta.sandbox_identity = Some(sandbox_identity.clone());
         state::write_meta(&paths.meta, &meta)?;
+    }
+
+    if let Err(overlap) = compiled.check_effective_grants(project_root) {
+        return Err(match overlap.layer() {
+            policy::OverlapLayer::Config => UpError::Config(overlap.to_string()),
+            policy::OverlapLayer::Provider => UpError::Provider(
+                crate::provider::ProviderError::ResolutionFailed(overlap.to_string()),
+            ),
+            policy::OverlapLayer::Backend => UpError::Backend(overlap.to_string()),
+        });
     }
 
     let plan = compiled.to_capability_plan();
@@ -3110,8 +3126,7 @@ fn warn_unreachable_exported_path(
     eprintln!(
         "devcroft: warning: the activation script put {} on PATH, which the policy does \
          not grant, so sessions find nothing there (fallback: the entry stays on PATH and is \
-         skipped; grant it in [filesystem] read, or provide those commands through the \
-         environment itself)",
+         skipped; provide those commands through the environment itself)",
         unreachable.join(", ")
     );
 }

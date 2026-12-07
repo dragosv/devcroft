@@ -4,9 +4,6 @@ name = "pixigo"
 [env]
 provider = "pixi"
 
-[filesystem]
-allow = ["."]
-
 [network]
 default = "deny"
 # The port `make smoke` serves the catalog on; a sandbox may only listen on

@@ -210,14 +210,14 @@ fn policy_render_and_why_explain_decisions() {
         assert!(out.status.success(), "{out:?}");
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(stdout.contains(&format!("sandbox: {}", sandbox.name)));
-        assert!(stdout.contains("manifest:filesystem.allow"));
+        assert!(stdout.contains("workspace"));
         assert!(stdout.contains("baseline"));
 
         let out = sandbox.run(&["why", "--path", ".", "--op", "read"]);
         assert!(out.status.success(), "{out:?}");
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(stdout.contains("ALLOWED"));
-        assert!(stdout.contains("manifest:filesystem.allow"));
+        assert!(stdout.contains("workspace"));
 
         // The point of this one: `--path ~/.aws/credentials` arrives here
         // *already expanded* by the shell that ran this test binary's own

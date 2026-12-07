@@ -396,16 +396,18 @@ today and is not attributed to devcroft.
 ### 1. A grant for a path that does not exist yet is silently dropped
 
 `mkdir -p .zed_server` failed with `Operation not permitted` even with
-`filesystem.allow = [".", "~/.zed_server"]` in the manifest and
+`filesystem.allow = [".", "~/.zed_server"]` in the manifest (under the
+legacy pre-removal schema) and
 `policy --render` showing the grant with origin `manifest:filesystem.allow`.
-The backend ignores it: nono drops `filesystem.allow` entries whose path
+The backend ignored it: nono drops `filesystem.allow` entries whose path
 does not exist when the profile is applied, and says so only on stdout
 (`'~/.zed_server' does not exist and will be ignored.`). Verified directly
 against `nono why` with the same profile — granting an existing directory
 is `ALLOWED`, granting a nonexistent one is `DENIED` with
 `Reason: path_not_granted`, and a *child* of an existing granted directory
-is `ALLOWED`. So the grant target itself must exist at `up` time; paths
-underneath it need not.
+is `ALLOWED`. Note: `[filesystem]` was subsequently removed by
+`remove-manifest-filesystem`, so `devcroft.toml` no longer supports host
+path grants at all.
 
 This is the one finding here that contradicts a stated invariant rather
 than merely being awkward: `policy --render` shows a rule that the backend
@@ -443,16 +445,21 @@ is denied by the default policy, so matching OpenSSH would drop users into
 a directory they cannot read. Left as-is and documented rather than changed
 unilaterally.
 
-**Workaround, and it is a good one:** point `$HOME/.zed_server` at a
-directory inside the project root
+> **Historical note (`remove-manifest-filesystem`):** The Zed workaround below
+> relied on `[filesystem] allow`, which has since been removed from
+> `devcroft.toml`; keep `.zed_server` inside an already-granted workspace only
+> when no `$HOME` symlink is required.
+
+**Historical workaround, as tested before `[filesystem]` removal:** point
+`$HOME/.zed_server` at a directory inside the project root
 (`ln -s <project root>/.zed_server ~/.zed_server`). Both channels then
 converge on the same real directory, and the server binary lands inside
-already-granted space instead of requiring a `$HOME` write grant. The
-manifest still needs `~/.zed_server` in `filesystem.allow` — verified
-by removing it, after which `mkdir` fails again: the sandbox must be able to
-traverse the symlink itself, which lives in `$HOME`. With both in place,
+already-granted space instead of requiring a `$HOME` write grant. Under the
+former schema, the manifest still needed `~/.zed_server` in `filesystem.allow`
+— verified by removing it, after which `mkdir` failed again: the sandbox had
+to traverse the symlink itself, which lived in `$HOME`. With both in place,
 `mkdir -p .zed_server`, `touch`, and a real `scp` upload of a 3 MB file all
-succeed and land in the project root.
+succeeded and landed in the project root.
 
 ### 3. `scp`'s exit status was not delivered — fixed
 

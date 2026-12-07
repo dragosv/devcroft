@@ -37,7 +37,7 @@
 //! by `up` and handed down as an environment variable the same way the SSH
 //! key material already crosses this boundary.
 
-use super::CompiledPolicy;
+use super::{CompiledPolicy, DEVCROFT_DATA_DIR, Origin, SENSITIVE_PATHS};
 use crate::paths::is_within;
 use nono::{AccessMode, CapabilitySet, NetworkMode, NonoError, SignalMode};
 use serde::{Deserialize, Serialize};
@@ -207,28 +207,10 @@ impl CompiledPolicy {
 
 #[derive(Debug)]
 pub enum CapabilitySetError {
-    /// A `filesystem.deny` rule (devcroft's own or the manifest's) falls
-    /// inside a broader allow/read grant. Landlock cannot express this —
-    /// see the module doc — so it is a compile-time error rather than a
-    /// silently-ineffective deny.
+    /// A `filesystem.deny` rule falls inside or overlaps an allow/read grant.
+    /// Landlock cannot express this — see the module doc — so it is a
+    /// compile-time error rather than a silently-ineffective deny.
     DenyOverlapsAllow { deny: String, allow: String },
-    /// A project-relative `filesystem.allow`/`filesystem.read` entry
-    /// resolves, once symlinks are followed, to somewhere outside the
-    /// project root. `is_within`'s containment model (and everything
-    /// built on it — the sensitive-path warning, the baseline-deny-
-    /// unless-granted check, `check_no_deny_overlaps_allow` above)
-    /// compares the *lexical* manifest string, never the filesystem: a
-    /// project-relative entry that is itself a symlink to `~/.ssh`
-    /// passes every one of those checks looking like an ordinary
-    /// in-project grant, then `nono::allow_path` canonicalizes and grants
-    /// the real target. A compile-time error here, not a silent grant of
-    /// whatever the symlink happens to point at — the manifest's own
-    /// string is what a reviewer reads, and it must not lie about what
-    /// gets granted, project-controlled dependency or not.
-    SymlinkEscapesProjectRoot {
-        value: String,
-        canonical_target: PathBuf,
-    },
     /// `canonicalize()` failed on a path `resolved.exists()` had just
     /// confirmed exists — a permission error on an intermediate
     /// directory, or a TOCTOU race with something removing it. Rare
@@ -247,20 +229,8 @@ impl std::fmt::Display for CapabilitySetError {
         match self {
             CapabilitySetError::DenyOverlapsAllow { deny, allow } => write!(
                 f,
-                "'{deny}' is denied but falls inside the broader grant '{allow}' — Landlock \
-                 cannot enforce a deny nested inside an allow; narrow the allow, remove the \
-                 deny, or restructure the manifest so they don't overlap"
-            ),
-            CapabilitySetError::SymlinkEscapesProjectRoot {
-                value,
-                canonical_target,
-            } => write!(
-                f,
-                "'{value}' resolves outside the project root once symlinks are followed \
-                 (real target: {}) — a project-relative grant must stay inside the project; \
-                 if this path outside the project is genuinely intended, grant it directly \
-                 with an absolute path or a `~/...` form instead",
-                canonical_target.display()
+                "'{deny}' is denied but overlaps grant '{allow}' — Landlock cannot enforce a deny \
+                 overlapping an allow"
             ),
             CapabilitySetError::Canonicalize { value, source } => {
                 write!(f, "resolving the real path of '{value}': {source}")
@@ -270,13 +240,220 @@ impl std::fmt::Display for CapabilitySetError {
     }
 }
 
-impl std::error::Error for CapabilitySetError {}
+/// Which error layer owns an [`EffectiveGrantOverlap`] (`remove-manifest-filesystem` D11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OverlapLayer {
+    Config,
+    Provider,
+    Backend,
+}
+
+/// A composed filesystem grant whose canonical path equals, contains, or lies
+/// inside a baseline-denied path (`remove-manifest-filesystem` D11).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectiveGrantOverlap {
+    pub grant: String,
+    pub canonical: PathBuf,
+    pub origin: Origin,
+    pub denied: String,
+}
+
+impl EffectiveGrantOverlap {
+    pub fn layer(&self) -> OverlapLayer {
+        match self.origin {
+            Origin::Workspace => OverlapLayer::Config,
+            Origin::Provider(_) | Origin::TrustStore | Origin::Tools(_) => OverlapLayer::Provider,
+            _ => OverlapLayer::Backend,
+        }
+    }
+}
+
+impl std::fmt::Display for EffectiveGrantOverlap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "grant `{}` (canonical {}, origin `{}`) overlaps baseline-denied path `{}`",
+            self.grant,
+            self.canonical.display(),
+            self.origin,
+            self.denied
+        )
+    }
+}
+
+/// A project root that equals, contains, or lies inside a baseline-denied
+/// path (`remove-manifest-filesystem` D3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BaselineOverlapError {
+    pub root: PathBuf,
+    pub denied: String,
+    pub denied_canonical: PathBuf,
+}
+
+impl std::fmt::Display for BaselineOverlapError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "project root {} overlaps baseline-denied path `{}` ({})",
+            self.root.display(),
+            self.denied,
+            self.denied_canonical.display()
+        )
+    }
+}
+
+impl std::error::Error for BaselineOverlapError {}
+
+/// Canonicalize `path`'s deepest existing ancestor (following dangling
+/// symlinks up to 40 hops) and append the remaining non-existent components
+/// (`remove-manifest-filesystem` D3/D11).
+pub fn resolve_canonical_or_ancestor(path: &Path) -> io::Result<PathBuf> {
+    resolve_canonical_depth(path, 0)
+}
+
+fn resolve_canonical_depth(path: &Path, depth: usize) -> io::Result<PathBuf> {
+    const MAX_SYMLINK_DEPTH: usize = 40;
+    let mut ancestor = path;
+    let mut missing = Vec::new();
+    while !ancestor.exists()
+        && !ancestor
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+    {
+        let Some(name) = ancestor.file_name() else {
+            break;
+        };
+        missing.push(name.to_owned());
+        let Some(parent) = ancestor.parent() else {
+            break;
+        };
+        ancestor = parent;
+    }
+    let mut real = if ancestor.as_os_str().is_empty() {
+        PathBuf::new()
+    } else if let Ok(canon) = ancestor.canonicalize() {
+        canon
+    } else if ancestor
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+        && depth < MAX_SYMLINK_DEPTH
+    {
+        let target = std::fs::read_link(ancestor)?;
+        let resolved = if target.is_relative() {
+            ancestor.parent().map(|p| p.join(&target)).unwrap_or(target)
+        } else {
+            target
+        };
+        resolve_canonical_depth(&resolved, depth + 1)?
+    } else {
+        return ancestor.canonicalize();
+    };
+    for part in missing.into_iter().rev() {
+        real.push(part);
+    }
+    Ok(real)
+}
+
+fn paths_overlap(a: &Path, b: &Path) -> bool {
+    a == b || a.starts_with(b) || b.starts_with(a)
+}
+
+fn expand_home_or_path(value: &str, home: Option<&Path>) -> Option<PathBuf> {
+    match value {
+        "~" => home.map(Path::to_path_buf),
+        v => match v.strip_prefix("~/") {
+            Some(rest) => home.map(|h| h.join(rest)),
+            None if v.starts_with('/') => Some(PathBuf::from(v)),
+            None => None,
+        },
+    }
+}
+
+/// Refuses a project root that equals, contains, or lies inside any baseline
+/// denial (`DEVCROFT_DATA_DIR` or `SENSITIVE_PATHS`), whether or not that path
+/// exists yet (`remove-manifest-filesystem` D3).
+pub fn check_project_root_against_baseline_denials(
+    project_root: &Path,
+) -> Result<(), BaselineOverlapError> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    check_project_root_with_home(project_root, home.as_deref())
+}
+
+fn check_project_root_with_home(
+    project_root: &Path,
+    home: Option<&Path>,
+) -> Result<(), BaselineOverlapError> {
+    let root_canon =
+        resolve_canonical_or_ancestor(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+    for denied in std::iter::once(&DEVCROFT_DATA_DIR).chain(SENSITIVE_PATHS.iter()) {
+        let Some(expanded) = expand_home_or_path(denied, home) else {
+            continue;
+        };
+        let denied_canon =
+            resolve_canonical_or_ancestor(&expanded).unwrap_or_else(|_| expanded.clone());
+        if paths_overlap(&root_canon, &denied_canon) {
+            return Err(BaselineOverlapError {
+                root: root_canon,
+                denied: (*denied).to_owned(),
+                denied_canonical: denied_canon,
+            });
+        }
+    }
+    Ok(())
+}
+
+impl CompiledPolicy {
+    /// Checks every composed filesystem grant (`filesystem_allow` and
+    /// `filesystem_read`) against every rule in `filesystem_deny` by
+    /// canonical path components in both directions (`remove-manifest-filesystem` D11).
+    pub fn check_effective_grants(&self, project_root: &Path) -> Result<(), EffectiveGrantOverlap> {
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        self.check_effective_grants_with_home(project_root, home.as_deref())
+    }
+
+    fn check_effective_grants_with_home(
+        &self,
+        project_root: &Path,
+        home: Option<&Path>,
+    ) -> Result<(), EffectiveGrantOverlap> {
+        let denies: Vec<(&str, PathBuf)> = self
+            .filesystem_deny
+            .iter()
+            .filter_map(|d| {
+                let raw = expand_home_or_path(&d.value, home)
+                    .unwrap_or_else(|| resolve_with_home(&d.value, project_root, home));
+                let canon = resolve_canonical_or_ancestor(&raw).ok()?;
+                Some((d.value.as_str(), canon))
+            })
+            .collect();
+
+        for grant in self.filesystem_allow.iter().chain(&self.filesystem_read) {
+            let raw = resolve_with_home(&grant.value, project_root, home);
+            let Ok(canon) = resolve_canonical_or_ancestor(&raw) else {
+                continue;
+            };
+            for (denied_str, denied_canon) in &denies {
+                if paths_overlap(&canon, denied_canon) {
+                    return Err(EffectiveGrantOverlap {
+                        grant: grant.value.clone(),
+                        canonical: canon,
+                        origin: grant.origin.clone(),
+                        denied: (*denied_str).to_owned(),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+}
 
 impl From<NonoError> for CapabilitySetError {
     fn from(e: NonoError) -> Self {
         CapabilitySetError::Backend(e)
     }
 }
+
+impl std::error::Error for CapabilitySetError {}
 
 impl CapabilityPlan {
     /// Build the `nono::CapabilitySet` this plan describes, resolving
@@ -287,7 +464,7 @@ impl CapabilityPlan {
         &self,
         project_root: &Path,
     ) -> Result<CapabilitySet, CapabilitySetError> {
-        check_no_deny_overlaps_allow(self)?;
+        check_no_deny_overlaps_allow(self, project_root)?;
 
         let mut caps = CapabilitySet::new();
         for value in &self.filesystem_allow {
@@ -349,7 +526,7 @@ impl CapabilityPlan {
         &self,
         project_root: &Path,
     ) -> Result<Vec<ResolvedGrant>, CapabilitySetError> {
-        check_no_deny_overlaps_allow(self)?;
+        check_no_deny_overlaps_allow(self, project_root)?;
 
         let mut out = Vec::new();
         for value in &self.filesystem_allow {
@@ -630,10 +807,27 @@ fn protect_local_temp(
 /// assuming the other would catch it. `DEVCROFT_DATA_DIR`'s own doc comment
 /// already says "never overridable by the manifest"; this is what makes
 /// that literally true rather than aspirational.
-fn check_no_deny_overlaps_allow(plan: &CapabilityPlan) -> Result<(), CapabilitySetError> {
+fn check_no_deny_overlaps_allow(
+    plan: &CapabilityPlan,
+    project_root: &Path,
+) -> Result<(), CapabilitySetError> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
     for deny in &plan.filesystem_deny {
+        let deny_raw = resolve_with_home(deny, project_root, home.as_deref());
+        let Ok(deny_canon) = resolve_canonical_or_ancestor(&deny_raw) else {
+            continue;
+        };
         for allow in plan.filesystem_allow.iter().chain(&plan.filesystem_read) {
             if is_within(deny, allow) {
+                return Err(CapabilitySetError::DenyOverlapsAllow {
+                    deny: deny.clone(),
+                    allow: allow.clone(),
+                });
+            }
+            let allow_raw = resolve_with_home(allow, project_root, home.as_deref());
+            if let Ok(allow_canon) = resolve_canonical_or_ancestor(&allow_raw)
+                && paths_overlap(&allow_canon, &deny_canon)
+            {
                 return Err(CapabilitySetError::DenyOverlapsAllow {
                     deny: deny.clone(),
                     allow: allow.clone(),
@@ -691,7 +885,7 @@ fn resolve_and_validate(
     value: &str,
     project_root: &Path,
 ) -> Result<Option<ResolvedEntry>, CapabilitySetError> {
-    let (resolved, is_project_relative) = resolve(value, project_root);
+    let resolved = resolve(value, project_root);
     if !resolved.exists() {
         return Ok(None);
     }
@@ -702,73 +896,32 @@ fn resolve_and_validate(
                 value: value.to_string(),
                 source,
             })?;
-    // Symlink-escape guard (found by adversarial review, confirmed live:
-    // a project-relative `credential-link -> ~/.ssh` granted the real
-    // `~/.ssh` while every lexical check — the sensitive-path warning,
-    // the baseline-deny-unless-granted rule, `check_no_deny_overlaps_
-    // allow` — saw only an innocuous in-project string). Only applies to
-    // project-relative entries: an explicit absolute or `~/...` grant
-    // already names its target directly, canonicalization or not, so
-    // there is no lexical/real divergence for a reviewer to be misled by.
-    if is_project_relative {
-        let canonical_root =
-            project_root
-                .canonicalize()
-                .map_err(|source| CapabilitySetError::Canonicalize {
-                    value: ".".to_string(),
-                    source,
-                })?;
-        if !canonical_target.starts_with(&canonical_root) {
-            return Err(CapabilitySetError::SymlinkEscapesProjectRoot {
-                value: value.to_string(),
-                canonical_target,
-            });
-        }
-    }
     Ok(Some(ResolvedEntry {
         as_written: resolved,
         canonical: canonical_target,
     }))
 }
 
-/// One manifest entry, resolved two ways.
-///
-/// Both are absolute and both name the same target; they differ only
-/// where a symlink sits on the path — `/tmp/x` against `/private/tmp/x`
-/// on macOS, and nowhere at all on Linux.
-///
-/// Kept apart because the two consumers want different ones.
-/// `nono` wants [`Self::as_written`], because it canonicalizes itself and
-/// emits a backend rule for each spelling when they differ. The mount
-/// view wants [`Self::canonical`], because it builds a view of real
-/// targets and a symlink's own name is not one.
 struct ResolvedEntry {
-    /// Absolute, with `.`/`~` expanded, but **not** canonicalized: the
-    /// path as the manifest effectively spells it.
     as_written: PathBuf,
-    /// Symlinks followed. What the kernel sees, and what the
-    /// symlink-escape guard is checked against.
     canonical: PathBuf,
 }
 
-/// `~`, `~/rest`, an absolute path, or a project-relative path (`.`,
-/// `src`, ...) — the same four forms `paths::is_within` already
-/// distinguishes, resolved here into a real filesystem path because
-/// (unlike the JSON profile nono-cli used to read) the library's
-/// `allow_path`/`allow_file` need one directly. The `bool` says whether
-/// `value` took the project-relative branch — `grant`'s symlink-escape
-/// guard only applies there: an explicit `~/...` or absolute entry
-/// already names its target directly, so there is no lexical string for
-/// a hidden symlink target to diverge from.
-fn resolve(value: &str, project_root: &Path) -> (PathBuf, bool) {
-    let home = || PathBuf::from(std::env::var("HOME").unwrap_or_default());
-    match value {
-        "~" => (home(), false),
-        v => match v.strip_prefix("~/") {
-            Some(rest) => (home().join(rest), false),
-            None if v.starts_with('/') => (PathBuf::from(v), false),
-            None => (project_root.join(v), true),
-        },
+fn resolve(value: &str, project_root: &Path) -> PathBuf {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    resolve_with_home(value, project_root, home.as_deref())
+}
+
+fn resolve_with_home(value: &str, project_root: &Path, home: Option<&Path>) -> PathBuf {
+    if let Some(p) = expand_home_or_path(value, home) {
+        return p;
+    }
+    if value == "." {
+        project_root.to_path_buf()
+    } else if value.starts_with('~') {
+        PathBuf::from(value)
+    } else {
+        project_root.join(value)
     }
 }
 
@@ -961,23 +1114,14 @@ mod tests {
     fn nonexistent_grant_is_skipped_not_an_error() {
         let root = project_dir();
         std::fs::create_dir_all(&root).unwrap();
-        let (manifest, _) = parse(
-            r#"
-            [sandbox]
-            name = "capsettest"
-            [filesystem]
-            allow = ["."]
-            read = ["/this/path/does/not/exist/anywhere"]
-            "#,
-        )
-        .unwrap();
+        let (manifest, _) = parse("[sandbox]\nname = \"capsettest\"\n").unwrap();
 
         // Must not error: a nonexistent read grant is tolerated, matching
         // KEEPER_SYSTEM_READ's multiarch entries.
-        let caps = compile(&manifest)
-            .to_capability_plan()
-            .to_capability_set(&root)
-            .unwrap();
+        let mut plan = compile(&manifest).to_capability_plan();
+        plan.filesystem_read
+            .push("/this/path/does/not/exist/anywhere".to_owned());
+        let caps = plan.to_capability_set(&root).unwrap();
         assert!(
             !caps
                 .fs_capabilities()
@@ -1043,139 +1187,104 @@ mod tests {
         let _ = std::fs::remove_dir_all(&scratch);
     }
 
-    /// canonicalize at every caller.
     #[test]
-    fn project_relative_symlink_escaping_the_project_root_is_rejected() {
-        let root = project_dir();
-        std::fs::create_dir_all(&root).unwrap();
-        let outside = project_dir(); // a second, sibling scratch dir — not under `root`
-        std::fs::create_dir_all(&outside).unwrap();
-        std::os::unix::fs::symlink(&outside, root.join("escape-link")).unwrap();
-
-        let (manifest, _) = parse(
-            r#"
-            [sandbox]
-            name = "capsettest"
-            [filesystem]
-            allow = [".", "escape-link"]
-            "#,
-        )
-        .unwrap();
-
-        let err = compile(&manifest)
-            .to_capability_plan()
-            .to_capability_set(&root)
-            .unwrap_err();
+    fn root_check_refuses_home_missing_denials_inside_ssh_and_symlinks() {
+        let home = project_dir();
+        std::fs::create_dir_all(&home).unwrap();
+        // Fresh home with none of .ssh/.aws/.config/gcloud/.kube/.local/share/devcroft:
+        let err = check_project_root_with_home(&home, Some(&home)).unwrap_err();
         assert!(
-            matches!(err, CapabilitySetError::SymlinkEscapesProjectRoot { .. }),
-            "expected a SymlinkEscapesProjectRoot error, got: {err}"
+            err.denied.contains(".local/share/devcroft") || err.denied.contains(".ssh"),
+            "{err}"
         );
 
-        let _ = std::fs::remove_dir_all(&root);
-        let _ = std::fs::remove_dir_all(&outside);
+        // Inside ~/.ssh even before ~/.ssh exists:
+        let inside = home.join(".ssh/proj");
+        std::fs::create_dir_all(&inside).unwrap();
+        let err = check_project_root_with_home(&inside, Some(&home)).unwrap_err();
+        assert_eq!(err.denied, "~/.ssh");
+
+        // Symlinked root whose target contains ~/.aws:
+        let link = project_dir();
+        std::os::unix::fs::symlink(&home, &link).unwrap();
+        let err = check_project_root_with_home(&link, Some(&home)).unwrap_err();
+        assert!(err.root == home.canonicalize().unwrap(), "{err}");
+
+        // Sibling project under home does not overlap:
+        let ok_proj = home.join("work/app");
+        std::fs::create_dir_all(&ok_proj).unwrap();
+        check_project_root_with_home(&ok_proj, Some(&home)).unwrap();
+
+        let _ = std::fs::remove_file(&link);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
     #[test]
-    fn project_relative_symlink_staying_inside_the_project_is_allowed() {
-        let root = project_dir();
-        std::fs::create_dir_all(root.join("real")).unwrap();
-        std::os::unix::fs::symlink(root.join("real"), root.join("inside-link")).unwrap();
+    fn effective_grants_refuse_symlink_to_credential_or_data_dir_ancestor_and_permit_sibling() {
+        let home = project_dir();
+        let proj = home.join("work/proj");
+        std::fs::create_dir_all(home.join(".aws")).unwrap();
+        std::fs::create_dir_all(&proj).unwrap();
+        let symlink_dir = project_dir();
+        std::fs::create_dir_all(&symlink_dir).unwrap();
+        let aws_link = symlink_dir.join("via-provider");
+        std::os::unix::fs::symlink(home.join(".aws"), &aws_link).unwrap();
 
-        let (manifest, _) = parse(
-            r#"
-            [sandbox]
-            name = "capsettest"
-            [filesystem]
-            allow = [".", "inside-link"]
-            "#,
-        )
-        .unwrap();
+        let manifest = parse("[sandbox]\nname = \"eff\"\n").unwrap().0;
 
+        // 1. Provider grant through symlink to ~/.aws -> OverlapLayer::Provider
+        let with_symlink = compile(&manifest)
+            .with_provider_grants("test", &[aws_link.to_string_lossy().into_owned()]);
+        let err = with_symlink
+            .check_effective_grants_with_home(&proj, Some(&home))
+            .unwrap_err();
+        assert_eq!(err.layer(), OverlapLayer::Provider);
+        assert_eq!(err.denied, "~/.aws");
+        assert_eq!(err.origin, Origin::Provider("test"));
+
+        // 2. Grant containing devcroft's data dir -> refused
+        let containing =
+            compile(&manifest).with_provider_grants("test", &[home.to_string_lossy().into_owned()]);
+        let err = containing
+            .check_effective_grants_with_home(&proj, Some(&home))
+            .unwrap_err();
+        assert_eq!(err.layer(), OverlapLayer::Provider);
+
+        // 3. Permitted control: provider grant under HOME beside denied paths
+        let sibling = home.join("cache/pkg");
+        std::fs::create_dir_all(&sibling).unwrap();
         compile(&manifest)
-            .to_capability_plan()
-            .to_capability_set(&root)
+            .with_provider_grants("test", &[sibling.to_string_lossy().into_owned()])
+            .check_effective_grants_with_home(&proj, Some(&home))
             .unwrap();
 
-        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&symlink_dir);
+        let _ = std::fs::remove_dir_all(&home);
     }
 
-    #[test]
-    fn an_explicit_home_grant_is_never_treated_as_an_escape() {
-        // `~/.ssh` names its target directly — canonicalization of an
-        // explicit `~`/absolute entry is not this check's concern, and
-        // must not become one: the sensitive-path warning is what
-        // governs those, not this guard.
-        let root = project_dir();
-        std::fs::create_dir_all(&root).unwrap();
-        let (manifest, _) = parse(
-            r#"
-            [sandbox]
-            name = "capsettest"
-            [filesystem]
-            allow = [".", "~/.ssh"]
-            "#,
-        )
-        .unwrap();
-
-        // Must not error even though `~/.ssh` is outside `root` by
-        // construction — that's the whole point of an explicit grant.
-        compile(&manifest)
-            .to_capability_plan()
-            .to_capability_set(&root)
-            .unwrap();
-
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    /// `is_within`'s containment model treats each root namespace (`~`,
-    /// absolute, project-relative) separately — the same model `why.rs`
-    /// already relies on for attribution, applied here unchanged so this
-    /// check agrees with what `devcroft why` would say. Both sides must
-    /// therefore be in the *same* namespace to register as overlapping,
-    /// which is also the realistic case: devcroft's own baseline denials
-    /// (`DEVCROFT_DATA_DIR`, `SENSITIVE_PATHS`) are `~`-relative, so the
-    /// scenario this guards against is a manifest granting `~` broadly.
     #[test]
     fn deny_nested_inside_a_broader_allow_is_a_compile_error() {
         let root = project_dir();
         std::fs::create_dir_all(root.join("nested")).unwrap();
-        let (manifest, _) = parse(
-            "[sandbox]\nname = \"capsettest\"\n[filesystem]\nallow = [\".\"]\ndeny = [\"nested\"]\n",
-        )
-        .unwrap();
+        let (manifest, _) = parse("[sandbox]\nname = \"capsettest\"\n").unwrap();
 
-        let err = compile(&manifest)
-            .to_capability_plan()
-            .to_capability_set(&root)
-            .unwrap_err();
+        let mut plan = compile(&manifest).to_capability_plan();
+        plan.filesystem_deny.push("nested".to_owned());
+        let err = plan.to_capability_set(&root).unwrap_err();
         assert!(matches!(err, CapabilitySetError::DenyOverlapsAllow { .. }));
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// The exact-match case this function used to exclude with `deny !=
-    /// allow`: `policy::compile` pushes `DEVCROFT_DATA_DIR`
-    /// ("~/.local/share/devcroft") into `filesystem_deny`
-    /// unconditionally, so a manifest granting that exact path verbatim
-    /// used to produce `deny == allow` and slip past this check entirely
-    /// — the one entry `compile`'s own doc comment says is "never
-    /// overridable by the manifest". Confirmed live before this fix: the
-    /// grant compiled, `why --path ~/.local/share/devcroft --op
-    /// readwrite` reported it DENIED as baseline, and Landlock got a real
-    /// read-write grant to the directory holding the sandbox's ephemeral
-    /// SSH host key. Must now fail identically to the nested case above.
     #[test]
     fn exact_match_between_deny_and_allow_is_also_a_compile_error() {
         let root = project_dir();
         std::fs::create_dir_all(&root).unwrap();
-        let (manifest, _) = parse(
-            "[sandbox]\nname = \"capsettest\"\n[filesystem]\nallow = [\".\", \"~/.local/share/devcroft\"]\n",
-        )
-        .unwrap();
+        let (manifest, _) = parse("[sandbox]\nname = \"capsettest\"\n").unwrap();
 
-        let err = compile(&manifest)
-            .to_capability_plan()
-            .to_capability_set(&root)
-            .unwrap_err();
+        let mut plan = compile(&manifest).to_capability_plan();
+        plan.filesystem_allow
+            .push("~/.local/share/devcroft".to_owned());
+        let err = plan.to_capability_set(&root).unwrap_err();
         assert!(
             matches!(err, CapabilitySetError::DenyOverlapsAllow { .. }),
             "expected a DenyOverlapsAllow error, got: {err}"
@@ -1183,30 +1292,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// `resolved_grants` is `fleet::mount`'s only window into what a
-    /// sandbox is granted — if this diverged from `to_capability_set`,
-    /// the mount view and Landlock could disagree about what a sandbox
-    /// can see versus reach, which is exactly the gap the two are
-    /// supposed to close together.
     #[test]
     fn resolved_grants_reports_the_project_root_read_write_and_a_read_grant() {
         let root = project_dir();
         std::fs::create_dir_all(root.join("data")).unwrap();
-        let (manifest, _) = parse(
-            r#"
-            [sandbox]
-            name = "capsettest"
-            [filesystem]
-            allow = ["."]
-            read = ["data"]
-            "#,
-        )
-        .unwrap();
+        let (manifest, _) = parse("[sandbox]\nname = \"capsettest\"\n").unwrap();
 
-        let grants = compile(&manifest)
-            .to_capability_plan()
-            .resolved_grants(&root)
-            .unwrap();
+        let mut plan = compile(&manifest).to_capability_plan();
+        plan.filesystem_read.push("data".to_owned());
+        let grants = plan.resolved_grants(&root).unwrap();
 
         let canonical_root = root.canonicalize().unwrap();
         assert!(
@@ -1236,14 +1330,12 @@ mod tests {
             r#"
             [sandbox]
             name = "capsettest"
-            [filesystem]
-            allow = ["."]
-            read = ["/this/path/does/not/exist/anywhere"]
             "#,
         )
         .unwrap();
 
         let grants = compile(&manifest)
+            .with_provider_grants("nix", &["/this/path/does/not/exist/anywhere".to_string()])
             .to_capability_plan()
             .resolved_grants(&root)
             .unwrap();

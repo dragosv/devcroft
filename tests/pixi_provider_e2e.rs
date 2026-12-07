@@ -107,7 +107,7 @@ fn project(name: &str, devcroft_toml_extra: &str) -> Project {
         dir.join("devcroft.toml"),
         format!(
             "[sandbox]\nname = \"{name}\"\n[env]\nprovider = \"pixi\"\n\
-             [filesystem]\nallow = [\".\"]\n[network]\ndefault = \"deny\"\n{devcroft_toml_extra}"
+             [network]\ndefault = \"deny\"\n{devcroft_toml_extra}"
         ),
     )
     .unwrap();
@@ -182,7 +182,7 @@ fn an_environment_with_bash_has_that_bash_as_its_shell() {
         dir.join("devcroft.toml"),
         format!(
             "[sandbox]\nname = \"{name}\"\n[env]\nprovider = \"pixi\"\n\
-             [filesystem]\nallow = [\".\"]\n[network]\ndefault = \"deny\"\n"
+             [network]\ndefault = \"deny\"\n"
         ),
     )
     .unwrap();
@@ -361,15 +361,15 @@ fn refusals_that_need_no_installation() {
     let pid = std::process::id();
 
     // 5.3 a write grant over the artifact store fails at config.
-    let share = PathBuf::from(std::env::var("HOME").unwrap()).join(".local/share");
-    let p = project(&format!("pixiw{pid}"), "");
-    let manifest = std::fs::read_to_string(p.0.join("devcroft.toml")).unwrap();
+    let overlap_root = PathBuf::from(std::env::var("HOME").unwrap())
+        .join(".local/share/devcroft-artifacts")
+        .join(format!("pixi-overlap-{pid}"));
+    let _ = std::fs::remove_dir_all(&overlap_root);
+    std::fs::create_dir_all(&overlap_root).unwrap();
+    let p = Project(overlap_root.clone());
     std::fs::write(
-        p.0.join("devcroft.toml"),
-        manifest.replace(
-            "allow = [\".\"]",
-            &format!("allow = [\".\", \"{}\"]", share.display()),
-        ),
+        overlap_root.join("devcroft.toml"),
+        format!("[sandbox]\nname = \"pixiw{pid}\"\n[env]\nprovider = \"pixi\"\n[network]\ndefault = \"deny\"\n"),
     )
     .unwrap();
     let o = devcroft(&p.0, &["up"]);
@@ -518,7 +518,7 @@ fn the_default_pyproject_layout_installs_confined() {
         dir.join("devcroft.toml"),
         format!(
             "[sandbox]\nname = \"{name}\"\n[env]\nprovider = \"pixi\"\n\
-             [filesystem]\nallow = [\".\"]\n[network]\ndefault = \"deny\"\n"
+             [network]\ndefault = \"deny\"\n"
         ),
     )
     .unwrap();

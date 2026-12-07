@@ -52,7 +52,6 @@ impl Sandbox {
             root.join("devcroft.toml"),
             format!(
                 "[sandbox]\nname = \"{name}\"\n[env]\nprovider = \"{provider}\"\n\
-                 [filesystem]\nallow = [\".\"]\n\
                  [hooks]\npost_create = \"id -u > hook.out; id -un >> hook.out\"\n"
             ),
         )

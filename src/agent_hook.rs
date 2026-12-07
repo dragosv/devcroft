@@ -305,11 +305,11 @@ pub fn context(sb: &Sandbox, denials: &[Denial]) -> String {
     s.push_str(
         "`$HOME/../devcroft why --path <path> --op <read|write>` and `--host <domain>` answer \
          for one path or host; `$HOME/../devcroft policy --render` lists every rule and where \
-         it came from. The policy is the project's devcroft.toml ([filesystem] allow and read, \
-         [network] allow), and a change to it takes effect when the user runs \
+         it came from. The policy covers the workspace, the environment's grants and \
+         `[network] allow`, and a change takes effect when the user runs \
          `devcroft up --recreate` on the host; nothing inside the sandbox can change it. If the \
-         task can be done within these grants, that avoids the change; if it cannot, the user \
-         is the one to ask, naming the grant the task needs and why.",
+         task can be done within these grants, that avoids the change; if it cannot, ask the \
+         user only for a network grant or an environment change, naming what the task needs and why.",
     );
     s
 }
@@ -590,8 +590,9 @@ mod tests {
     }
 
     #[test]
-    fn a_user_grant_under_the_host_home_counts() {
-        let p = policy("[sandbox]\nname = \"p\"\n\n[filesystem]\nread = [\"~/.cargo\"]\n");
+    fn a_provider_grant_under_the_host_home_counts() {
+        let p =
+            policy("[sandbox]\nname = \"p\"\n").with_provider_grants("nix", &["~/.cargo".into()]);
         let granted = bash(
             "cat /home/u/.cargo/registry/x",
             "Exit code 1\ncat: /home/u/.cargo/registry/x: No such file or directory",

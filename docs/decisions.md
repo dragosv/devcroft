@@ -745,18 +745,12 @@ Homebrew looks closer than it is — `Brewfile` is declarative and
 - **`brew upgrade` mutates globally**, removing old Cellar versions and
   moving symlinks under running sandboxes.
 
-**What Homebrew users actually want** is usually different: their host
-`git`, `ripgrep`, `fd` visible inside the sandbox. That is a filesystem
-policy concern, not a provider concern:
-
-```toml
-[filesystem]
-read = ["/opt/homebrew"]
-```
-
-Explicit, opt-in, and it does not pretend the environment is reproducible.
-Host tools stay a host matter; the project environment comes from the
-provider.
+**What Homebrew users actually want** is usually their host `git`, `ripgrep`,
+or `fd` available inside the sandbox. That does not happen through
+`devcroft.toml`, which cannot grant host directories (`[filesystem]` was
+removed); add those packages to the project's declarative environment or the
+user's tooling layer instead. Host tools stay a host matter; the project
+environment comes from a qualified provider.
 
 ### Rejected: apt, raw conda/mamba
 
@@ -1730,3 +1724,25 @@ introducing a new one, and it is the reason service state is *queried
 live* from the supervisor rather than recorded at `up`: a keeper that
 died must not leave `status` confidently reporting services that are no
 longer running.
+
+---
+
+### Why a project can't grant a host path (`remove-manifest-filesystem`)
+
+**Property that fails:** the workspace is the boundary, and a project manifest
+must not grant ambient host directories or punch holes in baseline denials.
+
+Allowing `devcroft.toml` to name arbitrary host paths (`[filesystem].allow` /
+`read`) turned every checked-out repository manifest into a request for host
+filesystem access, split trust guarantees across platforms (for example,
+nonexistent grants being dropped by Landlock/Seatbelt or home-relative grants
+failing under Seatbelt), and gave the false impression that `filesystem.deny`
+could carve out subdirectories inside a granted directory (which Landlock
+cannot enforce and never compiled).
+
+Outside data that a sandbox needs must enter as a **versioned input** — an
+immutable Git commit or a content digest fetched through a qualified provider's
+locked inputs or declared dependency tree — not a raw host path in
+`devcroft.toml`. The only manifest key that introduces a host filesystem grant is
+`[ssh] forward_agent`, which resolves `SSH_AUTH_SOCK` from the caller's
+environment rather than trusting a manifest-supplied path.

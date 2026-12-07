@@ -1,5 +1,5 @@
-use super::{ConfigError, Env, Filesystem, Warning};
-use crate::paths::{SENSITIVE_PATHS, has_traversal, is_within};
+use super::{ConfigError, Env, Warning};
+use crate::paths::has_traversal;
 
 /// Known sections and, for each, its known field names. `env.vars` is
 /// deliberately absent from `env`'s field list — it is a free-form table
@@ -16,7 +16,6 @@ const SECTIONS: &[(&str, &[&str])] = &[
             "pixi",
         ],
     ),
-    ("filesystem", &["allow", "read", "deny"]),
     ("runtime", &["generation"]),
     ("identity", &["user", "mode"]),
     (
@@ -107,85 +106,7 @@ pub fn check_unknown_keys(table: &toml::Table) -> Result<(), ConfigError> {
     Ok(())
 }
 
-pub fn check_filesystem(fs: &Filesystem) -> Result<(), ConfigError> {
-    for (field, values) in [("allow", &fs.allow), ("read", &fs.read), ("deny", &fs.deny)] {
-        for value in values {
-            if value.is_empty() || value.contains('\0') || has_traversal(value) {
-                return Err(ConfigError::InvalidPath {
-                    field,
-                    value: value.clone(),
-                });
-            }
-        }
-    }
-
-    let granted: Vec<&String> = fs.allow.iter().chain(fs.read.iter()).collect();
-    for deny in &fs.deny {
-        if !granted.iter().any(|g| is_within(deny, g)) {
-            return Err(ConfigError::UselessDeny { path: deny.clone() });
-        }
-    }
-
-    Ok(())
-}
-
-/// The host directories a base name is commonly granted from.
-const HOST_BIN_DIRS: &[&str] = &[
-    "/bin",
-    "/usr/bin",
-    "/sbin",
-    "/usr/sbin",
-    "/usr/local/bin",
-    "/opt/homebrew/bin",
-];
-
-/// Refuses a manifest grant of one host copy of a base name
-/// (`/usr/bin/grep`, `/bin/sh`) unless the provider declares native mode
-/// (`add-own-userland` 3.5). Lexical, like every other config check: what
-/// it judges is what the manifest says it wants, not what the host has.
-pub fn check_host_tool_grants(fs: &Filesystem, provider: &str) -> Result<(), ConfigError> {
-    let native = crate::provider::ProviderKind::from_name(
-        &crate::provider::normalize_provider_name(provider),
-    )
-    .is_ok_and(|kind| kind.native().is_some());
-    if native {
-        return Ok(());
-    }
-    for (field, values) in [("allow", &fs.allow), ("read", &fs.read)] {
-        for value in values {
-            let path = std::path::Path::new(value.trim_end_matches('/'));
-            let (Some(dir), Some(name)) =
-                (path.parent(), path.file_name().and_then(|n| n.to_str()))
-            else {
-                continue;
-            };
-            if HOST_BIN_DIRS.iter().any(|d| std::path::Path::new(d) == dir)
-                && crate::runtime::BASE_NAMES.contains(&name)
-            {
-                return Err(ConfigError::HostToolGrant {
-                    field,
-                    path: value.clone(),
-                    name: name.to_owned(),
-                });
-            }
-        }
-    }
-    Ok(())
-}
-
-pub fn collect_warnings(env: &Env, filesystem: &Filesystem, warnings: &mut Vec<Warning>) {
-    for path in &filesystem.allow {
-        if SENSITIVE_PATHS
-            .iter()
-            .any(|sensitive| is_within(sensitive, path))
-        {
-            warnings.push(Warning::SensitivePath {
-                field: "allow",
-                path: path.clone(),
-            });
-        }
-    }
-
+pub fn collect_warnings(env: &Env, warnings: &mut Vec<Warning>) {
     if env.vars.values().any(|v| v.contains('$')) {
         warnings.push(Warning::NoInterpolation);
     }

@@ -3,9 +3,7 @@ CompiledPolicy {
     filesystem_allow: [
         AnnotatedValue {
             value: ".",
-            origin: Manifest(
-                "filesystem.allow",
-            ),
+            origin: Workspace,
         },
         AnnotatedValue {
             value: "/dev/pts",
@@ -25,12 +23,6 @@ CompiledPolicy {
         },
     ],
     filesystem_read: [
-        AnnotatedValue {
-            value: "/opt/shared",
-            origin: Manifest(
-                "filesystem.read",
-            ),
-        },
         AnnotatedValue {
             value: "/lib",
             origin: Baseline,
@@ -118,6 +110,8 @@ CompiledPolicy {
     network_proxy_port: None,
     unix_socket_bind: [],
     credentials_broker: [],
+    mach_lookup_deny: [],
+    mach_lookup_allow: [],
     signal_mode: "isolated",
     sandbox_identity: None,
     base_runtime: None,

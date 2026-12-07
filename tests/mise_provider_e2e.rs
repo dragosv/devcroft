@@ -97,7 +97,7 @@ fn project(variant: &str, name: &str) -> Project {
         dir.join("devcroft.toml"),
         format!(
             "[sandbox]\nname = \"{name}\"\n[env]\nprovider = \"mise\"\n\
-             [filesystem]\nallow = [\".\"]\n[network]\ndefault = \"deny\"\n"
+             [network]\ndefault = \"deny\"\n"
         ),
     )
     .unwrap();
@@ -318,22 +318,25 @@ fn locked_restore_runtime_boundaries_sharing_and_reclamation() {
 
 #[test]
 fn a_write_grant_over_the_artifact_store_is_refused_at_config() {
-    let Some(variant) = qualified_host() else {
+    let Some(_) = qualified_host() else {
         return;
     };
-    let p = project(variant, &format!("misew{}", std::process::id()));
-    let share = PathBuf::from(std::env::var("HOME").unwrap()).join(".local/share");
+    let overlap_root = PathBuf::from(std::env::var("HOME").unwrap())
+        .join(".local/share/devcroft-artifacts")
+        .join(format!("overlap-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&overlap_root);
+    std::fs::create_dir_all(&overlap_root).unwrap();
+    let _guard = Project(overlap_root.clone());
     std::fs::write(
-        p.0.join("devcroft.toml"),
+        overlap_root.join("devcroft.toml"),
         format!(
             "[sandbox]\nname = \"misew{}\"\n[env]\nprovider = \"mise\"\n\
-             [filesystem]\nallow = [\".\", \"{}\"]\n[network]\ndefault = \"deny\"\n",
+             [network]\ndefault = \"deny\"\n",
             std::process::id(),
-            share.display()
         ),
     )
     .unwrap();
-    let o = devcroft(&p.0, &["up"]);
+    let o = devcroft(&overlap_root, &["up"]);
     assert_eq!(o.status.code(), Some(2), "{}", text(&o));
     assert!(text(&o).contains("config:"), "{}", text(&o));
     assert!(text(&o).contains("devcroft-artifacts"), "{}", text(&o));
@@ -360,7 +363,7 @@ fn core_and_registry_tools_materialize_confined() {
         dir.join("devcroft.toml"),
         format!(
             "[sandbox]\nname = \"{name}\"\n[env]\nprovider = \"mise\"\n\
-             [filesystem]\nallow = [\".\"]\n[network]\ndefault = \"deny\"\n"
+             [network]\ndefault = \"deny\"\n"
         ),
     )
     .unwrap();
@@ -426,7 +429,7 @@ fn a_postinstall_runs_confined() {
         dir.join("devcroft.toml"),
         format!(
             "[sandbox]\nname = \"{name}\"\n[env]\nprovider = \"mise\"\n\
-             [filesystem]\nallow = [\".\"]\n[network]\ndefault = \"deny\"\n"
+             [network]\ndefault = \"deny\"\n"
         ),
     )
     .unwrap();
@@ -475,7 +478,7 @@ fn pin_levels_are_shown_per_tool() {
         dir.join("devcroft.toml"),
         format!(
             "[sandbox]\nname = \"{name}\"\n[env]\nprovider = \"mise\"\n\
-             [filesystem]\nallow = [\".\"]\n[network]\ndefault = \"deny\"\n"
+             [network]\ndefault = \"deny\"\n"
         ),
     )
     .unwrap();
@@ -551,7 +554,7 @@ fn core_node_installs_confined_and_npm_runs() {
         dir.join("devcroft.toml"),
         format!(
             "[sandbox]\nname = \"{name}\"\n[env]\nprovider = \"mise\"\n\
-             [filesystem]\nallow = [\".\"]\n[network]\ndefault = \"deny\"\n"
+             [network]\ndefault = \"deny\"\n"
         ),
     )
     .unwrap();

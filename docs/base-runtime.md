@@ -126,10 +126,10 @@ tools live in `/usr/bin`. It now compiles only behind the non-default
 `status` and `policy --render` state the reason, and its host files are
 recorded `native:swift` rather than warned about one by one.
 
-A manifest cannot do the same one file at a time: a `filesystem.allow` or
-`filesystem.read` entry naming a base name directly under a host `bin`
-directory (`/usr/bin/grep`, `/bin/sh`) is refused at layer `config`, unless
-the provider is native. To pin your own `grep`, add it to the environment.
+A manifest cannot grant host `bin` files or directories (`[filesystem]` was
+removed, and host tool grants were refused at layer `config` even before
+removal). To pin your own utility such as `grep`, add it to the project's
+environment.
 
 ## Where to see it
 

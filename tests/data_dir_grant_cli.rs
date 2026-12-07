@@ -44,15 +44,46 @@ fn policy_render_refuses_a_manifest_that_grants_the_data_dir_verbatim() {
         .output()
         .unwrap();
 
-    assert!(
-        !out.status.success(),
-        "rendering a policy that grants devcroft's own data dir must fail, not succeed silently"
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "a manifest with [filesystem] granting devcroft's data dir must fail with exit 2"
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("~/.local/share/devcroft"),
-        "stderr should name the offending entry, got: {stderr}"
+        stderr.contains("[filesystem]") && stderr.contains("was removed"),
+        "stderr should report the removed [filesystem] section, got: {stderr}"
     );
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn policy_render_and_up_refuse_project_root_inside_data_dir() {
+    let home = scratch_project("root-overlap");
+    let proj = home.join(".local/share/devcroft/nested");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(
+        proj.join("devcroft.toml"),
+        "[sandbox]\nname = \"datadirproj\"\n",
+    )
+    .unwrap();
+
+    for args in [&["policy", "--render"][..], &["up"][..]] {
+        let out = Command::new(env!("CARGO_BIN_EXE_devcroft"))
+            .current_dir(&proj)
+            .env("HOME", &home)
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {:?}", out.stderr);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("config:"), "{args:?}: {stderr}");
+        assert!(
+            stderr.contains(".local/share/devcroft"),
+            "{args:?}: {stderr}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&home);
 }

@@ -24,10 +24,10 @@ the task order retired it first.
 Provider provisioning (package materialization and environment capture) runs
 host-side at `up`, before restriction, using the host's own network.
 Everything after restriction runs inside the boundary: sessions and
-devcroft's own manifest hooks. The manifest's `[network]` and `[filesystem]`
-sections govern runtime only, never provisioning. devcroft's `[hooks]` are
-project code and never get provisioning privileges, so a hook that needs the
-network needs an allowlist entry.
+devcroft's own manifest hooks. The manifest's `[network]` section governs
+runtime only, never provisioning. devcroft's `[hooks]` are project code and
+never get provisioning privileges, so a hook that needs the network needs an
+allowlist entry.
 
 The provisioning phase is trusted because it runs pinned tooling from a
 lockfile. That's a goal, not a guarantee, and the gap depends on the provider
@@ -110,11 +110,13 @@ only `manifest:<key>`. devcroft writes the others:
 
 | Origin | Rule |
 |---|---|
-| `manifest:<key>` | A key in `devcroft.toml` |
+| `workspace` | The project root, granted read-write automatically |
+| `manifest:<key>` | A key in `devcroft.toml` (for network rules, `manifest:network.*`) |
+| `manifest:ssh.forward_agent` | The host SSH agent socket named by `SSH_AUTH_SOCK` when `[ssh] forward_agent = true` (the only manifest key that adds a filesystem rule) |
 | `provider:<name>` | A grant the environment provider declares |
 | `baseline` | devcroft's fixed rules |
 | `allocated` | A port devcroft chose |
-| `trust-store` | The CA bundle the provider's environment names |
+| `trust-store` | The certificate-only CA bundle devcroft writes into the sandbox's artifact directory for the generation (never the host bundle file itself) |
 | `pid-namespace` | A procfs the sandbox owns |
 | `fleet:clone` | A fleet agent's clone root |
 | `tools:<provider>` | The user's tooling layer |
@@ -132,17 +134,22 @@ build declares it; the native swift provider, the only one that did, compiles
 only behind the `research-swift-provider` feature.
 
 Nothing goes to the backend that `policy --render` can't show. Baseline
-denials always win, including the denial of devcroft's own data directory.
+denials always win, including the denial of devcroft's own data directory and
+credential directories. Before any state or keeper starts, devcroft refuses a
+project root that equals, contains or lies inside any baseline-denied path,
+existing or not (D3), and after composition canonicalizes every filesystem
+grant to reject any grant overlapping a baseline-denied path by component in
+either direction (D11).
 
 ## Scratch is scoped to the sandbox
 
 Linux mounts its own `/tmp`. On macOS, Seatbelt grants a short 0700 directory
-under `/private/tmp/dc-<uid>` and protects other sandboxes' directories, even
-when the manifest opts in to the host's `/tmp`. The redirect library maps
-literal temp paths for its processes. `TMPDIR` is the portable entry point,
-even for binaries that lose the library. devenv capture uses per-sandbox
-dotfile and runtime paths, so two keepers over one checkout never race over
-`.devenv/run`. Project code uses `$DEVENV_RUNTIME` or `$DEVENV_DOTFILE/run`.
+under `/private/tmp/dc-<uid>` and protects other sandboxes' directories. The
+redirect library maps literal temp paths for its processes. `TMPDIR` is the
+portable entry point, even for binaries that lose the library. devenv capture
+uses per-sandbox dotfile and runtime paths, so two keepers over one checkout
+never race over `.devenv/run`. Project code uses `$DEVENV_RUNTIME` or
+`$DEVENV_DOTFILE/run`.
 
 ## SSH is reachable only on a Unix socket
 

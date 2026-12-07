@@ -237,7 +237,7 @@ fn canonical(project_root: &Path) -> PathBuf {
 /// this one to them.
 fn ensure_same_project(
     file: &FleetFile,
-    manifest: &Manifest,
+    sandbox_name: &str,
     project_root: &Path,
 ) -> Result<(), FleetError> {
     match &file.project_root {
@@ -247,7 +247,7 @@ fn ensure_same_project(
              two checkouts sharing a `[sandbox].name` share a fleet; remove it from the \
              recorded project with `devcroft fleet rm --all`, or give this one its own \
              `[sandbox].name`",
-            name = manifest.sandbox.name,
+            name = sandbox_name,
             recorded = recorded.display(),
             current = canonical(project_root).display(),
         ))),
@@ -266,8 +266,8 @@ fn read_fleet_file(state_dir: &Path) -> Result<Option<FleetFile>, FleetError> {
 }
 
 /// The fleet node's name under the cgroup root, one per sandbox name.
-fn node_name(manifest: &Manifest) -> String {
-    format!("fleet-{}", manifest.sandbox.name)
+fn node_name(sandbox_name: &str) -> String {
+    format!("fleet-{sandbox_name}")
 }
 
 /// Start `agents` agents on fresh clones of the project. Stops at the first
@@ -293,6 +293,8 @@ pub fn up(provider: &dyn ProviderEntry, req: &UpRequest) -> Result<UpOutcome, Fl
     limits
         .pids_max
         .get_or_insert(super::cgroup::AGENT_PIDS_DEFAULT);
+    crate::policy::check_project_root_against_baseline_denials(req.project_root)
+        .map_err(|e| FleetError::Config(e.to_string()))?;
     require_git_repository(req.project_root)?;
     if !req.view {
         refuse_host_root_with_a_daemon()?;
@@ -312,7 +314,7 @@ pub fn up(provider: &dyn ProviderEntry, req: &UpRequest) -> Result<UpOutcome, Fl
     // `fleet.json` first, so a second checkout's `up` moved the fleet to
     // its own cgroup root and added its clones to the first one's agents.
     if let Some(existing) = read_fleet_file(req.state_dir)? {
-        ensure_same_project(&existing, req.manifest, req.project_root)?;
+        ensure_same_project(&existing, &req.manifest.sandbox.name, req.project_root)?;
         fleet_limits = existing.limits.overridden_by(req.fleet_limits);
         // A root that is gone holds no live agents, so the fleet may move:
         // its records are settled and the new root recorded. A root that
@@ -346,7 +348,7 @@ pub fn up(provider: &dyn ProviderEntry, req: &UpRequest) -> Result<UpOutcome, Fl
     let mut sup = Supervisor::open(
         req.state_dir,
         req.cgroup_root,
-        &node_name(req.manifest),
+        &node_name(&req.manifest.sandbox.name),
         req.exe,
     )
     .map_err(backend)?;
@@ -463,7 +465,7 @@ pub fn up(provider: &dyn ProviderEntry, req: &UpRequest) -> Result<UpOutcome, Fl
         let mut sup = Supervisor::open(
             req.state_dir,
             req.cgroup_root,
-            &node_name(req.manifest),
+            &node_name(&req.manifest.sandbox.name),
             req.exe,
         )
         .map_err(backend)?;
@@ -716,7 +718,7 @@ fn wait_ready(
 pub struct FleetRef<'a> {
     /// `lifecycle::fleet_state_dir` in the CLI.
     pub state_dir: &'a Path,
-    pub manifest: &'a Manifest,
+    pub sandbox_name: &'a str,
     /// The project the command runs in, which must be the fleet's.
     pub project_root: &'a Path,
     /// The devcroft binary.
@@ -780,7 +782,7 @@ pub fn rm(fleet: &FleetRef, id: &str) -> Result<(), FleetError> {
     };
     let clone = own_clone(
         fleet.project_root,
-        &fleet.manifest.sandbox.name,
+        fleet.sandbox_name,
         id,
         &status.record.workspace,
     )?;
@@ -809,7 +811,7 @@ pub fn rm_all(fleet: &FleetRef) -> Result<Vec<String>, FleetError> {
         let id = status.record.id;
         let clone = own_clone(
             project_root,
-            &fleet.manifest.sandbox.name,
+            fleet.sandbox_name,
             &id,
             &status.record.workspace,
         )?;
@@ -839,7 +841,7 @@ pub fn rm_all(fleet: &FleetRef) -> Result<Vec<String>, FleetError> {
     // else is in them: `up` keeps its own artifacts in `.devcroft/` too.
     if let Ok(dir) = fleet_dir(project_root) {
         // This fleet's own directory first, if its clones were all it held.
-        let _ = std::fs::remove_dir(dir.join(fleet_tag(&fleet.manifest.sandbox.name)));
+        let _ = std::fs::remove_dir(dir.join(fleet_tag(fleet.sandbox_name)));
         let only_ignore = std::fs::read_dir(&dir)
             .map(|entries| entries.flatten().all(|e| e.file_name() == ".gitignore"))
             .unwrap_or(false);
@@ -979,10 +981,10 @@ fn open_existing(fleet: &FleetRef) -> Result<(FleetLock, Option<Supervisor>), Fl
     let Some(file) = read_fleet_file(fleet.state_dir)? else {
         return Err(FleetError::Config(format!(
             "no fleet for sandbox '{}'; start one with `devcroft fleet up --agents N`",
-            fleet.manifest.sandbox.name
+            fleet.sandbox_name
         )));
     };
-    ensure_same_project(&file, fleet.manifest, fleet.project_root)?;
+    ensure_same_project(&file, fleet.sandbox_name, fleet.project_root)?;
     if !file.cgroup_root.exists() {
         eprintln!(
             "devcroft fleet: note: this fleet's cgroup subtree {} is gone (a reboot, or \
@@ -995,7 +997,7 @@ fn open_existing(fleet: &FleetRef) -> Result<(FleetLock, Option<Supervisor>), Fl
     let sup = Supervisor::open(
         fleet.state_dir,
         &file.cgroup_root,
-        &node_name(fleet.manifest),
+        &node_name(fleet.sandbox_name),
         fleet.exe,
     )
     .map_err(backend)?;

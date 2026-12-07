@@ -83,8 +83,9 @@ devcroft exec -- cat ~/.ssh/known_hosts   # fails with a permission error
 
 ## Configure
 
-Everything outside the project directory stays denied until `devcroft.toml`
-names it:
+The project cannot add filesystem grants through `devcroft.toml`. Your project
+workspace is granted read-write automatically (`workspace`), and outside data
+enters as a versioned input — an immutable commit or a content digest:
 
 ```toml
 [sandbox]
@@ -93,9 +94,6 @@ name = "my-project"
 [env]
 provider = "flox"                 # or nix, devbox, devenv, mise, pixi
 forward = ["GH_TOKEN"]            # the sandbox doesn't inherit your shell
-
-[filesystem]
-read = ["/opt/reference-data"]
 
 [network]
 default = "deny"
@@ -129,6 +127,11 @@ support varies; see [the SSH validation matrix](docs/ssh-validation.md).
 devcroft up --name feature-auth      # in worktree A
 devcroft up --name feature-search    # in worktree B
 ```
+
+A linked worktree's `.git` file points outside its workspace to the main
+repository's `.git/worktrees/<name>`, so `git` inside a linked-worktree sandbox
+cannot read repository metadata until first-class worktree support lands
+(see [the known gaps](docs/known-gaps.md)).
 
 **Ports.** On Linux a sandbox's ports are reachable inside it, not on your
 loopback. Reach a dev server through SSH:

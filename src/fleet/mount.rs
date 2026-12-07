@@ -439,14 +439,14 @@ pub fn construct_view(
     //    mount point under an already-read-only parent.
     //
     // The mode is the *union* of every grant naming /tmp, not the first
-    // one found. Since `policy::SANDBOX_TEMP_DIR` the baseline grants
-    // /tmp read-write on every platform, so a manifest's
-    // `filesystem.read = ["/tmp"]` arrives here alongside it — and
-    // devcroft's grants compose as a union (only baseline *denials*
-    // win), so the answer is read-write. `find` gave the same answer only
-    // because `resolved_grants` lists allow before read; making the rule
-    // explicit means the answer cannot flip if that ordering ever does.
-    // First seen on CI (run 34823971268): `tests/tmp_grant_ordering.rs`
+    // one found. `policy::SANDBOX_TEMP_DIR` grants /tmp read-write on
+    // every platform, so a read-only grant for /tmp from another source
+    // (such as a recorded artifact or provider grant) arrives here alongside
+    // it — and devcroft's grants compose as a union (only baseline
+    // *denials* win), so the answer is read-write. `find` gave the same
+    // answer only because `resolved_grants` lists allow before read; making
+    // the rule explicit means the answer cannot flip if that ordering ever
+    // does. First seen on CI (run 34823971268): `tests/tmp_grant_ordering.rs`
     // asserted read-only and got a write.
     let tmp_mode = grants
         .iter()
@@ -776,7 +776,7 @@ fn remount_readonly(target: &std::path::Path, recursive: bool) -> io::Result<()>
 /// may add restrictions but may not drop one, and a remount that does not
 /// name a flag drops it. Found through fleet (a manifest reading `/proc`,
 /// which is `nosuid,nodev,noexec`), then measured to be general: through
-/// `__mount_view_probe`, a `filesystem.read` of `/dev/shm` failed the same
+/// `__mount_view_probe`, a read-only grant of `/dev/shm` failed the same
 /// way while one of `/usr/share` worked. That made every `up` whose
 /// manifest reads such a path fail. The same fix bubblewrap applies.
 #[cfg(target_os = "linux")]
@@ -829,13 +829,12 @@ fn mount_private_tmp(new_root: &std::path::Path) -> io::Result<()> {
 }
 
 /// The second half of `/tmp`'s handling, run *after* the grants loop —
-/// remounts `/tmp` itself read-only if that is what the manifest granted
-/// (`filesystem.read`, not `filesystem.allow`), so "the view mirrors
-/// what was granted" holds for `/tmp` too, not just for everything
-/// routed through the generic bind-mount path. Found live: an earlier
-/// version always left `/tmp` writable regardless of the grant's own
-/// mode, so `policy --render` could show `Read` while the constructed
-/// view stayed writable until Landlock's own restriction caught up.
+/// remounts `/tmp` itself read-only if it only had a read-only grant (no
+/// read-write grant), so "the view mirrors what was granted" holds for `/tmp`
+/// too, not just for everything routed through the generic bind-mount path.
+/// Found live: an earlier version always left `/tmp` writable regardless of the
+/// grant's own mode, so `policy --render` could show `Read` while the
+/// constructed view stayed writable until Landlock's own restriction caught up.
 ///
 /// **Non-recursive, deliberately** — see [`remount_readonly`]'s own doc
 /// for the measurement behind that choice: a project root nested under

@@ -67,21 +67,11 @@ citytime time <CITY>   # current time in CITY (a small fixed UTC-offset
 citytime version        # prints 0.1.0
 ```
 
-## `/tmp` needs an explicit grant
+## Scratch `/tmp`
 
-Found live, not assumed: the devbox-resolved `gcc`'s linker step failed
-with `Cannot create temporary file in /tmp/: Permission denied` on the
-first real `devcroft exec -- cargo build` — `/tmp` is not part of what
-devcroft grants a closure-tier project by default
-(`own-policy-baseline`), the same requirement
-[samples/nix-go-sample](../nix-go-sample/)'s own manifest documents for
-`go build`'s scratch directory. Fixed by declaring it like any other
-filesystem need:
-
-```toml
-[filesystem]
-allow = [".", "/tmp"]
-```
+The project workspace is granted read-write automatically (`workspace`), and
+sandboxed sessions get a private/local `/tmp` via `TMPDIR` without needing
+any filesystem declaration in `devcroft.toml`.
 
 ## Try it
 

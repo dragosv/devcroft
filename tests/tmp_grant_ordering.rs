@@ -69,15 +69,13 @@ impl ScratchProject {
     /// what finding 1 needs to reproduce, and every other sample fixture
     /// in this repo lives outside `/tmp`, which is exactly why the bug
     /// stayed uncaught.
-    fn new(name: &str, manifest_filesystem: &str) -> Self {
+    fn new(name: &str) -> Self {
         let root = std::env::temp_dir().join(format!("{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         std::fs::write(
             root.join("devcroft.toml"),
-            format!(
-                "[sandbox]\nname = \"{name}\"\n[env]\nprovider = \"flox\"\n{manifest_filesystem}\n"
-            ),
+            format!("[sandbox]\nname = \"{name}\"\n[env]\nprovider = \"flox\"\n"),
         )
         .unwrap();
         ScratchProject { root }
@@ -125,10 +123,7 @@ fn a_project_root_nested_under_tmp_is_reachable_when_tmp_is_also_granted() {
         return;
     }
 
-    let project = ScratchProject::new(
-        "tmp-ordering-nested",
-        "[filesystem]\nallow = [\".\", \"/tmp\"]\n",
-    );
+    let project = ScratchProject::new("tmp-ordering-nested");
     std::fs::write(project.root.join("marker"), b"present").unwrap();
     let probe = build_write_probe(&project.root);
 
@@ -147,20 +142,16 @@ fn a_project_root_nested_under_tmp_is_reachable_when_tmp_is_also_granted() {
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "WROTE");
 }
 
-/// Finding 2, the `ReadWrite` control: `/tmp` granted via
-/// `filesystem.allow` must stay writable — confirms the fix didn't
-/// overcorrect into refusing everything.
+/// Finding 2, the `ReadWrite` control: `/tmp` granted by the baseline
+/// (`policy::SANDBOX_TEMP_DIR`) must be writable at the mount level.
 #[test]
-fn tmp_granted_read_write_is_writable_at_the_mount_level() {
+fn tmp_baseline_grant_is_writable_at_the_mount_level() {
     if !mount_namespaces_available() {
         eprintln!("skipping: this host cannot create unprivileged mount namespaces");
         return;
     }
 
-    let project = ScratchProject::new(
-        "tmp-ordering-rw",
-        "[filesystem]\nallow = [\".\", \"/tmp\"]\n",
-    );
+    let project = ScratchProject::new("tmp-ordering-rw");
     let probe = build_write_probe(&project.root);
     let target = std::path::Path::new("/tmp/devcroft-tmp-ordering-rw-marker");
 
@@ -170,82 +161,6 @@ fn tmp_granted_read_write_is_writable_at_the_mount_level() {
     assert_eq!(
         String::from_utf8_lossy(&out.stdout).trim(),
         "WROTE",
-        "filesystem.allow = [\"/tmp\"] must remain writable at the mount level"
-    );
-}
-
-/// Finding 2, as it stands now — and it is the opposite of what this test
-/// first pinned. It used to assert that `filesystem.read = ["/tmp"]` is
-/// genuinely read-only at the mount level, which was true until
-/// `policy::SANDBOX_TEMP_DIR` put `/tmp` read-write into the baseline on
-/// every platform. Grants compose as a union (only baseline denials win),
-/// so the manifest's read-only entry is subsumed: the compiled policy
-/// carries both, and the view takes the widest. CI on Linux is what
-/// showed it (run 34823971268 — "got WROTE"); the macOS host this was
-/// last run on has no mount view to show it with.
-///
-/// Pinned as a *positive* assertion rather than deleted: if the baseline
-/// ever narrows, or a manifest ever gains the power to narrow it, this
-/// is the test that should start failing and be rewritten again.
-#[test]
-fn tmp_read_in_the_manifest_is_subsumed_by_the_baselines_read_write_grant() {
-    if !mount_namespaces_available() {
-        eprintln!("skipping: this host cannot create unprivileged mount namespaces");
-        return;
-    }
-
-    let project = ScratchProject::new(
-        "tmp-ordering-ro",
-        "[filesystem]\nallow = [\".\"]\nread = [\"/tmp\"]\n",
-    );
-    let probe = build_write_probe(&project.root);
-    let target = std::path::Path::new("/tmp/devcroft-tmp-ordering-ro-marker");
-
-    let out = run_probe(&project.root, &[probe.as_os_str(), target.as_os_str()]);
-
-    assert!(
-        out.status.success(),
-        "constructing the view must succeed: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert_eq!(
-        String::from_utf8_lossy(&out.stdout).trim(),
-        "WROTE",
-        "the baseline grants /tmp read-write and a manifest cannot narrow it \
-         (policy::SANDBOX_TEMP_DIR); a REFUSED here means that rule changed"
-    );
-}
-
-/// The combined case, kept for the half that still says something: a
-/// project root physically nested under `/tmp`, with `/tmp` also named by
-/// the manifest, must stay reachable and writable through its own mount.
-/// The other half this test used to carry — `/tmp` itself read-only
-/// around it, pinning the non-recursive remount — cannot be expressed by
-/// a manifest any more (see the test above), so `finalize_tmp_mode`'s
-/// read-only branch is reachable only if the baseline changes.
-#[test]
-fn a_nested_project_root_stays_writable_when_tmp_is_also_named_read_only() {
-    if !mount_namespaces_available() {
-        eprintln!("skipping: this host cannot create unprivileged mount namespaces");
-        return;
-    }
-
-    let project = ScratchProject::new(
-        "tmp-ordering-combo",
-        "[filesystem]\nallow = [\".\"]\nread = [\"/tmp\"]\n",
-    );
-    let probe = build_write_probe(&project.root);
-
-    let inside_target = project.root.join("written-inside");
-    let out_inside = run_probe(
-        &project.root,
-        &[probe.as_os_str(), inside_target.as_os_str()],
-    );
-    assert!(out_inside.status.success());
-    assert_eq!(
-        String::from_utf8_lossy(&out_inside.stdout).trim(),
-        "WROTE",
-        "a project root's own ReadWrite grant must hold through its own mount, \
-         even though the project root is physically nested under /tmp"
+        "baseline /tmp grant must remain writable at the mount level"
     );
 }

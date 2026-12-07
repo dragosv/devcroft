@@ -43,9 +43,9 @@ fn cleanup(dir: &std::path::Path, sandbox: &str) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
-/// Spec: "validation succeeds but a warning is printed at `up`, once".
+/// Spec: `[filesystem]` (even granting sensitive paths) is refused at `config` (exit 2).
 #[test]
-fn up_warns_once_about_each_sensitive_path_grant() {
+fn up_refuses_removed_filesystem_even_with_sensitive_paths() {
     let dir = scratch_project("sensitive");
     std::fs::write(
         dir.join("devcroft.toml"),
@@ -57,19 +57,9 @@ fn up_warns_once_about_each_sensitive_path_grant() {
     let out = run(&dir, &["up"]);
     let stderr = String::from_utf8_lossy(&out.stderr);
 
-    assert!(
-        stderr.contains("~/.ssh") && stderr.contains("credential directory"),
-        "granting ~/.ssh must warn, got: {stderr}"
-    );
-    assert!(
-        stderr.contains("~/.aws"),
-        "each sensitive grant is named, not just the first, got: {stderr}"
-    );
-    assert_eq!(
-        stderr.matches("~/.ssh").count(),
-        1,
-        "the spec says once, got: {stderr}"
-    );
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("config:"), "{stderr}");
+    assert!(stderr.contains("[filesystem]"), "{stderr}");
 
     cleanup(&dir, "cfgwarnsensitive");
 }
@@ -127,7 +117,7 @@ fn status_does_not_repeat_the_warnings() {
     std::fs::write(
         dir.join("devcroft.toml"),
         "[sandbox]\nname = \"cfgwarnnorepeat\"\n\
-         [filesystem]\nallow = [\"~/.ssh\"]\n",
+         [env]\nvars = { GREETING = \"hello $USER\" }\n",
     )
     .unwrap();
 
@@ -135,7 +125,7 @@ fn status_does_not_repeat_the_warnings() {
     let stderr = String::from_utf8_lossy(&out.stderr);
 
     assert!(
-        !stderr.contains("credential directory"),
+        !stderr.contains("not interpolated"),
         "status must not repeat up's warnings, got: {stderr}"
     );
 

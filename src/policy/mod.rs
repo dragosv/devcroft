@@ -11,8 +11,10 @@ mod render;
 mod why;
 
 pub use capability_set::{
-    CapabilityPlan, CapabilitySetError, PackageManagerAuthority, ResolvedGrant,
-    artifact_store_write_overlap, package_manager_authority,
+    BaselineOverlapError, CapabilityPlan, CapabilitySetError, EffectiveGrantOverlap, OverlapLayer,
+    PackageManagerAuthority, ResolvedGrant, artifact_store_write_overlap,
+    check_project_root_against_baseline_denials, package_manager_authority,
+    resolve_canonical_or_ancestor,
 };
 pub use degraded::{
     DegradedCapability, backend_support, backend_supported, detect as detect_degraded,
@@ -21,7 +23,7 @@ pub use render::{render, render_materialization, render_provisioning};
 pub use why::{Explanation, Op, why_host, why_host_in_contexts, why_path, why_resolved};
 
 use crate::config::{Manifest, NetworkDefault};
-use crate::paths::{SENSITIVE_PATHS, is_within};
+use crate::paths::SENSITIVE_PATHS;
 
 /// devcroft's own data dir (client keypair, host keys). Always denied,
 /// regardless of manifest contents — see the policy spec's "Baseline
@@ -150,6 +152,9 @@ const SIGNAL_MODE: &str = "isolated";
 /// (design.md Decision 5, confirmed with the project owner).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Origin {
+    /// The project root (`remove-manifest-filesystem` D2): granted read-write
+    /// by devcroft in every session policy, never from a manifest key.
+    Workspace,
     Manifest(&'static str),
     Provider(&'static str),
     Baseline,
@@ -219,6 +224,7 @@ impl<'de> serde::Deserialize<'de> for Origin {
         let text = <String as serde::Deserialize>::deserialize(d)?;
         let leak = |s: &str| -> &'static str { Box::leak(s.to_owned().into_boxed_str()) };
         match text.as_str() {
+            "workspace" => Ok(Origin::Workspace),
             "baseline" => Ok(Origin::Baseline),
             "allocated" => Ok(Origin::Allocated),
             "fleet:clone" => Ok(Origin::FleetClone),
@@ -263,6 +269,7 @@ fn signal_mode() -> &'static str {
 impl std::fmt::Display for Origin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Origin::Workspace => write!(f, "workspace"),
             Origin::Manifest(key) => write!(f, "manifest:{key}"),
             Origin::Provider(name) => write!(f, "provider:{name}"),
             Origin::Baseline => write!(f, "baseline"),
@@ -450,41 +457,14 @@ pub struct CompiledPolicy {
 /// output, since manifest lists preserve TOML order and baseline entries
 /// are appended in the fixed order of `SENSITIVE_PATHS`.
 pub fn compile(manifest: &Manifest) -> CompiledPolicy {
-    let mut filesystem_allow: Vec<AnnotatedValue> = manifest
-        .filesystem
-        .allow
-        .iter()
-        .map(|p| AnnotatedValue::new(p.clone(), Origin::Manifest("filesystem.allow")))
-        .collect();
-    let mut filesystem_read: Vec<AnnotatedValue> = manifest
-        .filesystem
-        .read
-        .iter()
-        .map(|p| AnnotatedValue::new(p.clone(), Origin::Manifest("filesystem.read")))
-        .collect();
-    let mut filesystem_deny: Vec<AnnotatedValue> = manifest
-        .filesystem
-        .deny
-        .iter()
-        .map(|p| AnnotatedValue::new(p.clone(), Origin::Manifest("filesystem.deny")))
-        .collect();
+    let mut filesystem_allow: Vec<AnnotatedValue> =
+        vec![AnnotatedValue::new(".", Origin::Workspace)];
+    let mut filesystem_read: Vec<AnnotatedValue> = Vec::new();
+    let mut filesystem_deny: Vec<AnnotatedValue> =
+        vec![AnnotatedValue::new(DEVCROFT_DATA_DIR, Origin::Baseline)];
 
-    // devcroft's own data dir: never overridable by the manifest.
-    filesystem_deny.push(AnnotatedValue::new(DEVCROFT_DATA_DIR, Origin::Baseline));
-
-    // Known credential dirs: baseline-denied unless the manifest already
-    // granted them (in which case config::validate has already warned).
-    let granted: Vec<&str> = manifest
-        .filesystem
-        .allow
-        .iter()
-        .chain(manifest.filesystem.read.iter())
-        .map(String::as_str)
-        .collect();
     for sensitive in SENSITIVE_PATHS {
-        if !granted.iter().any(|g| is_within(sensitive, g)) {
-            filesystem_deny.push(AnnotatedValue::new(*sensitive, Origin::Baseline));
-        }
+        filesystem_deny.push(AnnotatedValue::new(*sensitive, Origin::Baseline));
     }
 
     let network_allow_domain: Vec<AnnotatedValue> = manifest
@@ -1140,10 +1120,8 @@ mod tests {
     /// network: not its allowlist, not its ports.
     #[test]
     fn the_artifact_directory_is_read_only_but_for_what_the_sandbox_writes() {
-        let (manifest, _) = crate::config::parse(
-            "[sandbox]\nname = \"n\"\n[env]\nprovider = \"nix\"\n[filesystem]\nallow = [\".\"]\n",
-        )
-        .unwrap();
+        let (manifest, _) =
+            crate::config::parse("[sandbox]\nname = \"n\"\n[env]\nprovider = \"nix\"\n").unwrap();
         for (name, cache_writable) in [("n", false), ("swift", true)] {
             let dir = std::path::Path::new("/p/.devcroft").join(name);
             let compiled = compile(&manifest).with_runtime_dirs(&dir, 1, true);
@@ -1166,7 +1144,7 @@ mod tests {
     #[test]
     fn the_provisioning_policy_replaces_the_network_and_keeps_the_filesystem() {
         let (manifest, _) = crate::config::parse(
-            "[sandbox]\nname = \"pv\"\n\n[filesystem]\nread = [\"/opt/x\"]\n\n\
+            "[sandbox]\nname = \"pv\"\n\n\
              [network]\ndefault = \"allow\"\nports = [8080]\n",
         )
         .unwrap();
@@ -1190,7 +1168,6 @@ mod tests {
     fn a_compiled_policy_round_trips_through_its_artifact_with_origins() {
         let (manifest, _) = crate::config::parse(
             "[sandbox]\nname = \"rt\"\n\n[env]\nprovider = \"nix\"\n\n\
-             [filesystem]\nallow = [\".\"]\nread = [\"/opt/x\"]\n\n\
              [network]\nallow = [\"crates.io\"]\nports = [8080]\n",
         )
         .unwrap();
@@ -1208,10 +1185,23 @@ mod tests {
     use crate::config::parse;
 
     #[test]
-    fn minimal_manifest_denies_data_dir_and_credentials() {
+    fn minimal_manifest_grants_workspace_and_denies_all_credentials() {
         let (manifest, _) = parse("[sandbox]\nname = \"myproj\"\n").unwrap();
         let compiled = compile(&manifest);
 
+        assert!(
+            compiled
+                .filesystem_allow
+                .contains(&AnnotatedValue::new(".", Origin::Workspace))
+        );
+        assert!(
+            !compiled
+                .filesystem_allow
+                .iter()
+                .chain(&compiled.filesystem_read)
+                .chain(&compiled.filesystem_deny)
+                .any(|a| matches!(a.origin, Origin::Manifest(k) if k.starts_with("filesystem")))
+        );
         assert!(
             compiled
                 .filesystem_deny
@@ -1227,30 +1217,70 @@ mod tests {
         }
     }
 
+    /// `remove-manifest-filesystem` Task 3.5: an artifact recorded by the
+    /// previous release with `manifest:filesystem.*` origins deserializes
+    /// and still renders and explains through `render` and `why`.
     #[test]
-    fn explicitly_granted_credential_dir_is_not_baseline_denied() {
-        let (manifest, _) = parse(
-            r#"
-            [sandbox]
-            name = "myproj"
-            [filesystem]
-            allow = ["~/.ssh"]
-            "#,
-        )
-        .unwrap();
-        let compiled = compile(&manifest);
+    fn legacy_policy_artifact_with_manifest_filesystem_origins_deserializes() {
+        let mut legacy = compile(&parse("[sandbox]\nname = \"old\"\n").unwrap().0);
+        legacy.filesystem_allow = vec![
+            AnnotatedValue::new(".", Origin::Manifest("filesystem.allow")),
+            AnnotatedValue::new("~/.ssh", Origin::Manifest("filesystem.allow")),
+        ];
+        legacy.filesystem_read.push(AnnotatedValue::new(
+            "/opt/shared",
+            Origin::Manifest("filesystem.read"),
+        ));
+        legacy.filesystem_deny.retain(|d| d.value != "~/.ssh");
+        legacy.filesystem_deny.push(AnnotatedValue::new(
+            "secrets",
+            Origin::Manifest("filesystem.deny"),
+        ));
 
+        let json = serde_json::to_string(&legacy).unwrap();
+        let back: CompiledPolicy = serde_json::from_str(&json).unwrap();
+        let rendered = render::render(&back);
+        assert!(rendered.contains("manifest:filesystem.allow"), "{rendered}");
+        assert!(rendered.contains("manifest:filesystem.read"), "{rendered}");
+        assert!(rendered.contains("manifest:filesystem.deny"), "{rendered}");
+
+        let ssh = why_path(&back, "~/.ssh/id_rsa", Op::Read);
+        assert!(ssh.allowed);
+        assert_eq!(ssh.origin, Some(Origin::Manifest("filesystem.allow")));
+    }
+
+    /// `remove-manifest-filesystem` Task 3.8: `[ssh] forward_agent = true`
+    /// adds only the `SSH_AUTH_SOCK` path with origin `manifest:ssh.forward_agent`,
+    /// and without the key no filesystem rule has a `manifest:` origin.
+    #[test]
+    fn ssh_forward_agent_adds_only_socket_with_manifest_origin() {
+        let (without_m, _) = parse("[sandbox]\nname = \"s\"\n").unwrap();
+        let without = compile(&without_m);
         assert!(
-            !compiled
-                .filesystem_deny
+            !without
+                .filesystem_allow
                 .iter()
-                .any(|d| d.value == "~/.ssh" && d.origin == Origin::Baseline)
+                .chain(&without.filesystem_read)
+                .any(|r| matches!(r.origin, Origin::Manifest(_)))
         );
-        // Data dir denial is unconditional regardless of what's granted.
+
+        let (with_m, _) = parse("[sandbox]\nname = \"s\"\n[ssh]\nforward_agent = true\n").unwrap();
+        let with = compile(&with_m)
+            .with_unix_socket_bind("/tmp/agent.sock", Origin::Manifest("ssh.forward_agent"))
+            .with_read("/tmp/agent.sock", Origin::Manifest("ssh.forward_agent"));
+        let manifest_fs: Vec<_> = with
+            .filesystem_read
+            .iter()
+            .filter(|r| matches!(r.origin, Origin::Manifest(_)))
+            .collect();
+        assert_eq!(manifest_fs.len(), 1);
+        assert_eq!(manifest_fs[0].value, "/tmp/agent.sock");
+        assert_eq!(manifest_fs[0].origin, Origin::Manifest("ssh.forward_agent"));
         assert!(
-            compiled
-                .filesystem_deny
-                .contains(&AnnotatedValue::new(DEVCROFT_DATA_DIR, Origin::Baseline))
+            !with
+                .filesystem_allow
+                .iter()
+                .any(|r| matches!(r.origin, Origin::Manifest(_)))
         );
     }
 
@@ -1260,8 +1290,6 @@ mod tests {
             r#"
             [sandbox]
             name = "myproj"
-            [filesystem]
-            allow = ["src"]
             [network]
             default = "allow"
             allow = ["github.com"]
@@ -1270,10 +1298,11 @@ mod tests {
         .unwrap();
         let compiled = compile(&manifest);
 
-        assert!(compiled.filesystem_allow.contains(&AnnotatedValue::new(
-            "src",
-            Origin::Manifest("filesystem.allow")
-        )));
+        assert!(
+            compiled
+                .filesystem_allow
+                .contains(&AnnotatedValue::new(".", Origin::Workspace))
+        );
         assert!(compiled.network_allow_domain.contains(&AnnotatedValue::new(
             "github.com",
             Origin::Manifest("network.allow")
@@ -1287,8 +1316,8 @@ mod tests {
             r#"
             [sandbox]
             name = "myproj"
-            [filesystem]
-            allow = ["src", "docs"]
+            [network]
+            allow = ["github.com"]
             "#,
         )
         .unwrap();
@@ -1330,22 +1359,21 @@ mod tests {
     }
 
     #[test]
-    fn with_provider_grants_leaves_manifest_rules_untouched() {
+    fn with_provider_grants_keeps_workspace_grant_untouched() {
         let (manifest, _) = parse(
             r#"
             [sandbox]
             name = "myproj"
-            [filesystem]
-            read = ["docs"]
             "#,
         )
         .unwrap();
         let compiled = compile(&manifest).with_provider_grants("flox", &["/nix/store".to_string()]);
 
-        assert!(compiled.filesystem_read.contains(&AnnotatedValue::new(
-            "docs",
-            Origin::Manifest("filesystem.read")
-        )));
+        assert!(
+            compiled
+                .filesystem_allow
+                .contains(&AnnotatedValue::new(".", Origin::Workspace))
+        );
         assert!(
             compiled
                 .filesystem_read
@@ -1561,7 +1589,6 @@ mod tests {
     fn materialization_keeps_the_baseline_and_drops_every_sandbox_grant() {
         let (manifest, _) = crate::config::parse(
             "[sandbox]\nname = \"m\"\n[env]\nprovider = \"pixi\"\n\
-             [filesystem]\nallow = [\".\"]\nread = [\"/opt/data\"]\n\
              [network]\ndefault = \"deny\"\nallow = [\"api.example.com\"]\nports = [5432]\n",
         )
         .unwrap();
@@ -1575,9 +1602,10 @@ mod tests {
                 .chain(&m.network_allow_domain)
         };
         assert!(
-            !all().any(|a| matches!(a.origin, Origin::Manifest(_))),
-            "a manifest grant reached materialization: {m:#?}"
+            !all().any(|a| matches!(a.origin, Origin::Manifest(_) | Origin::Workspace)),
+            "a sandbox grant reached materialization: {m:#?}"
         );
+        assert!(!m.filesystem_allow.iter().any(|a| a.value == "."));
         assert!(!m.filesystem_read.iter().any(|a| a.value == "/store/obj"));
 
         let writable: Vec<&str> = m
@@ -1609,12 +1637,9 @@ mod tests {
     }
 
     #[test]
-    fn materialization_denies_a_credential_path_the_manifest_granted() {
-        let (manifest, _) =
-            crate::config::parse("[sandbox]\nname = \"m\"\n[filesystem]\nread = [\"~/.ssh\"]\n")
-                .unwrap();
+    fn materialization_always_denies_sensitive_paths() {
+        let (manifest, _) = crate::config::parse("[sandbox]\nname = \"m\"\n").unwrap();
         let runtime = compile(&manifest);
-        assert!(!runtime.filesystem_deny.iter().any(|d| d.value == "~/.ssh"));
         let m = runtime.for_materialization(&materialization_grants(KeychainDenial::All));
         for sensitive in SENSITIVE_PATHS {
             assert!(
@@ -1625,7 +1650,6 @@ mod tests {
                 m.filesystem_deny
             );
         }
-        assert!(!m.filesystem_read.iter().any(|r| r.value == "~/.ssh"));
     }
 
     #[test]

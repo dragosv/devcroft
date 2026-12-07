@@ -95,12 +95,12 @@ impl Fleet {
         std::fs::create_dir_all(&workspace).unwrap();
         let exe = Path::new(env!("CARGO_BIN_EXE_devcroft"));
         let (manifest, _) = devcroft::config::parse(
-            "[sandbox]\nname = \"fleet-sup\"\n\n[env]\nprovider = \"flox\"\n\n\
-             [filesystem]\nallow = [\".\"]\nread = [\"/proc\"]\n",
+            "[sandbox]\nname = \"fleet-sup\"\n\n[env]\nprovider = \"flox\"\n",
         )
         .unwrap();
         let plan = devcroft::policy::compile(&manifest)
             .with_provider_grants("flox", &["/usr".to_owned()])
+            .with_own_procfs()
             .with_keeper_exe_grant(exe.to_string_lossy().into_owned())
             .to_capability_plan();
         let keys = self.base.join("keys");
@@ -374,8 +374,7 @@ fn a_prepared_agent_runs_its_hooks_inside_itself() {
     let (manifest, _) = devcroft::config::parse(
         "[sandbox]\nname = \"fleet-sup\"\n\n[env]\nprovider = \"nix\"\n\n\
          [hooks]\npost_create = \"echo post_create $(cat /proc/sys/kernel/hostname) >> hooks.log\"\n\
-         post_start = \"echo post_start >> hooks.log\"\n\n\
-         [filesystem]\nread = [\"/proc\"]\n",
+         post_start = \"echo post_start >> hooks.log\"\n",
     )
     .unwrap();
     let launch = devcroft::fleet::project::prepare(

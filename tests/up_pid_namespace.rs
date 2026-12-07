@@ -289,10 +289,39 @@ fn a_session_is_the_sandboxs_own_user_and_its_files_are_the_hosts() {
     assert_eq!((made.uid(), made.gid()), (uid, gid));
 }
 
+struct RowWithHosts {
+    store: PathBuf,
+}
+
+impl ProviderEntry for RowWithHosts {
+    fn resolve(&self, _: &Path) -> Result<Resolution, ProviderError> {
+        Ok(Resolution {
+            env: BTreeMap::from([(
+                "PATH".to_owned(),
+                self.store.join("bin").display().to_string(),
+            )]),
+            unset: Vec::new(),
+            read_only_grants: vec!["/nix/store".to_owned(), "/etc/hosts".to_owned()],
+            activation_script: None,
+            services: ServiceSupport::Unsupported,
+            ran_activation_hook: false,
+        })
+    }
+    fn fingerprint(&self, _: &Path) -> Result<String, ProviderError> {
+        Ok("up-pid-namespace-hosts-row".to_owned())
+    }
+    fn static_name(&self) -> &'static str {
+        "nix"
+    }
+    fn tier(&self) -> Tier {
+        Tier::Closure
+    }
+}
+
 /// The view names its user (`fleet::mount::Identity`): an `/etc/passwd`
 /// with the sandbox's user, the sandbox's home and devcroft's shell; an
 /// `/etc/hosts` resolving `localhost`, each a rule with
-/// origin `identity` in the policy artifact. A path the manifest grants
+/// origin `identity` in the policy artifact. A path another grant covers
 /// itself is the host's, not written: here `/etc/hosts`.
 #[test]
 fn the_view_names_its_user_and_a_granted_path_stays_the_hosts() {
@@ -319,14 +348,19 @@ fn the_view_names_its_user_and_a_granted_path_stays_the_hosts() {
     let name = format!("e2eupident{pid}");
     let (manifest, _) = parse(&format!(
         "[sandbox]\nname = {name:?}\n\n[network]\ndefault = \"deny\"\n\n\
-         [filesystem]\nread = [\"/etc/hosts\"]\n[identity]\nuser = \"dev\"\n"
+         [identity]\nuser = \"dev\"\n"
     ))
     .unwrap();
     let paths = StatePaths::new(&name).unwrap();
     let _ = std::fs::remove_dir_all(&paths.root);
     let _ = std::fs::remove_file(&paths.lifecycle_lock);
 
-    let outcome = up_with_provider(&manifest, &project, &UpOptions::default(), &Row { store });
+    let outcome = up_with_provider(
+        &manifest,
+        &project,
+        &UpOptions::default(),
+        &RowWithHosts { store },
+    );
     let session = Command::new(exe)
         .current_dir(&project)
         .args([

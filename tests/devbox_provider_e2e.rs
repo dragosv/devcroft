@@ -297,14 +297,6 @@ fn a_real_build_succeeds_from_the_devbox_closure_with_the_host_toolchain_denied(
     let Some(sandbox) = Sandbox::new("gccbuild", &["gcc@latest"], true) else {
         return;
     };
-    // `/tmp` is not part of what devcroft grants a closure-tier project by
-    // default (own-policy-baseline; see `samples/nix-go-sample`'s own
-    // manifest for the identical need) — gcc-wrapper's intermediate
-    // compilation files live there, so the project must declare it like
-    // any other filesystem need.
-    let mut manifest = std::fs::read_to_string(sandbox.project_root.join("devcroft.toml")).unwrap();
-    manifest.push_str("\n[filesystem]\nallow = [\".\", \"/tmp\"]\n");
-    std::fs::write(sandbox.project_root.join("devcroft.toml"), manifest).unwrap();
 
     assert!(sandbox.run(&["up"]).status.success());
 

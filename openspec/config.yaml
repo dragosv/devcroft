@@ -61,8 +61,8 @@ context: |
     host-side at `up`, BEFORE sandbox restrictions, using the host's own
     network — trusted because it executes pinned tooling from a lockfile,
     not project code. Everything after restriction — sessions and hooks —
-    runs inside the boundary. The manifest's `[network]` and `[filesystem]`
-    sections govern runtime only, never provisioning.
+    runs inside the boundary. The manifest's `[network]` section governs
+    runtime only, never provisioning.
   - Degraded capabilities are surfaced, never silent: if a config aspect cannot
     be enforced on the current host (e.g. domain-level network allowlists on
     macOS), the CLI states it once at `up`.

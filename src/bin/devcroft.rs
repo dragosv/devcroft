@@ -773,12 +773,7 @@ fn cli_init(args: &[String]) -> i32 {
 
     let manifest_toml = format!(
         "[sandbox]\nname = {name:?}\n\n[env]\nprovider = {provider:?}\n\n\
-         # Uncomment to grant more than the project root (already allowed\n\
-         # by default) or to change the network default:\n\
-         #\n\
-         # [filesystem]\n\
-         # allow = [\".\"]\n\
-         # read = [\"/path/to/a/read-only/dir\"]\n\
+         # Uncomment to configure the network policy:\n\
          #\n\
          # [network]\n\
          # default = \"deny\"\n\
@@ -2850,9 +2845,12 @@ fn cli_up(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let manifest = match resolve_manifest_strict(name_args.first().map(|s| s.as_str()), &cwd, "up")
-    {
-        Ok(m) => m,
+    let (manifest, project_root) = match resolve_manifest_strict_with_root(
+        name_args.first().map(|s| s.as_str()),
+        &cwd,
+        "up",
+    ) {
+        Ok(v) => v,
         Err(code) => return code,
     };
     // Applied to the parsed manifest rather than threaded through every
@@ -2873,10 +2871,6 @@ fn cli_up(args: &[String]) -> i32 {
     // scrolled off underneath it.
     print_manifest_warnings(&cwd);
     print_degraded_capabilities(&manifest);
-    let project_root = match devcroft::config::discover(&cwd) {
-        Ok(p) => p.parent().unwrap_or(&cwd).to_path_buf(),
-        Err(_) => cwd.clone(),
-    };
 
     if recreate && !yes && !stdout_is_tty() {
         eprintln!("devcroft up: --recreate is destructive; pass --yes to run non-interactively");
@@ -2916,7 +2910,9 @@ fn cli_up(args: &[String]) -> i32 {
             #[cfg(feature = "research-swift-provider")]
             print_swift_shim_note(&manifest.env.provider, &project_root);
             warn_if_activation_hook_ran(&manifest);
-            if outcome != devcroft::lifecycle::UpOutcome::AlreadyUp {
+            if outcome == devcroft::lifecycle::UpOutcome::AlreadyUp {
+                print_legacy_filesystem_notice(&manifest.sandbox.name, &project_root);
+            } else {
                 print_provisioning_reach(&manifest);
             }
             0
@@ -2998,14 +2994,18 @@ fn cli_status(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let manifest = match resolve_manifest_strict(args.first().map(String::as_str), &cwd, "status") {
-        Ok(m) => m,
-        Err(code) => return code,
-    };
+    let (manifest, project_root) =
+        match resolve_manifest_strict_with_root(args.first().map(String::as_str), &cwd, "status") {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
 
     match devcroft::lifecycle::status(&manifest) {
         Ok(s) => {
             print_status(&s, &manifest.env.provider);
+            if matches!(s.keeper, devcroft::lifecycle::KeeperStatus::Healthy { .. }) {
+                print_legacy_filesystem_notice(&manifest.sandbox.name, &project_root);
+            }
             print_tools_status(&manifest);
             print_pins(&manifest, &cwd, "", ": pin: ");
             0
@@ -3393,20 +3393,6 @@ fn cli_fleet_linux(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let (manifest, project_root) = match discover_manifest(&cwd) {
-        Ok(v) => v,
-        Err(msg) => {
-            eprintln!("devcroft fleet: config: {msg}");
-            return 2;
-        }
-    };
-    let state_dir = match devcroft::lifecycle::fleet_state_dir(&manifest.sandbox.name) {
-        Ok(d) => d,
-        Err(e) => {
-            eprintln!("devcroft fleet: config: {e}");
-            return 2;
-        }
-    };
     let exe = match std::env::current_exe() {
         Ok(e) => e,
         Err(e) => {
@@ -3414,15 +3400,68 @@ fn cli_fleet_linux(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let fleet = devcroft::fleet::commands::FleetRef {
-        state_dir: &state_dir,
-        manifest: &manifest,
-        project_root: &project_root,
-        exe: &exe,
+
+    // Only `fleet up` builds a new generation and needs the full manifest
+    // (including refusing `[filesystem]` and checking D3 baseline overlaps).
+    // Management and teardown commands read only `[sandbox].name` so existing
+    // fleets remain stoppable/removable while `[filesystem]` sits in `devcroft.toml`.
+    let with_fleet = |run: &dyn Fn(
+        &devcroft::fleet::commands::FleetRef,
+        &std::path::Path,
+    ) -> i32|
+     -> i32 {
+        let (sandbox_name, project_root) = match devcroft::config::load_sandbox_name(&cwd) {
+            Ok(v) => v,
+            Err(devcroft::config::ConfigError::NotFound) => {
+                eprintln!(
+                    "devcroft fleet: config: no devcroft.toml found in this directory or its ancestors; pass a sandbox name explicitly.{}",
+                    known_sandboxes_suffix()
+                );
+                return 2;
+            }
+            Err(e) => {
+                eprintln!("devcroft fleet: config: {e}");
+                return 2;
+            }
+        };
+        let state_dir = match devcroft::lifecycle::fleet_state_dir(&sandbox_name) {
+            Ok(d) => d,
+            Err(e) => {
+                eprintln!("devcroft fleet: config: {e}");
+                return 2;
+            }
+        };
+        let fleet = devcroft::fleet::commands::FleetRef {
+            state_dir: &state_dir,
+            sandbox_name: &sandbox_name,
+            project_root: &project_root,
+            exe: &exe,
+        };
+        run(&fleet, &state_dir)
     };
 
     match args.first().map(String::as_str) {
         Some("up") => {
+            let (manifest, project_root) = match discover_manifest(&cwd) {
+                Ok(v) => v,
+                Err(msg) => {
+                    eprintln!("devcroft fleet: config: {msg}");
+                    return 2;
+                }
+            };
+            if let Err(e) =
+                devcroft::policy::check_project_root_against_baseline_denials(&project_root)
+            {
+                eprintln!("devcroft fleet: config: {e}");
+                return 2;
+            }
+            let state_dir = match devcroft::lifecycle::fleet_state_dir(&manifest.sandbox.name) {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("devcroft fleet: config: {e}");
+                    return 2;
+                }
+            };
             let mut agents = None;
             let mut cgroup_root =
                 std::env::var_os("DEVCROFT_FLEET_CGROUP_ROOT").map(std::path::PathBuf::from);
@@ -3597,65 +3636,67 @@ fn cli_fleet_linux(args: &[String]) -> i32 {
                 Err(e) => fail(e),
             }
         }
-        Some("ls") if args.len() == 1 => match devcroft::fleet::commands::ls(&fleet) {
-            Ok(agents) if agents.is_empty() => {
-                println!("no agents");
-                0
-            }
-            Ok(agents) => {
-                for a in agents {
-                    let state = match a.record.state {
-                        devcroft::fleet::supervisor::AgentState::Running => "running",
-                        devcroft::fleet::supervisor::AgentState::Stopped => "stopped",
-                    };
-                    let mem = a
-                        .memory_bytes
-                        .map(|b| format!("{} MiB", b / (1 << 20)))
-                        .unwrap_or_else(|| "-".into());
-                    let cpu = a
-                        .cpu_usec
-                        .map(|u| format!("{:.1}s cpu", u as f64 / 1e6))
-                        .unwrap_or_else(|| "-".into());
-                    let ports = if a.record.port_mappings.is_empty() {
-                        "-".to_string()
-                    } else {
-                        a.record
-                            .port_mappings
-                            .iter()
-                            .map(|p| format!("{}:{}->{}", p.service, p.host, p.agent))
-                            .collect::<Vec<_>>()
-                            .join(",")
-                    };
-                    let now = devcroft::fleet::report::now_unix();
-                    let task = match &a.task {
-                        None => "-".to_string(),
-                        Some(t) if t.outcome == devcroft::fleet::task::Outcome::Running => {
-                            let output = a
-                                .last_output_unix
-                                .map(|at| format!(", output {} ago", ago(now, at)))
-                                .unwrap_or_else(|| ", no output yet".into());
-                            format!("{} running {}{output}", t.id, ago(now, t.started_unix))
-                        }
-                        Some(t) => format!("{} {}", t.id, t.outcome.short()),
-                    };
-                    // Reported by the agent, beside what devcroft observed.
-                    let attention = match &a.report {
-                        Ok(Some(r)) if r.attention.is_some() => "attention",
-                        Err(_) => "report unreadable",
-                        _ => "-",
-                    };
-                    println!(
-                        "{}\t{state}\t{mem}\t{cpu}\t{ports}\t{task}\t{attention}\t{}",
-                        a.record.id,
-                        a.record.workspace.display()
-                    );
+        Some("ls") if args.len() == 1 => {
+            with_fleet(&|fleet, _| match devcroft::fleet::commands::ls(fleet) {
+                Ok(agents) if agents.is_empty() => {
+                    println!("no agents");
+                    0
                 }
-                0
-            }
-            Err(e) => fail(e),
-        },
-        Some("inspect") if args.len() == 2 => {
-            match devcroft::fleet::commands::inspect(&fleet, &args[1]) {
+                Ok(agents) => {
+                    for a in agents {
+                        let state = match a.record.state {
+                            devcroft::fleet::supervisor::AgentState::Running => "running",
+                            devcroft::fleet::supervisor::AgentState::Stopped => "stopped",
+                        };
+                        let mem = a
+                            .memory_bytes
+                            .map(|b| format!("{} MiB", b / (1 << 20)))
+                            .unwrap_or_else(|| "-".into());
+                        let cpu = a
+                            .cpu_usec
+                            .map(|u| format!("{:.1}s cpu", u as f64 / 1e6))
+                            .unwrap_or_else(|| "-".into());
+                        let ports = if a.record.port_mappings.is_empty() {
+                            "-".to_string()
+                        } else {
+                            a.record
+                                .port_mappings
+                                .iter()
+                                .map(|p| format!("{}:{}->{}", p.service, p.host, p.agent))
+                                .collect::<Vec<_>>()
+                                .join(",")
+                        };
+                        let now = devcroft::fleet::report::now_unix();
+                        let task = match &a.task {
+                            None => "-".to_string(),
+                            Some(t) if t.outcome == devcroft::fleet::task::Outcome::Running => {
+                                let output = a
+                                    .last_output_unix
+                                    .map(|at| format!(", output {} ago", ago(now, at)))
+                                    .unwrap_or_else(|| ", no output yet".into());
+                                format!("{} running {}{output}", t.id, ago(now, t.started_unix))
+                            }
+                            Some(t) => format!("{} {}", t.id, t.outcome.short()),
+                        };
+                        // Reported by the agent, beside what devcroft observed.
+                        let attention = match &a.report {
+                            Ok(Some(r)) if r.attention.is_some() => "attention",
+                            Err(_) => "report unreadable",
+                            _ => "-",
+                        };
+                        println!(
+                            "{}\t{state}\t{mem}\t{cpu}\t{ports}\t{task}\t{attention}\t{}",
+                            a.record.id,
+                            a.record.workspace.display()
+                        );
+                    }
+                    0
+                }
+                Err(e) => fail(e),
+            })
+        }
+        Some("inspect") if args.len() == 2 => with_fleet(&|fleet, state_dir| {
+            match devcroft::fleet::commands::inspect(fleet, &args[1]) {
                 Ok(a) => {
                     let r = &a.record;
                     println!("id\t{}", r.id);
@@ -3766,12 +3807,12 @@ fn cli_fleet_linux(args: &[String]) -> i32 {
                             p.forks_denied, p.oom_kills
                         );
                     }
-                    print_task_and_report(&a, &state_dir);
+                    print_task_and_report(&a, state_dir);
                     0
                 }
                 Err(e) => fail(e),
             }
-        }
+        }),
         Some("rm") => {
             let yes = args.iter().any(|a| a == "--yes");
             let targets: Vec<&String> = args[1..].iter().filter(|a| *a != "--yes").collect();
@@ -3786,23 +3827,25 @@ fn cli_fleet_linux(args: &[String]) -> i32 {
                 );
                 return 2;
             }
-            if target == "--all" {
-                match devcroft::fleet::commands::rm_all(&fleet) {
-                    Ok(ids) => {
-                        println!("removed {} agent(s) and the fleet", ids.len());
-                        0
+            with_fleet(&|fleet, _| {
+                if *target == "--all" {
+                    match devcroft::fleet::commands::rm_all(fleet) {
+                        Ok(ids) => {
+                            println!("removed {} agent(s) and the fleet", ids.len());
+                            0
+                        }
+                        Err(e) => fail(e),
                     }
-                    Err(e) => fail(e),
-                }
-            } else {
-                match devcroft::fleet::commands::rm(&fleet, target) {
-                    Ok(()) => {
-                        println!("removed {target} and its clone");
-                        0
+                } else {
+                    match devcroft::fleet::commands::rm(fleet, target) {
+                        Ok(()) => {
+                            println!("removed {target} and its clone");
+                            0
+                        }
+                        Err(e) => fail(e),
                     }
-                    Err(e) => fail(e),
                 }
-            }
+            })
         }
         Some("run") if args.len() >= 3 => {
             let id = &args[1];
@@ -3814,22 +3857,26 @@ fn cli_fleet_linux(args: &[String]) -> i32 {
                 eprintln!("{USAGE}");
                 return 2;
             }
-            match devcroft::fleet::commands::run(&fleet, id, &command) {
-                Ok(task) => {
-                    println!("{id}\t{}", task.id);
-                    0
-                }
-                Err(e) => fail(e),
-            }
+            with_fleet(
+                &|fleet, _| match devcroft::fleet::commands::run(fleet, id, &command) {
+                    Ok(task) => {
+                        println!("{id}\t{}", task.id);
+                        0
+                    }
+                    Err(e) => fail(e),
+                },
+            )
         }
         Some("stop") if args.len() == 2 => {
-            match devcroft::fleet::commands::stop(&fleet, &args[1]) {
-                Ok(()) => {
-                    println!("stopped {}", args[1]);
-                    0
-                }
-                Err(e) => fail(e),
-            }
+            with_fleet(
+                &|fleet, _| match devcroft::fleet::commands::stop(fleet, &args[1]) {
+                    Ok(()) => {
+                        println!("stopped {}", args[1]);
+                        0
+                    }
+                    Err(e) => fail(e),
+                },
+            )
         }
         _ => {
             eprintln!("{USAGE}");
@@ -4100,10 +4147,11 @@ fn cli_policy(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let manifest = match resolve_manifest_strict(name_arg.as_deref(), &cwd, "policy") {
-        Ok(m) => m,
-        Err(code) => return code,
-    };
+    let (manifest, project_root) =
+        match resolve_manifest_strict_with_root(name_arg.as_deref(), &cwd, "policy") {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
     let (compiled, fidelity) = compile_with_provider_grants(&manifest);
     // Said, never implied: a rendering missing what `up` added is not the
     // policy, and printing it as one is the bug this exists to prevent. It is
@@ -4119,36 +4167,32 @@ fn cli_policy(args: &[String]) -> i32 {
             path.display()
         );
     }
-    // CLAUDE.md's own invariant: "Nothing goes to the backend that cannot
-    // be shown via policy --render." That cuts both ways — this command
-    // must also never show a policy as fine when it would actually fail
-    // to compile. Without this, a project-relative grant that is a
-    // symlink escaping the project root (`CapabilitySetError::
-    // SymlinkEscapesProjectRoot`) rendered as an ordinary in-project
-    // entry, silently, while `up` rejected the identical manifest —
-    // inspection and enforcement disagreeing is exactly the failure mode
-    // this command exists to prevent. Same validation `up` already runs
-    // before creating anything, just without a real sandbox behind it.
-    let Ok(project_root) = devcroft::config::discover(&cwd).map(|p| {
-        p.parent()
-            .map(std::path::Path::to_path_buf)
-            .unwrap_or(cwd.clone())
-    }) else {
-        print!("{}", devcroft::policy::render(&compiled));
-        print!("{}", render_provisioning_of(&compiled, &manifest));
-        let materialized = print_materialization_of(&manifest);
-        return if incomplete.is_some() || !materialized {
-            1
-        } else {
-            0
-        };
-    };
-    if let Err(e) = compiled
-        .to_capability_plan()
-        .to_capability_set(&project_root)
-    {
-        eprintln!("devcroft policy: {e}");
-        return 2;
+    // Validate D3 (project root vs baseline denials), D11 (effective-grant
+    // overlaps), and `to_capability_set` before rendering whenever we compiled
+    // from the manifest rather than reading a verified recorded artifact or
+    // reporting an incomplete artifact.
+    if !fidelity.is_verified_artifact() && incomplete.is_none() {
+        if let Err(e) = devcroft::policy::check_project_root_against_baseline_denials(&project_root)
+        {
+            eprintln!("devcroft policy: config: {e}");
+            return 2;
+        }
+        if let Err(overlap) = compiled.check_effective_grants(&project_root) {
+            let (layer, code) = match overlap.layer() {
+                devcroft::policy::OverlapLayer::Config => ("config", 2),
+                devcroft::policy::OverlapLayer::Provider => ("provider", 3),
+                devcroft::policy::OverlapLayer::Backend => ("backend", 4),
+            };
+            eprintln!("devcroft policy: {layer}: {overlap}");
+            return code;
+        }
+        if let Err(e) = compiled
+            .to_capability_plan()
+            .to_capability_set(&project_root)
+        {
+            eprintln!("devcroft policy: {e}");
+            return 2;
+        }
     }
     print!("{}", devcroft::policy::render(&compiled));
     print!("{}", render_provisioning_of(&compiled, &manifest));
@@ -4285,18 +4329,38 @@ fn compile_with_provider_grants(
     // that `up`'s: `up`'s own compiled policy, so it agrees with what the
     // backend got, and with the in-sandbox answer, where the reconstruction
     // below misses the keeper binary's grant.
-    if let Some(digest) = &meta.policy_digest {
-        let artifact = devcroft::services::policy_artifact(
-            std::path::Path::new(&meta.project_root),
-            &manifest.sandbox.name,
-        );
-        if let Ok(bytes) = std::fs::read(&artifact)
-            && devcroft::lifecycle::policy_digest(&bytes) == *digest
-            && let Ok(policy) = serde_json::from_slice(&bytes)
-        {
-            return (policy, Fidelity::Complete);
-        }
-    }
+    let artifact = devcroft::services::policy_artifact(
+        std::path::Path::new(&meta.project_root),
+        &manifest.sandbox.name,
+    );
+    let artifact_reason = match &meta.policy_digest {
+        None => Some(format!(
+            "the running sandbox's state names no policy digest for {}; run `devcroft up --recreate` to write it again",
+            artifact.display()
+        )),
+        Some(digest) => match std::fs::read(&artifact) {
+            Ok(bytes) => {
+                if devcroft::lifecycle::policy_digest(&bytes) != *digest {
+                    Some(format!(
+                        "policy artifact {} does not match the running sandbox's recorded digest; run `devcroft up --recreate` to write it again",
+                        artifact.display()
+                    ))
+                } else {
+                    match serde_json::from_slice(&bytes) {
+                        Ok(policy) => return (policy, Fidelity::VerifiedArtifact),
+                        Err(e) => Some(format!(
+                            "policy artifact {} is not valid JSON ({e}); run `devcroft up --recreate` to write it again",
+                            artifact.display()
+                        )),
+                    }
+                }
+            }
+            Err(e) => Some(format!(
+                "policy artifact {} could not be read ({e}); run `devcroft up --recreate` to write it again",
+                artifact.display()
+            )),
+        },
+    };
     let compiled = compiled
         .with_provider_grants(
             provider_static_name(&manifest.env.provider),
@@ -4385,7 +4449,21 @@ fn compile_with_provider_grants(
             devcroft::policy::Origin::Baseline,
         )
     };
-    (compiled, Fidelity::Complete)
+    let healthy = matches!(
+        devcroft::lifecycle::health(&paths),
+        Ok(devcroft::lifecycle::Health::Healthy(_))
+    );
+    let fidelity = if healthy {
+        Fidelity::ArtifactUnverified(artifact_reason.unwrap_or_else(|| {
+            format!(
+                "policy artifact {} could not be verified",
+                artifact.display()
+            )
+        }))
+    } else {
+        Fidelity::RebuiltStopped
+    };
+    (compiled, fidelity)
 }
 
 /// Whether a policy `why` or `policy --render` reconstructed is the whole of
@@ -4396,12 +4474,16 @@ fn compile_with_provider_grants(
 /// for every reason the record could not be had, and inside a sandbox that
 /// meant `why` answered `DENIED` for the provider's own store, exit 0.
 enum Fidelity {
-    /// Folded in from the sandbox's record.
-    Complete,
+    /// Verified from the sandbox's recorded artifact on disk.
+    VerifiedArtifact,
+    /// Reconstructed from meta/manifest when the sandbox is stopped.
+    RebuiltStopped,
     /// No sandbox exists, so the manifest is the whole policy.
     NoSandbox,
     /// Read from the sandbox's own copy, as `up` compiled it.
     FromArtifact(std::path::PathBuf),
+    /// A running generation's policy artifact could not be verified.
+    ArtifactUnverified(String),
     /// A sandbox exists, but its record could not be read: incomplete.
     Unreadable(String),
     /// Its record is there but not valid: incomplete, and a different fix.
@@ -4409,10 +4491,19 @@ enum Fidelity {
 }
 
 impl Fidelity {
+    /// Whether this policy was read verbatim from a verified policy artifact.
+    fn is_verified_artifact(&self) -> bool {
+        matches!(self, Fidelity::VerifiedArtifact | Fidelity::FromArtifact(_))
+    }
+
     /// Why the policy is incomplete, or `None` when it is whole.
     fn incomplete(&self) -> Option<String> {
         match self {
-            Fidelity::Complete | Fidelity::NoSandbox | Fidelity::FromArtifact(_) => None,
+            Fidelity::VerifiedArtifact
+            | Fidelity::RebuiltStopped
+            | Fidelity::NoSandbox
+            | Fidelity::FromArtifact(_) => None,
+            Fidelity::ArtifactUnverified(why) => Some(why.clone()),
             Fidelity::Unreadable(why) => Some(format!(
                 "this sandbox's recorded grants could not be read ({why}), so this answer \
                  covers only the manifest: the provider's store, the proxy port and the \
@@ -4683,10 +4774,11 @@ fn cli_why(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let manifest = match resolve_manifest_strict(name_arg.as_deref(), &cwd, "why") {
-        Ok(m) => m,
-        Err(code) => return code,
-    };
+    let (manifest, project_root) =
+        match resolve_manifest_strict_with_root(name_arg.as_deref(), &cwd, "why") {
+            Ok(v) => v,
+            Err(code) => return code,
+        };
     let (compiled, fidelity) = compile_with_provider_grants(&manifest);
     // An inverted verdict is worse than none: an agent acts on it. So an
     // incomplete policy gives no bare ALLOWED/DENIED, only why it cannot.
@@ -4694,6 +4786,22 @@ fn cli_why(args: &[String]) -> i32 {
         println!("UNKNOWN");
         println!("{why}");
         return 1;
+    }
+    if !fidelity.is_verified_artifact() {
+        if let Err(e) = devcroft::policy::check_project_root_against_baseline_denials(&project_root)
+        {
+            eprintln!("devcroft why: config: {e}");
+            return 2;
+        }
+        if let Err(overlap) = compiled.check_effective_grants(&project_root) {
+            let (layer, code) = match overlap.layer() {
+                devcroft::policy::OverlapLayer::Config => ("config", 2),
+                devcroft::policy::OverlapLayer::Provider => ("provider", 3),
+                devcroft::policy::OverlapLayer::Backend => ("backend", 4),
+            };
+            eprintln!("devcroft why: {layer}: {overlap}");
+            return code;
+        }
     }
 
     if provisioning && env_name.is_some() {
@@ -4843,9 +4951,10 @@ fn cli_why(args: &[String]) -> i32 {
                         .and_then(|a| a.home);
                     (root, home)
                 }),
-            _ => discover_manifest(&cwd)
-                .ok()
-                .map(|(_, root)| (root, std::env::var_os("HOME").map(Into::into))),
+            _ => Some((
+                project_root.clone(),
+                std::env::var_os("HOME").map(Into::into),
+            )),
         }
     } else {
         None
@@ -5021,10 +5130,17 @@ fn known_sandboxes_suffix() -> String {
 }
 
 /// The minimum `exec`/`shell`/`down`/`rm`/`logs` need to resolve an
-/// implicit name: just the name `discover_manifest` finds, not the full
-/// manifest.
+/// implicit name: just `[sandbox].name`, validated as a slug, without
+/// parsing the rest of `devcroft.toml` (`remove-manifest-filesystem` D6).
 fn resolve_sandbox_name(start: &std::path::Path) -> Result<String, String> {
-    discover_manifest(start).map(|(manifest, _)| manifest.sandbox.name)
+    match devcroft::config::load_sandbox_name(start) {
+        Ok((name, _)) => Ok(name),
+        Err(devcroft::config::ConfigError::NotFound) => Err(format!(
+            "no devcroft.toml found in this directory or its ancestors; pass a sandbox name explicitly.{}",
+            known_sandboxes_suffix()
+        )),
+        Err(e) => Err(format!("config: {e}")),
+    }
 }
 
 /// For commands that need the *full* manifest (`up`, `status`, `policy`,
@@ -5032,11 +5148,11 @@ fn resolve_sandbox_name(start: &std::path::Path) -> Result<String, String> {
 /// given — confirms the discovered manifest actually matches it, since a
 /// name that happens to resolve to some *other* project's devcroft.toml
 /// is a `discover_manifest` false friend, not a fresh lookup.
-fn resolve_manifest_strict(
+fn resolve_manifest_strict_with_root(
     name_arg: Option<&str>,
     cwd: &std::path::Path,
     cmd: &str,
-) -> Result<devcroft::config::Manifest, i32> {
+) -> Result<(devcroft::config::Manifest, std::path::PathBuf), i32> {
     match discover_manifest(cwd) {
         Ok((manifest, project_root)) => {
             // A sandbox brought up here under another name (`up --name`,
@@ -5049,12 +5165,15 @@ fn resolve_manifest_strict(
                 && manifest.sandbox.name != name
                 && recorded_for_this_project(name, &project_root)
             {
-                return Ok(devcroft::config::Manifest {
-                    sandbox: devcroft::config::Sandbox {
-                        name: name.to_string(),
+                return Ok((
+                    devcroft::config::Manifest {
+                        sandbox: devcroft::config::Sandbox {
+                            name: name.to_string(),
+                        },
+                        ..manifest
                     },
-                    ..manifest
-                });
+                    project_root,
+                ));
             }
             if let Some(name) = name_arg
                 && manifest.sandbox.name != name
@@ -5065,12 +5184,55 @@ fn resolve_manifest_strict(
                 );
                 return Err(2);
             }
-            Ok(manifest)
+            Ok((manifest, project_root))
         }
         Err(msg) => {
-            eprintln!("devcroft {cmd}: {msg}");
+            eprintln!("devcroft {cmd}: config: {msg}");
             Err(2)
         }
+    }
+}
+
+/// For a healthy sandbox (`up` returning `AlreadyUp`, or `status` with a
+/// live keeper), warn if the running generation's verified policy artifact
+/// still carries rules from the removed `[filesystem]` section, or if that
+/// artifact cannot be verified (`remove-manifest-filesystem` D7).
+fn print_legacy_filesystem_notice(sandbox_name: &str, project_root: &std::path::Path) {
+    let meta = devcroft::lifecycle::StatePaths::new(sandbox_name)
+        .ok()
+        .and_then(|paths| devcroft::lifecycle::read_meta(&paths.meta).ok().flatten());
+    let root = meta
+        .as_ref()
+        .map(|m| std::path::Path::new(&m.project_root))
+        .unwrap_or(project_root);
+    let artifact = devcroft::services::policy_artifact(root, sandbox_name);
+    if let Some(meta) = meta
+        && let Some(digest) = &meta.policy_digest
+        && let Ok(bytes) = std::fs::read(&artifact)
+        && devcroft::lifecycle::policy_digest(&bytes) == *digest
+        && let Ok(policy) = serde_json::from_slice::<devcroft::policy::CompiledPolicy>(&bytes)
+    {
+        let has_legacy_filesystem = policy
+            .filesystem_allow
+            .iter()
+            .chain(&policy.filesystem_read)
+            .chain(&policy.filesystem_deny)
+            .any(|rule| {
+                matches!(
+                    rule.origin,
+                    devcroft::policy::Origin::Manifest(key) if key.starts_with("filesystem")
+                )
+            });
+        if has_legacy_filesystem {
+            println!(
+                "devcroft: warning: running generation still carries rules from the removed `[filesystem]` section; run `devcroft up --recreate` to apply the current manifest."
+            );
+        }
+    } else {
+        println!(
+            "devcroft: warning: cannot confirm whether the running generation still carries rules from the removed `[filesystem]` section (could not verify {}); run `devcroft up --recreate` to apply the current manifest.",
+            artifact.display()
+        );
     }
 }
 
@@ -5182,16 +5344,22 @@ fn maybe_auto_up(sandbox_name: &str, cwd: &std::path::Path) -> Result<(), (Strin
         return Ok(());
     }
 
-    let Ok((manifest, project_root)) = discover_manifest(cwd) else {
+    let Ok((name, _)) = devcroft::config::load_sandbox_name(cwd) else {
         return Ok(());
     };
     // The manifest found by walking up from `cwd` might not even be the
     // one for the sandbox the user actually named — don't `up` an
     // unrelated project just because its devcroft.toml happened to be
     // the nearest one.
-    if manifest.sandbox.name != sandbox_name {
+    if name != sandbox_name {
         return Ok(());
     }
+    let (manifest, project_root) = discover_manifest(cwd).map_err(|msg| {
+        (
+            format!("starting sandbox '{sandbox_name}': config: {msg}"),
+            2,
+        )
+    })?;
 
     // The same user configuration explicit `up` reads, so a credential or
     // broker it needs is checked (and refused) the same way.

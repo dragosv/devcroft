@@ -92,15 +92,14 @@ impl Drop for Scratch {
 /// reads `read`, with the host's `/usr` standing in for a provider closure
 /// (merged `/usr` makes that `sh`, `cat` and the loader).
 fn plan(read: &[&str]) -> CapabilityPlan {
-    let read: Vec<String> = read.iter().map(|r| format!("{r:?}")).collect();
-    let manifest = format!(
-        "[sandbox]\nname = \"fleet-agent\"\n\n[env]\nprovider = \"flox\"\n\n\
-         [filesystem]\nallow = [\".\"]\nread = [{}]\n",
-        read.join(", ")
-    );
-    let (manifest, _) = devcroft::config::parse(&manifest).unwrap();
+    let mut grants: Vec<String> = vec!["/usr".to_owned()];
+    grants.extend(read.iter().map(|r| (*r).to_owned()));
+    let (manifest, _) = devcroft::config::parse(
+        "[sandbox]\nname = \"fleet-agent\"\n\n[env]\nprovider = \"flox\"\n",
+    )
+    .unwrap();
     devcroft::policy::compile(&manifest)
-        .with_provider_grants("flox", &["/usr".to_owned()])
+        .with_provider_grants("flox", &grants)
         .to_capability_plan()
 }
 
@@ -493,12 +492,12 @@ fn the_keeper_runs_as_the_agents_command_and_serves_sessions() {
     // What `up` compiles, including the grant that lets the keeper binary
     // be exec'd inside the view.
     let (manifest, _) = devcroft::config::parse(
-        "[sandbox]\nname = \"fleet-keeper\"\n\n[env]\nprovider = \"flox\"\n\n\
-         [filesystem]\nallow = [\".\"]\nread = [\"/proc\"]\n",
+        "[sandbox]\nname = \"fleet-keeper\"\n\n[env]\nprovider = \"flox\"\n",
     )
     .unwrap();
     let plan = devcroft::policy::compile(&manifest)
         .with_provider_grants("flox", &["/usr".to_owned()])
+        .with_own_procfs()
         .with_keeper_exe_grant(exe.to_string_lossy().into_owned())
         .to_capability_plan();
 

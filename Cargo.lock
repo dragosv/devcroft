@@ -1889,6 +1889,7 @@ dependencies = [
  "nono",
  "nono-proxy",
  "object",
+ "pem",
  "rand 0.10.3",
  "rcgen",
  "russh",
@@ -1941,6 +1942,7 @@ dependencies = [
  "uu_wc",
  "uu_yes",
  "uucore 0.13.0",
+ "x509-parser",
  "zeroize",
 ]
 

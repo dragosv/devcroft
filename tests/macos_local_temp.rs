@@ -149,21 +149,13 @@ fn temp_is_local_and_home_survives_restart() {
     );
     assert_eq!(fs::read_to_string(&host.0).unwrap(), "host\n");
 
+    // `[filesystem]` was removed, so a manifest cannot re-enable host `/tmp`.
     project.manifest("flox", "[filesystem]\nallow = [\".\", \"/tmp\"]\n");
-    checked(project.run(&["up", "--recreate", "--yes", "--name", &project.names[1]]));
-    project.sh(
-        1,
-        &format!(
-            "test \"$(cat /tmp/{sentinel})\" = host; ! cat '{}/local'",
-            first.display(),
-        ),
-    );
-    let rendered = checked(project.run(&["policy", "--render", &project.names[1]]));
+    let refused = project.run(&["up", "--recreate", "--yes", "--name", &project.names[1]]);
+    assert_eq!(refused.status.code(), Some(2));
     assert!(
-        rendered
-            .lines()
-            .any(|line| line.contains("/tmp ") && line.contains("manifest:filesystem.allow")),
-        "{rendered}"
+        String::from_utf8_lossy(&refused.stderr).contains("[filesystem]"),
+        "{refused:?}"
     );
 
     project.manifest("flox", "[identity]\nuser = \"dcscratch\"\n");

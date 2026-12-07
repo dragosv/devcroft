@@ -96,21 +96,16 @@ thinner version of:
   combination an agent needs and the one shape a general sandboxing CLI
   has no model for.
 
-**This is not "host access versus none" — both tools grant host paths,
-declared differently.** `nono-cli`'s `-a`/`-r`/`-w` flags carve permissions
-out of the host filesystem per invocation, ephemeral and unversioned —
-its whole model assumes the toolchain is already there and your job is to
-open specific doors into it. devcroft's baseline grants none of that: a
-closure-tier provider's build gets only the project root, `/tmp`, and the
-provider's own store — measured live, `/usr/bin/gcc`/`/usr/lib` denied
-even when installed on the host (`docs/decisions.md`). But the manifest
-*can* grant arbitrary host paths too — `filesystem.allow`/`read` accept
-absolute and `~` paths, not just project-relative ones — so the real
-difference isn't capability, it's where the grant lives: a CLI flag typed
-fresh each time, versus a line in a committed `devcroft.toml` that shows
-up with a `manifest:` origin in `policy --render` and warns on `~/.ssh`.
-One is a decision made per session; the other is a decision made once and
-reviewed like any other code change.
+**Different boundary models — workspace-scoped manifests vs ephemeral CLI flags.**
+`nono-cli`'s `-a`/`-r`/`-w` flags carve permissions out of the host filesystem
+per invocation, ephemeral and unversioned — its whole model assumes the
+toolchain is already there and your job is to open specific doors into it.
+devcroft's baseline grants none of that: a closure-tier provider's build gets
+only the project workspace, `/tmp`, and the provider's own store — measured
+live, `/usr/bin/gcc`/`/usr/lib` denied even when installed on the host
+(`docs/decisions.md`). Nor can `devcroft.toml` declare arbitrary host paths
+(`[filesystem]` was removed): outside inputs enter as pinned provider dependencies
+or versioned inputs rather than host directory mounts.
 
 None of that is nono-cli doing its job worse — it's a different job.
 nono's own stated design is a small, embeddable, auditable capability

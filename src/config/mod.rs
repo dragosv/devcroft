@@ -22,7 +22,6 @@ use std::path::Path;
 pub struct Manifest {
     pub sandbox: Sandbox,
     pub env: Env,
-    pub filesystem: Filesystem,
     pub network: Network,
     pub ssh: Ssh,
     pub hooks: Hooks,
@@ -154,24 +153,6 @@ impl Default for Env {
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(default)]
-pub struct Filesystem {
-    pub allow: Vec<String>,
-    pub read: Vec<String>,
-    pub deny: Vec<String>,
-}
-
-impl Default for Filesystem {
-    fn default() -> Self {
-        Filesystem {
-            allow: vec![".".to_string()],
-            read: Vec::new(),
-            deny: Vec::new(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(default)]
 pub struct Network {
     pub default: NetworkDefault,
     pub allow: Vec<String>,
@@ -284,13 +265,18 @@ pub struct Hooks {
 struct RawManifest {
     sandbox: RawSandbox,
     env: Env,
-    filesystem: Filesystem,
     network: Network,
     ssh: Ssh,
     hooks: Hooks,
     provisioning: Provisioning,
     runtime: RawRuntime,
     identity: RawIdentity,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(default)]
+struct NameOnlyManifest {
+    sandbox: RawSandbox,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -325,25 +311,13 @@ pub enum ConfigError {
         provider: &'static str,
         actual: String,
     },
-    /// A grant of one host copy of a base name (`/usr/bin/grep`) in a
-    /// sandbox whose provider is not native (`add-own-userland` 3.5): it
-    /// would put the host's userland back one file at a time, under the
-    /// project's name instead of a declared native mode.
-    HostToolGrant {
-        field: &'static str,
-        path: String,
-        name: String,
-    },
+    /// The `[filesystem]` section was removed (`remove-manifest-filesystem` D5).
+    /// Refused in any form rather than silently ignored, naming immutable
+    /// commits or content digests and offering no passthrough.
+    RemovedFilesystemSection,
     InvalidName {
         name: String,
         suggestion: String,
-    },
-    InvalidPath {
-        field: &'static str,
-        value: String,
-    },
-    UselessDeny {
-        path: String,
     },
     /// A value outside what its key accepts, with the reason.
     InvalidValue {
@@ -400,13 +374,11 @@ impl fmt::Display for ConfigError {
                 "`{key}` only applies to `provider = \"{provider}\"`; this manifest declares \
                  `{actual}`, under which the key would do nothing"
             ),
-            ConfigError::HostToolGrant { field, path, name } => write!(
+            ConfigError::RemovedFilesystemSection => write!(
                 f,
-                "`filesystem.{field}` grants `{path}`, the host's own `{name}`; a sandbox \
-                 gets `{name}` from its environment or from devcroft's runtime, never from \
-                 the host one file at a time. Add `{name}` to the environment to pin your \
-                 own; only a provider that declares native mode runs on the host's userland, \
-                 and no provider in a standard build does (docs/base-runtime.md)"
+                "`[filesystem]` was removed from {MANIFEST_FILE_NAME}; the project workspace is \
+                 granted without it, and outside data must enter as a versioned input — an \
+                 immutable commit or a content digest, not a host path"
             ),
             ConfigError::Parse(e) => write!(f, "invalid TOML: {e}"),
             ConfigError::UnknownKey { path, suggestion } => {
@@ -421,16 +393,9 @@ impl fmt::Display for ConfigError {
                 f,
                 "invalid sandbox name `{name}`: must match [a-z0-9][a-z0-9-]{{0,31}}; try `{suggestion}`"
             ),
-            ConfigError::InvalidPath { field, value } => {
-                write!(f, "invalid path in `filesystem.{field}`: `{value}`")
-            }
             ConfigError::InvalidValue { key, value, reason } => {
                 write!(f, "invalid `{key}` = `{value}`: {reason}")
             }
-            ConfigError::UselessDeny { path } => write!(
-                f,
-                "`filesystem.deny` entry `{path}` is never granted by `allow` or `read`"
-            ),
             ConfigError::InvalidProvider(e) => write!(f, "{e}"),
             ConfigError::RemovedIsolationTier { name } => write!(
                 f,
@@ -459,8 +424,6 @@ impl std::error::Error for ConfigError {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Warning {
-    /// `filesystem.allow`/`read` grants a known credential directory.
-    SensitivePath { field: &'static str, path: String },
     /// An `[env] vars` value looks like it expects host interpolation,
     /// which devcroft never performs.
     NoInterpolation,
@@ -469,10 +432,6 @@ pub enum Warning {
 impl fmt::Display for Warning {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Warning::SensitivePath { field, path } => write!(
-                f,
-                "`filesystem.{field}` grants `{path}`, a known credential directory"
-            ),
             Warning::NoInterpolation => write!(
                 f,
                 "`[env] vars` values are literal strings; host environment variables are not interpolated"
@@ -486,6 +445,35 @@ pub fn load(start: &Path) -> Result<(Manifest, Vec<Warning>), ConfigError> {
     let manifest_path = discover(start).map_err(|_| ConfigError::NotFound)?;
     let text = std::fs::read_to_string(&manifest_path).map_err(ConfigError::Io)?;
     parse(&text)
+}
+
+/// Discover the manifest from `start` and parse only `[sandbox].name`
+/// (`remove-manifest-filesystem` D6), so teardown and attachment to a healthy
+/// sandbox still work while `[filesystem]` remains in `devcroft.toml`.
+pub fn load_sandbox_name(start: &Path) -> Result<(String, std::path::PathBuf), ConfigError> {
+    let manifest_path = discover(start).map_err(|_| ConfigError::NotFound)?;
+    let text = std::fs::read_to_string(&manifest_path).map_err(ConfigError::Io)?;
+    let name = parse_sandbox_name(&text)?;
+    let project_root = manifest_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    Ok((name, project_root))
+}
+
+/// Parse only `[sandbox].name` and validate it as a slug, ignoring all other
+/// tables (including a legacy `[filesystem]` section).
+pub fn parse_sandbox_name(text: &str) -> Result<String, ConfigError> {
+    let raw: NameOnlyManifest =
+        toml::from_str(text).map_err(|e| ConfigError::Parse(e.to_string()))?;
+    let name = raw.sandbox.name.ok_or(ConfigError::MissingName)?;
+    if !is_valid_name(&name) {
+        return Err(ConfigError::InvalidName {
+            suggestion: slugify(&name),
+            name,
+        });
+    }
+    Ok(name)
 }
 
 /// Parse and validate manifest text directly (used by tests and `init`'s
@@ -504,6 +492,9 @@ pub fn parse(text: &str) -> Result<(Manifest, Vec<Warning>), ConfigError> {
         .map_err(|e| ConfigError::Parse(e.to_string()))?;
     if table.contains_key("tools") {
         return Err(ConfigError::ToolsInManifest);
+    }
+    if table.contains_key("filesystem") {
+        return Err(ConfigError::RemovedFilesystemSection);
     }
     validate::check_unknown_keys(&table)?;
 
@@ -617,12 +608,10 @@ pub fn parse(text: &str) -> Result<(Manifest, Vec<Warning>), ConfigError> {
         }
     }
 
-    validate::check_filesystem(&raw.filesystem)?;
     validate::check_env(&raw.env)?;
-    validate::check_host_tool_grants(&raw.filesystem, &raw.env.provider)?;
 
     let mut warnings = Vec::new();
-    validate::collect_warnings(&raw.env, &raw.filesystem, &mut warnings);
+    validate::collect_warnings(&raw.env, &mut warnings);
 
     // `flake`/`flakes` are accepted aliases for `nix` (validated above);
     // normalized here so exactly one canonical name ever reaches provider
@@ -634,7 +623,6 @@ pub fn parse(text: &str) -> Result<(Manifest, Vec<Warning>), ConfigError> {
         Manifest {
             sandbox: Sandbox { name },
             env,
-            filesystem: raw.filesystem,
             network: raw.network,
             ssh: raw.ssh,
             hooks: raw.hooks,
@@ -650,36 +638,65 @@ pub fn parse(text: &str) -> Result<(Manifest, Vec<Warning>), ConfigError> {
 mod tests {
 
     #[test]
-    fn a_host_copy_of_a_base_name_is_refused_unless_the_provider_is_native() {
-        let manifest = |provider: &str, field: &str, path: &str| {
-            format!(
-                "[sandbox]\nname = \"p\"\n[env]\nprovider = \"{provider}\"\n\
-                 [filesystem]\n{field} = [\".\", \"{path}\"]\n"
-            )
-        };
-        for (field, path, name) in [
-            ("read", "/usr/bin/grep", "grep"),
-            ("read", "/bin/sh", "sh"),
-            ("allow", "/opt/homebrew/bin/sed", "sed"),
-            ("read", "/usr/bin/env/", "env"),
+    fn removed_filesystem_section_is_refused_in_any_form() {
+        for body in [
+            "[filesystem]\n",
+            "[filesystem]\nallow = [\".\"]\n",
+            "[filesystem]\nread = [\"/opt/data\"]\n",
+            "[filesystem]\ndeny = [\"secrets\"]\n",
+            "[filesystem]\nallow = [\".\"]\ndeny = [\"secrets\"]\n",
         ] {
-            let err = parse(&manifest("flox", field, path)).unwrap_err();
+            let err = parse(&format!("[sandbox]\nname = \"p\"\n{body}")).unwrap_err();
             assert!(
-                matches!(&err, ConfigError::HostToolGrant { name: n, .. } if n == name),
-                "{path}: {err}"
+                matches!(err, ConfigError::RemovedFilesystemSection),
+                "{body}: {err:?}"
             );
-            assert!(err.to_string().contains("native mode"), "{err}");
+            let msg = err.to_string();
+            assert!(
+                msg.contains("[filesystem]")
+                    && msg.contains("removed")
+                    && msg.contains("workspace")
+                    && msg.contains("immutable commit")
+                    && msg.contains("content digest"),
+                "unexpected message: {msg}"
+            );
+            for forbidden in [
+                "filesystem.allow",
+                "filesystem.read",
+                "filesystem.deny",
+                "devcroft trust",
+                "config.toml",
+                "--",
+            ] {
+                assert!(
+                    !msg.contains(forbidden),
+                    "removal message must not offer {forbidden:?}: {msg}"
+                );
+            }
         }
-        // Not a base name, not a host bin directory, or a native provider.
-        for (provider, path) in [
-            ("flox", "/usr/bin/python3"),
-            ("flox", "/opt/tools/grep"),
-            #[cfg(feature = "research-swift-provider")]
-            ("swift", "/usr/bin/grep"),
-        ] {
-            parse(&manifest(provider, "read", path))
-                .unwrap_or_else(|e| panic!("{provider} {path}: {e}"));
+    }
+
+    #[test]
+    fn misspelled_filesystem_never_suggests_removed_section() {
+        let err = parse("[sandbox]\nname = \"p\"\n[filesytem]\nallow = [\".\"]\n").unwrap_err();
+        match err {
+            ConfigError::UnknownKey { path, suggestion } => {
+                assert_eq!(path, "filesytem");
+                assert_ne!(suggestion.as_deref(), Some("filesystem"));
+            }
+            other => panic!("expected UnknownKey, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn parse_sandbox_name_reads_only_name_across_legacy_filesystem() {
+        let name = parse_sandbox_name(
+            "[sandbox]\nname = \"legacy-proj\"\n\n[filesystem]\nallow = [\".\", \"/opt/data\"]\n",
+        )
+        .unwrap();
+        assert_eq!(name, "legacy-proj");
+        let err = parse_sandbox_name("[sandbox]\nname = \"Bad Name\"\n[filesystem]\n").unwrap_err();
+        assert!(matches!(err, ConfigError::InvalidName { .. }), "{err:?}");
     }
 
     #[test]
@@ -833,7 +850,6 @@ mod tests {
         let (m, warnings) = parse("[sandbox]\nname = \"myproj\"\n").unwrap();
         assert_eq!(m.sandbox.name, "myproj");
         assert_eq!(m.env.provider, "flox");
-        assert_eq!(m.filesystem.allow, vec!["."]);
         assert_eq!(m.network.default, NetworkDefault::Deny);
         assert!(m.hooks.post_create.is_none());
         assert!(warnings.is_empty());
@@ -911,117 +927,6 @@ mod tests {
             }
             other => panic!("expected InvalidName, got {other:?}"),
         }
-    }
-
-    #[test]
-    fn deny_within_allow_succeeds() {
-        let (m, _) = parse(
-            r#"
-            [sandbox]
-            name = "myproj"
-            [filesystem]
-            allow = ["~"]
-            deny = ["~/.ssh"]
-            "#,
-        )
-        .unwrap();
-        assert_eq!(m.filesystem.deny, vec!["~/.ssh"]);
-    }
-
-    #[test]
-    fn deny_outside_any_grant_is_useless() {
-        let err = parse(
-            r#"
-            [sandbox]
-            name = "myproj"
-            [filesystem]
-            allow = ["src"]
-            deny = ["docs"]
-            "#,
-        )
-        .unwrap_err();
-        assert!(matches!(err, ConfigError::UselessDeny { path } if path == "docs"));
-    }
-
-    #[test]
-    fn traversal_in_allow_is_rejected() {
-        let err = parse(
-            r#"
-            [sandbox]
-            name = "myproj"
-            [filesystem]
-            allow = ["../../etc"]
-            "#,
-        )
-        .unwrap_err();
-        assert!(
-            matches!(err, ConfigError::InvalidPath { field, value } if field == "allow" && value == "../../etc")
-        );
-    }
-
-    #[test]
-    fn traversal_in_read_is_rejected() {
-        let err = parse(
-            r#"
-            [sandbox]
-            name = "myproj"
-            [filesystem]
-            read = ["src/../../secrets"]
-            "#,
-        )
-        .unwrap_err();
-        assert!(matches!(err, ConfigError::InvalidPath { field, .. } if field == "read"));
-    }
-
-    #[test]
-    fn traversal_under_home_or_absolute_is_also_rejected() {
-        // `..` breaks is_within's containment model (deny-wins-over-allow,
-        // sensitive-path warnings, baseline-deny-unless-granted) regardless
-        // of which root it's rooted under, not just the project root.
-        for value in ["~/../../etc", "/etc/../root"] {
-            let err = parse(&format!(
-                "[sandbox]\nname = \"myproj\"\n[filesystem]\nallow = [{value:?}]\n"
-            ))
-            .unwrap_err();
-            assert!(
-                matches!(err, ConfigError::InvalidPath { .. }),
-                "expected {value:?} to be rejected, got {err:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_literal_dotdot_looking_prefix_is_not_a_traversal() {
-        // Component-based, not substring-based: a directory that merely
-        // starts with ".." (e.g. "..bak") is a real, unambiguous name and
-        // must not be rejected.
-        let (manifest, _) = parse(
-            r#"
-            [sandbox]
-            name = "myproj"
-            [filesystem]
-            allow = ["..bak"]
-            "#,
-        )
-        .unwrap();
-        assert_eq!(manifest.filesystem.allow, vec!["..bak".to_string()]);
-    }
-
-    #[test]
-    fn sensitive_allow_warns_but_succeeds() {
-        let (_, warnings) = parse(
-            r#"
-            [sandbox]
-            name = "myproj"
-            [filesystem]
-            allow = ["~/.ssh"]
-            "#,
-        )
-        .unwrap();
-        assert!(warnings.contains(&Warning::SensitivePath {
-            field: "allow",
-            path: "~/.ssh".to_string(),
-        }));
     }
 
     #[test]
