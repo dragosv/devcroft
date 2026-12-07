@@ -66,8 +66,8 @@
 - [ ] 5.1 Build the option corpus: commands and flags used by the eleven agent samples' typical tool calls and by the hooks of the qualified providers' samples.
   - Hooks half done (`design.md` D6): only coreutils-floor names, no `grep`/`sed`/`find`/`xargs`/`diff`; re-checked 2026-11-27. Agent half open: not in the repository, needs one logged run per agent with its credentials (owner).
 - [x] 5.1a Tooling for the agent half: `DEVCROFT_LOG_EXECS` at `up` makes the macOS redirect library log every exec to `run/exec.log`, once per command; `scripts/exec-corpus.py` turns logs into a table of each command and its options. Test: `the_exec_log_records_each_exec_once` (`tests/redirect_library.rs`). How to use it: `docs/agents.md`.
-- [ ] 5.2 Qualify `findutils`, `uu_grep`, `sed` (and decide on `diffutils`) against it; check each exposes an entry usable through the multicall wrapper; record results in `design.md`.
-- [ ] 5.3 Owner decision per family; admitted families bump the generation.
+- [x] 5.2 Qualify `findutils`, `uu_grep`, `sed` (and decide on `diffutils`) against it; check each exposes an entry usable through the multicall wrapper; record results in `design.md`. *(2026-12-07, macOS arm64 vs GNU oracle under recorded option list pending 5.1 corpus: `uu_grep 0.2.0` 18/18, `sed 0.3.0` 8/8, `findutils 0.11.0` `find` 13/13 & `xargs` 6/6; `diffutils 0.6.0` rejected: `-r`/`-N`/`-w` unrecognized and no public `diff::main`. Linux aarch64 pending.)*
+- [x] 5.3 Owner decision per family; admitted families bump the generation. *(2026-12-07: admitted `uu_grep`, `sed`, `findutils` [`find`, `xargs`] as generation 5, accepting `onig_sys` and `uucore 0.10.0`; rejected `diffutils`. Recorded in `docs/decisions.md`.)*
 - [ ] 5.4 Re-measure each `devenv-<agent>-sample` without its manual userland declarations; drop the ones the runtime covers, keep the rest with a reason.
 
 ## 6. Cost, attribution, documentation

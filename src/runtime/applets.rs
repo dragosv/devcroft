@@ -17,8 +17,16 @@
 /// the runtime generation ([`super::GENERATION`]): changing it is a new
 /// generation.
 pub const UPSTREAM: &str = "uutils coreutils";
-/// The pinned version, as `Cargo.toml` pins each `uu_*` crate (`=`).
+/// The pinned version for [`UPSTREAM`], as `Cargo.toml` pins each `uu_*`
+/// coreutils crate (`=`). Additional userland families declare their own
+/// pinned crate versions (`GREP_VERSION`, `SED_VERSION`, `FINDUTILS_VERSION`).
 pub const VERSION: &str = "0.13.0";
+/// Pinned version of `uu_grep` (`grep`).
+pub const GREP_VERSION: &str = "0.2.0";
+/// Pinned version of `sed` (`sed`).
+pub const SED_VERSION: &str = "0.3.0";
+/// Pinned version of `findutils` (`find`, `xargs`).
+pub const FINDUTILS_VERSION: &str = "0.11.0";
 
 /// One utility in the runtime.
 #[derive(Debug, Clone, Copy)]
@@ -27,17 +35,73 @@ pub struct Applet {
     pub name: &'static str,
     /// The crate that implements it.
     pub krate: &'static str,
+    /// Upstream version string printed by `--version`.
+    pub version: &'static str,
     main: fn(),
 }
 
 macro_rules! applets {
     ($(($module:ident, $krate:ident, $name:literal)),* $(,)?) => {
         mod entry {
+            use std::ffi::OsString;
+            use std::io::Write;
+
+            fn exit_clean(code: i32) -> ! {
+                let _ = std::io::stdout().flush();
+                let _ = std::io::stderr().flush();
+                std::process::exit(code);
+            }
+
+            fn collect_utf8_args(name: &str) -> Vec<String> {
+                std::env::args_os()
+                    .map(OsString::into_string)
+                    .collect::<Result<Vec<_>, _>>()
+                    .unwrap_or_else(|invalid| {
+                        eprintln!("{name}: invalid (non-UTF-8) argument: {}", invalid.to_string_lossy());
+                        exit_clean(1);
+                    })
+            }
+
             $(
                 pub mod $module {
                     ::uucore::bin!($krate);
                 }
             )*
+
+            pub mod a_grep {
+                pub fn main() {
+                    ::uucore::panic::mute_sigpipe_panic();
+                    let code = ::uu_grep::uumain(std::env::args_os());
+                    super::exit_clean(code);
+                }
+            }
+
+            pub mod a_sed {
+                pub fn main() {
+                    ::uucore::panic::mute_sigpipe_panic();
+                    let code = ::sed::sed::uumain(std::env::args_os());
+                    super::exit_clean(code);
+                }
+            }
+
+            pub mod a_find {
+                pub fn main() {
+                    ::uucore::panic::mute_sigpipe_panic();
+                    let args = super::collect_utf8_args("find");
+                    let strs: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
+                    let deps = ::findutils::find::StandardDependencies::new();
+                    super::exit_clean(::findutils::find::find_main(&strs, &deps));
+                }
+            }
+
+            pub mod a_xargs {
+                pub fn main() {
+                    ::uucore::panic::mute_sigpipe_panic();
+                    let args = super::collect_utf8_args("xargs");
+                    let strs: Vec<&str> = args.iter().map(AsRef::as_ref).collect();
+                    super::exit_clean(::findutils::xargs::xargs_main(&strs));
+                }
+            }
         }
 
         /// Every applet, in [`super::BASE_NAMES`] order.
@@ -46,9 +110,34 @@ macro_rules! applets {
                 Applet {
                     name: $name,
                     krate: stringify!($krate),
+                    version: VERSION,
                     main: entry::$module::main,
                 },
             )*
+            Applet {
+                name: "grep",
+                krate: "uu_grep",
+                version: GREP_VERSION,
+                main: entry::a_grep::main,
+            },
+            Applet {
+                name: "sed",
+                krate: "sed",
+                version: SED_VERSION,
+                main: entry::a_sed::main,
+            },
+            Applet {
+                name: "find",
+                krate: "findutils",
+                version: FINDUTILS_VERSION,
+                main: entry::a_find::main,
+            },
+            Applet {
+                name: "xargs",
+                krate: "findutils",
+                version: FINDUTILS_VERSION,
+                main: entry::a_xargs::main,
+            },
         ];
     };
 }
@@ -78,6 +167,11 @@ pub const EXTENSION_NAMES: &[&str] = &[
     "md5sum",
     "cksum",
 ];
+
+/// Additional userland applets admitted in generation 5 (`add-own-userland` D6),
+/// listed in [`super::BASE_NAMES`] order (`diff` omitted; `awk`/`tar`/`gzip`
+/// have no uutils crate).
+pub const USERLAND_NAMES: &[&str] = &["grep", "sed", "find", "xargs"];
 
 applets![
     (a_env, uu_env, "env"),
@@ -193,11 +287,26 @@ mod tests {
             .collect();
         let inventory: Vec<&str> = INVENTORY.iter().map(|a| a.name).collect();
         assert_eq!(floor, inventory, "inventory order follows BASE_NAMES");
-        assert_eq!(INVENTORY.len(), FLOOR_COUNT + EXTENSION_NAMES.len());
-        let expected_ext: Vec<&str> = INVENTORY[FLOOR_COUNT..].iter().map(|a| a.name).collect();
+        assert_eq!(
+            INVENTORY.len(),
+            FLOOR_COUNT + EXTENSION_NAMES.len() + USERLAND_NAMES.len()
+        );
+        let ext_end = FLOOR_COUNT + EXTENSION_NAMES.len();
+        let expected_ext: Vec<&str> = INVENTORY[FLOOR_COUNT..ext_end]
+            .iter()
+            .map(|a| a.name)
+            .collect();
         assert_eq!(expected_ext, EXTENSION_NAMES);
+        let expected_userland: Vec<&str> = INVENTORY[ext_end..].iter().map(|a| a.name).collect();
+        assert_eq!(expected_userland, USERLAND_NAMES);
         for a in INVENTORY {
-            assert_eq!(a.krate, format!("uu_{}", a.name));
+            let expected_krate = match a.name {
+                "grep" => "uu_grep".to_owned(),
+                "sed" => "sed".to_owned(),
+                "find" | "xargs" => "findutils".to_owned(),
+                other => format!("uu_{other}"),
+            };
+            assert_eq!(a.krate, expected_krate);
         }
     }
 

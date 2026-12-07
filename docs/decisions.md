@@ -1804,3 +1804,45 @@ waits for it. Measured on macOS arm64 Seatbelt (`pixi` `runtime:gen-4`):
 **Revisit if** keeper session cleanup tracks and terminates descendant process
 groups created inside a session (cgroups on Linux / process-tree or session
 tracking on macOS), after which `timeout` can be re-evaluated.
+
+---
+
+### Userland families: `grep`, `sed`, `find`, `xargs` (`add-own-userland` D6, generation 5)
+
+**Decision (2026-12-07):** Admit `uu_grep = "=0.2.0"` (`grep`),
+`sed = "=0.3.0"` (`sed`), and `findutils = "=0.11.0"` (`find`, `xargs`) into
+runtime generation `5` (60 applets total; `BASE_NAMES_REVISION = 2` unchanged).
+**Reject `diffutils` `0.6.0` (`diff`).**
+
+**Basis and qualification (macOS arm64, Seatbelt):**
+- **Recorded judgment (`add-own-userland` Task 5.2 / 5.3, corpus 5.1 still open):**
+  qualified against GNU `gnugrep 3.12`, `gnused 4.10`, `findutils 4.11.0`, and
+  `diffutils 3.12` from `/nix/store`. Linux `aarch64` qualification and
+  `devenv-<agent>-sample` re-measurement (`5.4`) remain pending.
+- **Release binary size delta (`cargo build --locked --release --bin devcroft`, macOS arm64):**
+  - Generation 4: `44,440,464` B unstripped / `36,612,744` B stripped
+  - Generation 5: `46,759,168` B unstripped (`+2,318,704` B vs gen-4) /
+    `38,595,088` B stripped (**+1,982,344 B / +1.89 MiB vs gen-4**;
+    `+3,447,104` B / `+3.29 MiB` vs gen-3 baseline)
+- **Dependency, toolchain, and licence delta (`scripts/gen-third-party-licenses.py`):**
+  - `599` -> `629` shipped dependencies (`+30`; `131` -> `145` distinct texts).
+  - Pulls `uucore 0.10.0` (`uu_grep`) alongside `0.12.0` (`brush-builtins`,
+    `sed`, `findutils`) and `0.13.0` (`uu_*` coreutils), plus `onig` /
+    `onig_sys 69.9.3` (C Oniguruma build via `cc` for `uu_grep` and
+    `findutils`) — explicitly accepted by the owner.
+  - All added licences are permissive or disjunctive permissive (`MIT`,
+    `Apache-2.0`, `Unicode-3.0`, `Unlicense`, plus upstream MIT text vendored
+    for `difflib 0.4.0` at `scripts/license-texts/difflib.txt`). Zero pure
+    copyleft dependencies.
+
+| Family / Crate | Decision | Entry point & caveats | GNU oracle (macOS arm64) & Seatbelt witness |
+|---|---|---|---|
+| `sed` (`sed 0.3.0`) | Admitted | `sed::sed::uumain` (`uucore 0.12.0`, pure Rust) | **8/8 pass:** `s///`, `s///g`, `-n 2,3p`, `-e`, `-E`, `/pat/d`, BRE `\(foo\)\1`, `-i`; `pixi` `runtime:gen-5:` + `nix` `closure:` |
+| `find`, `xargs` (`findutils 0.11.0`) | Admitted | `find_main` & `xargs_main` (UTF-8 `&[&str]`, `uucore 0.12.0`, `onig_sys`) | **`find` 13/13 pass** (`-name`, `-iname`, `-type`, `-maxdepth`/`-mindepth`, `-path`, `-not`, `-o`, `-print0`, `-exec ;/+`, `-delete`); **`xargs` 6/6 pass** (`bare`, `-0`, `-n`, `-I {}`, `-r`, `-P 2`); `pixi` `runtime:gen-5:` + `nix` `closure:` |
+| `grep` (`uu_grep 0.2.0`) | Admitted | `uu_grep::uumain` (`uucore 0.10.0`, `onig_sys`) | **18/18 pass:** bare, `0`/`1`/`2`, `-i`, `-v`, `-n`, `-c`, `-l`, `-q`, `-o`, `-E`, `-F`, `-r`, `-H`/`-h`, `-A`/`-B`/`-C`, `-e`; `pixi` `runtime:gen-5:` + `nix` `closure:` |
+| `diff` (`diffutils 0.6.0`) | **Rejected** | `diffutilslib` does not expose `diff::main` (CLI lives only in binary `src/main.rs`) | **5/8:** identical, normal, `-u`, `-q`, missing file pass; **`-w`, `-r`, `-ruN` all fail with `exit 2: unrecognized option`** |
+
+**Why `diffutils 0.6.0` was rejected:** it fails on common recursive/whitespace
+options (`-r`, `-N`, `-w`) and does not export a CLI entry point in its
+library target (`src/lib.rs`). Revisit if upstream exposes a library entry
+point and supports `-r`/`-N`/`-w`.

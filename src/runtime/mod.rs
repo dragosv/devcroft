@@ -24,12 +24,12 @@ pub mod sh;
 /// The runtime generation this binary embeds (`add-own-userland` D2).
 ///
 /// It identifies the runtime's *behaviour* — the applet inventory and
-/// its upstream version ([`applets::VERSION`]), the shell's ([`sh::VERSION`]),
-/// the absolute-path mapping
+/// its upstream versions ([`applets::VERSION`] and the userland crate
+/// versions), the shell's ([`sh::VERSION`]), the absolute-path mapping
 /// rules, and anything later added to the runtime — not the devcroft
 /// release. A project pins it with `[runtime] generation`, and a binary
 /// whose generation differs refuses that project at `up`.
-pub const GENERATION: u32 = 4;
+pub const GENERATION: u32 = 5;
 
 /// The runtime directory's name under a sandbox's artifact directory
 /// (`<project>/.devcroft/<name>/runtime/`).

@@ -32,7 +32,7 @@ Each name has two lookup forms:
 
 The list changes only with a new revision, recorded here.
 
-## The runtime (generation 4)
+## The runtime (generation 5)
 
 devcroft carries its own utilities, linked into the `devcroft` binary and run
 when it is invoked through a link named after one of them (`ls`, `env`, ...).
@@ -45,13 +45,15 @@ executables always come first.
 | 2 | the same, and [brush](https://github.com/reubeno/brush) (MIT) | 0.13.0; `brush-core` 0.5.0 | the same, and `sh` |
 | 3 | the same | 0.13.0; `brush-core` 0.6.0 | the same; the shell's `IFS`, `printf` and `export` defects fixed |
 | 4 | the same | 0.13.0; `brush-core` 0.6.0 | generation 3 plus `expr nproc base64 od du install paste comm fold dd truncate printenv whoami kill sha256sum md5sum cksum` (`timeout` rejected; see [decisions.md](decisions.md)) |
+| 5 | the same, plus [grep](https://github.com/uutils/grep) (MIT), [sed](https://github.com/uutils/sed) (MIT), and [findutils](https://github.com/uutils/findutils) (MIT) | 0.13.0; `brush-core` 0.6.0; `uu_grep` 0.2.0; `sed` 0.3.0; `findutils` 0.11.0 | generation 4 plus `grep`, `sed`, `find`, `xargs` |
 
-The runtime has no `timeout`, `grep`, `sed`, `awk`, `find`, `xargs`, `diff`,
-`tar` or `gzip`: those come from the environment or not at all. uutils is not
-GNU coreutils; where an option behaves differently, a project that wants GNU
-declares `coreutils` in its environment and gets it ahead of the runtime on
-`PATH`. Published differences measured on macOS arm64 against GNU coreutils
-9.12 (`add-runtime-coreutils-extension` D4):
+The runtime has no `timeout`, `awk`, `diff`, `tar` or `gzip`: those come from
+the environment or not at all (`diffutils` `0.6.0` was evaluated and omitted;
+see [decisions.md](decisions.md)). uutils is not
+GNU coreutils/grep/sed/findutils; where an option behaves differently, a
+project that wants GNU declares those packages in its environment and gets them
+ahead of the runtime on `PATH`. Published differences measured on macOS arm64
+against GNU coreutils 9.12 (`add-runtime-coreutils-extension` D4):
 
 - **`od -c` on bytes `0240..0377`:** under a UTF-8 locale, GNU uses locale
   `isprint()`, while uutils prints C-style octal escapes regardless of locale

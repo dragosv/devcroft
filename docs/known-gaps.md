@@ -541,36 +541,34 @@ A process with devcroft's redirect library sees the sandbox's name, home and
 shell through the passwd API. On macOS the kernel still uses the invoking
 user's uid and gid. Processes without the library use the host's user database.
 
-## devcroft's runtime is uutils, not GNU, and has no `awk`, `tar`, `grep`, `sed` or `find`
+## devcroft's runtime is uutils, not GNU, and has no `awk`, `diff`, `tar` or `gzip`
 
 Where a sandbox's environment supplies no coreutils (a flox, devenv, mise or
 pixi project that does not declare them), its `ls`, `cat`, `env` and the rest
-of the 39-name coreutils floor and generation 4's 17-name extension (`expr
-nproc base64 od du install paste comm fold dd truncate printenv whoami kill
-sha256sum md5sum cksum`) come from devcroft's runtime: [uutils
-coreutils](https://github.com/uutils/coreutils) 0.13.0, linked into the
-`devcroft` binary ([base-runtime.md](base-runtime.md)). uutils aims at GNU
-compatibility and does not reach it on every option, so a script tuned to
-GNU behaviour can differ there (see [base-runtime.md](base-runtime.md) for
-published differences). `timeout` is not in the extension: cancelling a session
-where a waiting shell wraps `timeout` leaves descendants alive in `timeout`'s
-separate process group (`docs/decisions.md`). A project that wants GNU or
-`timeout` declares `coreutils` in its environment, and its executables come
-first on `PATH`. nix and devbox sandboxes get GNU from stdenv and never meet
-the runtime's versions of those names.
+of the 39-name coreutils floor, generation 4's 17-name extension (`expr nproc
+base64 od du install paste comm fold dd truncate printenv whoami kill sha256sum
+md5sum cksum`), and generation 5's userland families (`grep`, `sed`, `find`,
+`xargs` from uutils `uu_grep` 0.2.0, `sed` 0.3.0, `findutils` 0.11.0) come
+from devcroft's runtime, linked into the `devcroft` binary
+([base-runtime.md](base-runtime.md)). uutils aims at GNU compatibility and does
+not reach it on every option, so a script tuned to GNU behaviour can differ
+there (see [base-runtime.md](base-runtime.md) for published differences).
+`timeout` is excluded because cancelling a waiting shell around it leaves
+descendants alive in `timeout`'s separate process group (`docs/decisions.md`).
+A project that wants GNU or `timeout` declares `coreutils` (or `gnugrep`,
+`gnused`, `findutils`) in its environment, and its executables come first on
+`PATH`. nix and devbox sandboxes get GNU from stdenv and never meet the
+runtime's versions of those names.
 
-The runtime carries no `grep`, `sed`, `find`, `xargs`, `diff`, `awk`, `tar` or
-`gzip`. uutils publishes `findutils`, `diffutils`, `grep` and `sed` crates;
-each enters the runtime only after it is qualified against the options real
-workloads use and by a recorded decision (`add-own-userland` D6). `awk` and
-`tar` have no uutils crate. Until then those names come from the environment
-or not at all, which is why every `devenv-<agent>-sample` still declares
-`findutils`, `gnugrep` and `gnused`.
+The runtime carries no `awk`, `diff`, `tar` or `gzip`. `diffutils` 0.6.0 was
+evaluated and rejected for missing `-r`/`-N`/`-w` and having no library CLI
+entry point (`docs/decisions.md`); `awk`, `tar` and `gzip` have no uutils
+crate. Those names come from the environment or not at all.
 
 ## The runtime's `sh` is brush, and is not a complete POSIX shell
 
 It is `sh` only where an environment has no shell (mise and pixi projects that
-install none). Runtime generations 3 and 4 embed `brush-core` 0.6.0 (brush 0.5.0).
+install none). Runtime generations 3 through 5 embed `brush-core` 0.6.0 (brush 0.5.0).
 Measured on macOS arm64, 2026-12-03, as `sh` through devcroft's multicall,
 against `/bin/sh`:
 

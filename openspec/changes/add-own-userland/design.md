@@ -249,3 +249,14 @@ corpus collected on macOS answers 5.2 for both.
 - Whether `generation` absent should become an error after one release
   (forcing a pin), or remain a printed suggestion.
 - Whether to include `diffutils` at all; no qualified workload calls `diff` yet.
+
+*Userland families qualification and admission (tasks 5.2–5.3, 2026-12-07,
+generation 5, macOS arm64).* With the agent corpus (`5.1`) still open,
+`uu_grep 0.2.0`, `sed 0.3.0`, `findutils 0.11.0`, and `diffutils 0.6.0` were
+qualified against GNU `gnugrep 3.12`, `gnused 4.10`, `findutils 4.11.0`, and
+`diffutils 3.12` from `/nix/store`:
+- `uu_grep 0.2.0` (`grep`, `uu_grep::uumain`, `uucore 0.10.0`, `onig_sys`): **18/18** pass (bare, `0/1/2`, `-i/-v/-n/-c/-l/-q/-o/-E/-F/-r/-H/-h/-A/-B/-C/-e`).
+- `sed 0.3.0` (`sed`, `sed::sed::uumain`, `uucore 0.12.0`, pure Rust): **8/8** pass (`s///`, `s///g`, `-n 2,3p`, `-e`, `-E`, `/pat/d`, BRE backreferences, `-i`).
+- `findutils 0.11.0` (`find` + `xargs`, `find_main`/`xargs_main`, `uucore 0.12.0`, `onig_sys`): **`find` 13/13** (`-name`, `-iname`, `-type`, `-maxdepth`/`-mindepth`, `-path`, `-not`, `-o`, `-print0`, `-exec ;/+`, `-delete`), **`xargs` 6/6** (`bare`, `-0`, `-n`, `-I {}`, `-r`, `-P 2`).
+- `diffutils 0.6.0` (`diff`): **5/8** (`-w`, `-r`, `-ruN` fail with `unrecognized option`, and `diffutilslib` exposes no `diff::main`).
+- **Owner decision:** admitted `uu_grep`, `sed`, and `findutils` (`find`, `xargs`) as generation `5` (60 applets total; `+1,982,344` B / `+1.89 MiB` stripped over generation `4`, `38,595,088` B total; `599 -> 629` dependencies in `THIRD-PARTY-LICENSES.md` with vendored MIT `difflib 0.4.0` text), accepting `onig_sys` and `uucore 0.10.0`. Rejected `diffutils 0.6.0`. Verified live in Seatbelt (`pixi` `runtime:gen-5:` and `nix` `closure:`). Linux `aarch64` qualification and task `5.4` (`devenv-<agent>-sample` re-measurement) remain pending.

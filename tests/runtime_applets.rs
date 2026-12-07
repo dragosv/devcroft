@@ -64,12 +64,19 @@ fn every_applet_dispatches_on_its_link_name() {
         // `true` and `false` exit with their own status whatever the flag;
         // every applet still prints its upstream version line.
         assert!(
-            text.contains("(uutils coreutils) ")
-                && text.contains(devcroft::runtime::applets::VERSION),
+            text.contains(applet.version),
             "{} --version printed {text:?} (stderr {:?})",
             applet.name,
             String::from_utf8_lossy(&out.stderr)
         );
+        if applet.version == devcroft::runtime::applets::VERSION {
+            assert!(
+                text.contains("(uutils coreutils) "),
+                "{} --version printed {text:?} (stderr {:?})",
+                applet.name,
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
         assert!(
             !text.contains("devcroft —"),
             "{} fell through to devcroft's own usage",
@@ -199,4 +206,76 @@ fn env_runs_a_command_found_on_path() {
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout), "hi\n");
     assert!(Path::new(&links.0.join("echo")).exists());
+}
+
+#[test]
+fn userland_applets_work_through_links() {
+    let links = Links::new("userland");
+    let sample = links.0.join("sample.txt");
+    std::fs::write(&sample, "alpha\nbeta needle\ngamma\n").unwrap();
+
+    let grep_ok = links
+        .cmd("grep")
+        .args(["-n", "needle"])
+        .arg(&sample)
+        .output()
+        .unwrap();
+    assert!(grep_ok.status.success());
+    assert_eq!(String::from_utf8_lossy(&grep_ok.stdout), "2:beta needle\n");
+
+    let grep_missing = links
+        .cmd("grep")
+        .args(["needle", "/nonexistent/devcroft-grep-test"])
+        .output()
+        .unwrap();
+    assert_eq!(grep_missing.status.code(), Some(2));
+    let grep_err = String::from_utf8_lossy(&grep_missing.stderr);
+    assert!(
+        grep_err.contains("No such file or directory"),
+        "unexpected grep diagnostic: {grep_err:?}"
+    );
+
+    let sed_out = links
+        .cmd("sed")
+        .args(["-i", "s/needle/pin/"])
+        .arg(&sample)
+        .output()
+        .unwrap();
+    assert!(
+        sed_out.status.success(),
+        "sed -i failed: {}",
+        String::from_utf8_lossy(&sed_out.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(&sample).unwrap(),
+        "alpha\nbeta pin\ngamma\n"
+    );
+
+    let find_out = links
+        .cmd("find")
+        .arg(&links.0)
+        .args(["-type", "f", "-name", "sample.txt"])
+        .output()
+        .unwrap();
+    assert!(find_out.status.success());
+    assert!(String::from_utf8_lossy(&find_out.stdout).contains("sample.txt"));
+
+    let mut xargs = links
+        .cmd("xargs")
+        .args(["-0", "echo", "got:"])
+        .env("PATH", &links.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    use std::io::Write;
+    xargs
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"one\0two\0")
+        .unwrap();
+    let xargs_out = xargs.wait_with_output().unwrap();
+    assert!(xargs_out.status.success());
+    assert_eq!(String::from_utf8_lossy(&xargs_out.stdout), "got: one two\n");
 }

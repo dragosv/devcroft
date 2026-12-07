@@ -255,10 +255,21 @@ fn a_minimal_environment_gets_the_runtime_by_absolute_path() {
                 g == by_name && g.starts_with(&format!("{n} ")) && g.contains("(uutils coreutils)")
             });
         }
+        for (n, ver) in [
+            ("grep", devcroft::runtime::applets::GREP_VERSION),
+            ("sed", devcroft::runtime::applets::SED_VERSION),
+            ("find", devcroft::runtime::applets::FINDUTILS_VERSION),
+            ("xargs", devcroft::runtime::applets::FINDUTILS_VERSION),
+        ] {
+            let by_name = sh(&format!("{n} --version"));
+            want(n, sh(&format!("/bin/{n} --version")), &|g| {
+                g == by_name && g.contains(ver)
+            });
+        }
         for p in [
             "/bin/awk",
             "/usr/bin/awk",
-            "/usr/bin/grep",
+            "/usr/bin/diff",
             "/usr/bin/make",
             "/usr/bin/python3",
         ] {
