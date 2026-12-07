@@ -72,6 +72,19 @@ A generation identifies the runtime's behaviour (its utilities, their
 upstream version and the absolute-path rules), not the devcroft release, and
 changes only when one of those does.
 
+### Pinned runtime objects
+
+At `up`, devcroft materializes the embedded runtime binary (and on macOS,
+`libdevcroft-redirect.dylib`) into an immutable, read-only content-addressed
+object under `~/.local/share/devcroft-artifacts/runtime/<id>/` (`complete.sha256`),
+keyed by runtime generation, target triple, and binary digest. `<project>/.devcroft/<name>/runtime/*`
+symlinks, Linux namespace views, and `policy --render` (`runtime:gen-<N>`)
+point at that immutable object rather than the mutable `devcroft` path on
+`PATH`, so upgrading the outer `devcroft` binary does not mutate a running or
+stopped sandbox until `--recreate`. Two sandboxes from the same binary share one
+object under a shared store lease, and `rm` sweeps unreferenced runtime objects
+after deleting the last consumer's `meta.json`.
+
 ## Provenance
 
 `up` records one of these for every name and lookup form:

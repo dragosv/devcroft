@@ -231,6 +231,9 @@ pub fn up_with_provider(
         .map(crate::provider::artifacts::lease)
         .transpose()
         .map_err(UpError::Provider)?;
+    let runtime_lease =
+        crate::provider::artifacts::lease(crate::provider::artifacts::RUNTIME_STORE)
+            .map_err(UpError::Provider)?;
     let outcome = up_locked(manifest, project_root, opts, provider, &paths);
     // A recreation that failed after its teardown leaves the sandbox down,
     // with the previous `Meta` still recorded. Say so instead of implying
@@ -248,10 +251,13 @@ pub fn up_with_provider(
             manifest.sandbox.name
         );
     }
+    drop(runtime_lease);
     drop(artifact_lease);
     if let Some(name) = store_provider {
         crate::provider::artifacts::sweep(name).map_err(UpError::Provider)?;
     }
+    crate::provider::artifacts::sweep(crate::provider::artifacts::RUNTIME_STORE)
+        .map_err(UpError::Provider)?;
     // An `up` that failed before creating the sandbox's directory (a
     // provider resolution failure leaves it uncreated on purpose) has no
     // state for the lock to guard, and would otherwise leave
@@ -653,6 +659,23 @@ fn up_locked(
     let post_create_pending = previous_meta
         .as_ref()
         .is_some_and(|m| m.post_create_pending);
+    let exe = keeper_exe()?;
+    let existing_runtime = if !opts.recreate {
+        previous_meta
+            .as_ref()
+            .filter(|m| m.runtime_generation == Some(crate::runtime::GENERATION))
+            .and_then(|m| m.runtime_object_id.as_deref())
+            .map(crate::runtime::load_existing_object)
+            .transpose()
+            .map_err(UpError::Provider)?
+            .flatten()
+    } else {
+        None
+    };
+    let runtime_plan = match existing_runtime {
+        Some(plan) => plan,
+        None => crate::runtime::materialize_object(&exe).map_err(UpError::Provider)?,
+    };
     state::write_meta(
         &paths.meta,
         &state::Meta {
@@ -695,6 +718,8 @@ fn up_locked(
             // Computed by `up_process` once the view is decided.
             base_runtime: None,
             runtime_generation: Some(crate::runtime::GENERATION),
+            runtime_object_id: Some(runtime_plan.object_id.clone()),
+            runtime_host_libraries: runtime_plan.host_libraries.clone(),
             local_temp: local_temp
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
@@ -715,6 +740,8 @@ fn up_locked(
         &trust_store.grants,
         proxy,
         tools.as_ref().map(|(origin, record)| (*origin, record)),
+        &exe,
+        &runtime_plan,
     )
 }
 
@@ -923,6 +950,8 @@ fn up_process(
     // The tooling layer's origin tag and its record, as `Meta` holds it, so
     // the grant compiled here is the one `policy --render` reconstructs.
     tools: Option<(&'static str, &state::ToolsRecord)>,
+    exe: &Path,
+    runtime_plan: &crate::runtime::RuntimePlan,
 ) -> Result<UpOutcome, UpError> {
     // The keeper binary itself must be readable+executable inside the
     // boundary it's about to apply to itself — no baseline group can know
@@ -930,7 +959,6 @@ fn up_process(
     // origin (`with_keeper_exe_grant`) rather than appended after the
     // fact, so it shows up in `policy --render`/`why` like every other
     // grant (own-policy-baseline task 6.1).
-    let exe = keeper_exe()?;
     let shell = &shell_choice.shell;
     let compiled = policy::compile(manifest)
         .with_keeper_exe_grant(exe.to_string_lossy().into_owned())
@@ -1059,7 +1087,7 @@ fn up_process(
             _ => true,
         };
     let isolate_network = wants_isolation
-        && match crate::fleet::netns::probe(&exe) {
+        && match crate::fleet::netns::probe(exe) {
             Ok(true) => true,
             Ok(false) | Err(_) => {
                 // Probed already at the top of `up`; failing now is a race,
@@ -1111,10 +1139,10 @@ fn up_process(
     // give one (`add-up-pid-namespace`): decided here, before the plan,
     // because the plan grants `/proc` only then (D3, D4). Without one, `/proc`
     // is the host's and stays ungranted; that is said once.
-    let mount_supported = matches!(crate::fleet::mount::probe(&exe), Ok(true));
+    let mount_supported = matches!(crate::fleet::mount::probe(exe), Ok(true));
     let own_procfs = cfg!(target_os = "linux")
         && mount_supported
-        && match crate::fleet::mount::probe_pid_namespace(&exe) {
+        && match crate::fleet::mount::probe_pid_namespace(exe) {
             Ok(true) => true,
             Ok(false) | Err(_) => {
                 eprintln!(
@@ -1148,12 +1176,12 @@ fn up_process(
             .map(|a| (a.service.clone(), a.var.clone(), a.port)),
     );
 
-    // devcroft's runtime (`add-own-userland` 3.1): one link per utility to
-    // this binary, in a directory of its own with a grant of its own, before
-    // the plan, so the keeper restricts itself with the grant in it.
+    // devcroft's runtime (`add-own-userland` 3.1, `pin-runtime-artifact-binary`):
+    // one link per utility to the pinned immutable runtime object, plus its
+    // own grant, before the plan, so the keeper restricts itself with it.
     let artifact_dir = crate::services::artifact_dir(project_root, &manifest.sandbox.name);
     let runtime_dir = artifact_dir.join(crate::runtime::DIR);
-    crate::runtime::materialize(&artifact_dir, &exe)?;
+    crate::runtime::materialize(&artifact_dir, &runtime_plan.binary)?;
     // The namespace directory exists before the plan resolves its grant and
     // is filled below, from the `PATH` and grants that plan yields.
     crate::runtime::owned_dir::OwnedDir::open(&artifact_dir, crate::runtime::namespace::DIR)?;
@@ -1162,14 +1190,16 @@ fn up_process(
         crate::runtime::owned_dir::OwnedDir::open(&artifact_dir, dir)?;
     }
     // Native mode gets no redirect (`add-macos-exec-redirect` 2.5).
-    let redirect_lib = (crate::runtime::redirect::available() && provider.native().is_none())
-        .then(|| crate::runtime::redirect::materialize(&artifact_dir))
-        .transpose()?;
-    let compiled = compiled.with_runtime_dirs(
-        &artifact_dir,
-        crate::runtime::GENERATION,
-        redirect_lib.is_some(),
-    );
+    let redirect_lib = (provider.native().is_none())
+        .then(|| runtime_plan.redirect_lib.clone())
+        .flatten();
+    let compiled = compiled
+        .with_runtime_dirs(&artifact_dir, runtime_plan.generation, false)
+        .with_runtime_object(
+            &runtime_plan.object_dir,
+            &runtime_plan.host_libraries,
+            runtime_plan.generation,
+        );
 
     // Who the sandbox's user is, in its view (`fleet::mount::Identity`):
     // only where there is a view, and only for the paths no grant covers.
@@ -1283,8 +1313,12 @@ fn up_process(
         let roots: Vec<PathBuf> = mount_grants.iter().map(|g| g.path.clone()).collect();
         crate::runtime::namespace::view_entries(&namespace, &roots)
     };
-    let runtime_view =
-        crate::runtime::namespace::RuntimeView::new(&view_entries, &runtime_dir, &exe, &plan);
+    let runtime_view = crate::runtime::namespace::RuntimeView::new(
+        &view_entries,
+        &runtime_dir,
+        &runtime_plan.binary,
+        &plan,
+    );
 
     // Where shell and userland resolve (`add-runtime-provenance`), from the
     // same grants, view entries and `PATH` the sandbox gets — computed, not
@@ -1386,7 +1420,7 @@ fn up_process(
     crate::services::ignore_artifacts(project_root)?;
     let artifact = crate::services::PolicyArtifact::new(compiled.clone()).to_json();
     // Beside it, the binary the denial hook runs (`services::EXE_LINK`).
-    crate::services::write_policy_artifact(&artifact_dir, &artifact, &keeper_exe()?)?;
+    crate::services::write_policy_artifact(&artifact_dir, &artifact, &runtime_plan.binary)?;
     // After the artifact, so a record naming a digest always has the file
     // it names; an `up` that fails between the two leaves the old digest,
     // which no longer matches, and the host falls back to reconstructing.
@@ -1765,9 +1799,9 @@ fn up_process(
             // host's namespace (measured, the same `/proc/self/ns/net`), with
             // Landlock closing TCP and nothing closing UDP (task 19).
             let isolate_provisioning =
-                isolate_network || (!wants_isolation && provisioning_network_isolation(&exe));
+                isolate_network || (!wants_isolation && provisioning_network_isolation(exe));
             Some(run_provisioning(
-                &exe,
+                exe,
                 paths,
                 project_root,
                 &env,
@@ -1828,7 +1862,7 @@ fn up_process(
     }
 
     let keeper_pid = spawn_keeper(
-        &exe,
+        exe,
         &listener,
         paths,
         project_root,

@@ -18,8 +18,11 @@ use std::path::{Path, PathBuf};
 /// grant is checked against it once for all of them.
 pub(crate) const ARTIFACTS_DIR: &str = ".local/share/devcroft-artifacts";
 
-/// Providers whose objects live in the store and are swept by `rm`.
-pub(crate) const STORE_PROVIDERS: &[&str] = &["mise", "pixi"];
+/// Store name for immutable embedded runtime objects (`pin-runtime-artifact-binary`).
+pub(crate) const RUNTIME_STORE: &str = "runtime";
+
+/// Providers and stores whose objects live in the store and are swept by `rm`.
+pub(crate) const STORE_PROVIDERS: &[&str] = &["mise", "pixi", RUNTIME_STORE];
 
 fn fail(provider: &str, message: impl std::fmt::Display) -> ProviderError {
     ProviderError::ResolutionFailed(format!("{provider}: {message}"))
@@ -55,6 +58,14 @@ pub(crate) fn artifacts_root() -> Result<PathBuf, ProviderError> {
 /// One provider's store.
 pub(crate) fn root(provider: &str) -> Result<PathBuf, ProviderError> {
     Ok(artifacts_root()?.join(provider))
+}
+
+/// Directory of an immutable runtime artifact object (`~/.local/share/devcroft-artifacts/runtime/<id>`).
+pub fn runtime_object_dir(id: &str) -> Result<PathBuf, ProviderError> {
+    if !is_object_id(id) {
+        return Err(fail(RUNTIME_STORE, format!("`{id}` is not an object ID")));
+    }
+    Ok(root(RUNTIME_STORE)?.join(id))
 }
 
 pub(crate) struct StoreLock(std::fs::File);
@@ -458,7 +469,7 @@ fn count_links(
 
 /// Removes write permission from everything under `path`, directories
 /// last, never following a symlink.
-fn read_only(path: &Path) -> std::io::Result<()> {
+pub(crate) fn read_only(path: &Path) -> std::io::Result<()> {
     let metadata = std::fs::symlink_metadata(path)?;
     if metadata.file_type().is_symlink() {
         return Ok(());

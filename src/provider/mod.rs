@@ -23,7 +23,7 @@ mod pixi;
 pub mod swift;
 mod validate;
 
-pub use artifacts::materialization_record;
+pub use artifacts::{materialization_record, runtime_object_dir};
 pub use devbox::DevboxProvider;
 pub use devenv::DevenvProvider;
 pub use flox::FloxProvider;

@@ -4377,18 +4377,29 @@ fn compile_with_provider_grants(
         None => compiled,
     };
     // The runtime directory's grant, at the generation `up` started with
-    // (`add-own-userland`, `Origin::Runtime`).
+    // (`add-own-userland`, `pin-runtime-artifact-binary`, `Origin::Runtime`).
     let compiled = match meta.runtime_generation {
-        Some(generation) => compiled.with_runtime_dirs(
-            &devcroft::services::artifact_dir(
+        Some(generation) => {
+            let artifact_dir = devcroft::services::artifact_dir(
                 std::path::Path::new(&meta.project_root),
                 &manifest.sandbox.name,
-            ),
-            generation,
-            devcroft::runtime::redirect::available()
-                && devcroft::provider::ProviderKind::from_name(&manifest.env.provider)
-                    .is_ok_and(|kind| kind.native().is_none()),
-        ),
+            );
+            if let Some(id) = meta.runtime_object_id.as_deref()
+                && let Ok(object_dir) = devcroft::provider::runtime_object_dir(id)
+            {
+                compiled
+                    .with_runtime_dirs(&artifact_dir, generation, false)
+                    .with_runtime_object(&object_dir, &meta.runtime_host_libraries, generation)
+            } else {
+                compiled.with_runtime_dirs(
+                    &artifact_dir,
+                    generation,
+                    devcroft::runtime::redirect::available()
+                        && devcroft::provider::ProviderKind::from_name(&manifest.env.provider)
+                            .is_ok_and(|kind| kind.native().is_none()),
+                )
+            }
+        }
         None => compiled,
     };
     let compiled = match &meta.local_temp {

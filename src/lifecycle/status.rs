@@ -439,6 +439,8 @@ mod tests {
                     brokers: Vec::new(),
                     base_runtime: None,
                     runtime_generation: None,
+                    runtime_object_id: None,
+                    runtime_host_libraries: Vec::new(),
                     local_temp: None,
                     host_shell_grants: Vec::new(),
                 },

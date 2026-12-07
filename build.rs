@@ -16,6 +16,9 @@ fn main() {
     println!("cargo:rerun-if-changed={source}");
     println!("cargo:rerun-if-changed=src/runtime/redirect_temp.h");
     println!("cargo:rerun-if-changed=build.rs");
+    if let Ok(target) = std::env::var("TARGET") {
+        println!("cargo:rustc-env=DEVCROFT_TARGET={target}");
+    }
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR"));
     let dylib = out.join("libdevcroft-redirect.dylib");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {

@@ -715,6 +715,28 @@ impl CompiledPolicy {
         self
     }
 
+    /// Immutable runtime object directory under
+    /// `~/.local/share/devcroft-artifacts/runtime/<id>` and its minimal host
+    /// loader/libc dependencies, read-only with origin `runtime:gen-N`
+    /// (`pin-runtime-artifact-binary`).
+    pub fn with_runtime_object(
+        mut self,
+        object_dir: &std::path::Path,
+        host_libraries: &[String],
+        generation: u32,
+    ) -> Self {
+        self.filesystem_read.push(AnnotatedValue::new(
+            object_dir.to_string_lossy().into_owned(),
+            Origin::Runtime(generation),
+        ));
+        self.filesystem_read.extend(
+            host_libraries
+                .iter()
+                .map(|p| AnnotatedValue::new(p.clone(), Origin::Runtime(generation))),
+        );
+        self
+    }
+
     /// Every directory of devcroft's runtime under `artifact_dir`: the
     /// utilities, the namespace, and the exec redirect where one is used.
     pub fn with_runtime_dirs(

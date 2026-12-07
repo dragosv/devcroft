@@ -324,6 +324,7 @@ pub(crate) fn recorded_artifact_objects() -> io::Result<std::collections::BTreeS
         if let Some(meta) = read_meta(&path)? {
             out.extend(meta.mise_object_id);
             out.extend(meta.pixi_object_id);
+            out.extend(meta.runtime_object_id);
         }
     }
     Ok(out)
@@ -520,6 +521,13 @@ pub struct Meta {
     /// runtime existed.
     #[serde(default)]
     pub runtime_generation: Option<u32>,
+    /// Content-addressed runtime object ID under
+    /// `~/.local/share/devcroft-artifacts/runtime/` (`pin-runtime-artifact-binary`).
+    #[serde(default)]
+    pub runtime_object_id: Option<String>,
+    /// Minimal host loader/libc paths required by [`Self::runtime_object_id`].
+    #[serde(default)]
+    pub runtime_host_libraries: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_temp: Option<String>,
     /// What an older devcroft granted for the host's shell. Never written
@@ -1064,6 +1072,8 @@ mod tests {
             base_runtime: None,
             host_shell_grants: Vec::new(),
             runtime_generation: None,
+            runtime_object_id: None,
+            runtime_host_libraries: Vec::new(),
             local_temp: None,
         };
         write_meta(&paths.meta, &meta).unwrap();
@@ -1104,6 +1114,8 @@ mod tests {
             base_runtime: None,
             host_shell_grants: Vec::new(),
             runtime_generation: None,
+            runtime_object_id: None,
+            runtime_host_libraries: Vec::new(),
             local_temp: None,
         };
         write_meta(&paths.meta, &meta).unwrap();

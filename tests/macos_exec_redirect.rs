@@ -146,7 +146,7 @@ fn absolute_paths_resolve_as_names_do_and_the_keeper_stays_clean() {
         );
         let render = text(&dc(&root, &["policy", "--render"]));
         want("render", render, &|g| {
-            ["/ns ", "/redirect "].iter().all(|d| {
+            ["/ns ", "/devcroft-artifacts/runtime/"].iter().all(|d| {
                 g.lines().any(|l| {
                     l.contains(d)
                         && l.contains(&format!("runtime:gen-{}", devcroft::runtime::GENERATION))
