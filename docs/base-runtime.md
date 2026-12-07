@@ -14,12 +14,13 @@ every sandbox's `PATH` by name and reached by absolute path, and an
 environment with no shell gets the runtime's own `sh` (brush, generation 2;
 `openspec/changes/embed-brush-runtime`).
 
-## The base names (revision 1)
+## The base names (revision 2)
 
 | Group | Names |
 |---|---|
 | Shell and `env` | `sh`, `env` |
 | coreutils floor | `ls cat cp mv rm mkdir rmdir ln touch head tail wc sort uniq cut tr echo printf test pwd true false seq basename dirname readlink realpath stat chmod mktemp tee date id uname hostname yes sleep nohup` |
+| coreutils extension | `expr nproc base64 od du install paste comm fold dd truncate printenv whoami kill sha256sum md5sum cksum` |
 | Common userland | `grep sed awk find xargs diff tar gzip` |
 
 Each name has two lookup forms:
@@ -31,7 +32,7 @@ Each name has two lookup forms:
 
 The list changes only with a new revision, recorded here.
 
-## The runtime (generation 2)
+## The runtime (generation 4)
 
 devcroft carries its own utilities, linked into the `devcroft` binary and run
 when it is invoked through a link named after one of them (`ls`, `env`, ...).
@@ -43,11 +44,27 @@ executables always come first.
 | 1 | [uutils coreutils](https://github.com/uutils/coreutils) (MIT) | 0.13.0 | `env ls cat cp mv rm mkdir rmdir ln touch head tail wc sort uniq cut tr echo printf test pwd true false seq basename dirname readlink realpath stat chmod mktemp tee date id uname hostname yes sleep nohup` |
 | 2 | the same, and [brush](https://github.com/reubeno/brush) (MIT) | 0.13.0; `brush-core` 0.5.0 | the same, and `sh` |
 | 3 | the same | 0.13.0; `brush-core` 0.6.0 | the same; the shell's `IFS`, `printf` and `export` defects fixed |
+| 4 | the same | 0.13.0; `brush-core` 0.6.0 | generation 3 plus `expr nproc base64 od du install paste comm fold dd truncate printenv whoami kill sha256sum md5sum cksum` (`timeout` rejected; see [decisions.md](decisions.md)) |
 
-The runtime has no `grep`, `sed`, `awk`, `find`, `xargs`,
-`diff`, `tar` or `gzip`: those come from the environment or not at all. uutils
-is not GNU coreutils; where an option behaves differently, a project that
-wants GNU declares `coreutils` in its environment and gets it.
+The runtime has no `timeout`, `grep`, `sed`, `awk`, `find`, `xargs`, `diff`,
+`tar` or `gzip`: those come from the environment or not at all. uutils is not
+GNU coreutils; where an option behaves differently, a project that wants GNU
+declares `coreutils` in its environment and gets it ahead of the runtime on
+`PATH`. Published differences measured on macOS arm64 against GNU coreutils
+9.12 (`add-runtime-coreutils-extension` D4):
+
+- **`od -c` on bytes `0240..0377`:** under a UTF-8 locale, GNU uses locale
+  `isprint()`, while uutils prints C-style octal escapes regardless of locale
+  (identical to GNU under `LC_ALL=C`).
+- **`printenv` under an empty `env -i` environment on macOS:** `devcroft` links
+  Apple CoreFoundation/Security frameworks, so dyld initialization injects
+  `__CF_USER_TEXT_ENCODING` when absent. `printenv NAME` and in-sandbox runs
+  are unaffected.
+- **`timeout` is omitted in generation 4:** `timeout` calls `setpgid`, so under
+  a waiting shell (`sh -c 'timeout ...'`) cancelling a session left `timeout`
+  and its descendants alive past cleanup on macOS arm64. Declare `coreutils`
+  when `timeout` is needed, keeping in mind that GNU `timeout` behaves the same
+  way under session cancellation (`docs/decisions.md`).
 
 A generation identifies the runtime's behaviour (its utilities, their
 upstream version and the absolute-path rules), not the devcroft release, and

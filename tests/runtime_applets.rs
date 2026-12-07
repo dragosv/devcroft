@@ -151,12 +151,42 @@ fn cat_on_a_missing_file_reports_text_not_a_translation_key() {
 #[test]
 fn help_is_real_text() {
     let links = Links::new("help");
-    let out = links.cmd("ls").arg("--help").output().unwrap();
-    assert!(out.status.success());
-    let text = String::from_utf8_lossy(&out.stdout);
-    // A missing bundle prints message ids such as `ls-about`.
-    assert!(text.contains("List directory contents"), "{text}");
-    assert!(!text.contains("ls-about"), "{text}");
+    for applet in devcroft::runtime::applets::INVENTORY {
+        if applet.name == "test" {
+            // `test` takes a single operand (even `--help`) as a non-empty string expression.
+            continue;
+        }
+        let out = links.cmd(applet.name).arg("--help").output().unwrap();
+        if applet.name == "false" {
+            assert_eq!(
+                out.status.code(),
+                Some(1),
+                "false --help exited {:?}, expected 1",
+                out.status.code()
+            );
+        } else {
+            assert!(
+                out.status.success(),
+                "{} --help failed (code {:?}): {}",
+                applet.name,
+                out.status.code(),
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        // A missing bundle prints message ids such as `<name>-about` or `<name>-usage`.
+        assert!(
+            !text.trim().is_empty(),
+            "{} --help printed empty output",
+            applet.name
+        );
+        assert!(
+            !text.contains(&format!("{}-about", applet.name))
+                && !text.contains(&format!("{}-usage", applet.name)),
+            "{} --help printed untranslated Fluent key: {text}",
+            applet.name
+        );
+    }
 }
 
 #[test]

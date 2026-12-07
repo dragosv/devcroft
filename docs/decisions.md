@@ -1746,3 +1746,61 @@ locked inputs or declared dependency tree — not a raw host path in
 `devcroft.toml`. The only manifest key that introduces a host filesystem grant is
 `[ssh] forward_agent`, which resolves `SSH_AUTH_SOCK` from the caller's
 environment rather than trusting a manifest-supplied path.
+
+---
+
+### Coreutils runtime extension (`add-runtime-coreutils-extension`, generation 4)
+
+**Decision (2026-12-07):** Admit **17** of the 18 candidate uutils `0.13.0`
+applets (`expr`, `nproc`, `base64`, `od`, `du`, `install`, `paste`, `comm`,
+`fold`, `dd`, `truncate`, `printenv`, `whoami`, `kill`, `sha256sum`, `md5sum`,
+`cksum`) into runtime generation `4` (`BASE_NAMES_REVISION = 2`, 56 uutils
+applets total). **Reject `timeout`.**
+
+**Basis and qualification:**
+- **Recorded judgment (`add-own-userland` corpus Task 5.1 still open):**
+  qualified against the D4 option list (`openspec/changes/add-runtime-coreutils-extension/design.md`)
+  on **macOS arm64 (Seatbelt)** against GNU coreutils `9.12` (oracle) and
+  `9.11` (`nix-probe-sample`). Linux `aarch64` qualification and Linux fleet
+  `--host-root` / `--fleet-cpus` runs remain pending on a Linux host.
+- **Release binary size delta (`cargo build --locked --release --bin devcroft`, macOS arm64):**
+  - Baseline: `42,696,816` B unstripped / `35,147,984` B stripped (~33.52 MiB)
+  - 18-crate trial: `44,488,016` B unstripped / `36,646,936` B stripped (`+1,498,952` B / `+1.43 MiB` stripped)
+  - Final 17 admitted crates: `44,440,464` B unstripped (`+1,743,648` B) /
+    `36,612,744` B stripped (**+1,464,760 B / +1.40 MiB**)
+- **Dependency and licence delta (`scripts/gen-third-party-licenses.py`):**
+  - `566` -> `599` dependencies (`+33` shipped; `128` -> `131` distinct texts).
+  - Only `uucore 0.12.0` (`brush-builtins`) and `uucore 0.13.0` appear in
+    `Cargo.lock`. All added licences are permissive (`MIT`, `Apache-2.0`,
+    `CC0-1.0`, `MIT-0`, `BSD-2-Clause`, plus vendored upstream MIT `LICENSE` for
+    `blake2b_simd 1.0.5` at `scripts/license-texts/blake2b_simd.txt`). Zero
+    copyleft dependencies.
+
+| Name | Decision | Oracle (`GNU 9.12`) & sandbox evidence (macOS arm64) |
+|---|---|---|
+| `expr`, `nproc`, `base64`, `du`, `install`, `paste`, `comm`, `fold`, `truncate`, `whoami`, `sha256sum`, `md5sum`, `cksum` | Admitted | Exact match across all D4 option rows; `whoami`=`devcroft`, `nproc`=`12` inside Seatbelt (`pixi` and `nix`) |
+| `dd` | Admitted | Exact bytes, exit code, and `status=none` empty stderr; default rate summary differs only by elapsed timing |
+| `od` | Admitted | `-An -tx1` exact; `-c` exact under `LC_ALL=C`, prints octal `0240..0377` under UTF-8 instead of GNU locale `isprint()` (published in `docs/base-runtime.md`, remedy: `coreutils`) |
+| `printenv` | Admitted | `NAME` present/missing exact; under an empty `env -i` on macOS, Apple framework linkage injects `__CF_USER_TEXT_ENCODING` when unset (published in `docs/base-runtime.md`) |
+| `kill` | Admitted | `-TERM PID`, `-0 PID`, `-l`, `-l 15`, `-l TERM` exact; serves callers that `exec` `kill` (`xargs kill`, Makefiles, `/bin/kill`, `env kill`) and leaves brush's `kill` builtin unchanged (`docs/known-gaps.md`) |
+| `timeout` | **Rejected** | Failed Task 2.3 cancellation admission criterion (see below) |
+
+**Why `timeout` was rejected (`Property that fails`):** cancelling a sandbox
+session must leave no `timeout`, child, or descendant process alive, both when
+`timeout` is the session's direct command and when it runs under a shell that
+waits for it. Measured on macOS arm64 Seatbelt (`pixi` `runtime:gen-4`):
+1. When `timeout` is the direct session command (Topology 1), both `SIGINT` and
+   `SIGKILL` to `devcroft exec` leave `0` surviving processes after the keeper's
+   2s grace escalation (`kill(-pgid, ...)` in `src/keeper/connection.rs`).
+2. When a waiting shell wraps `timeout` (`sh -c 'timeout 60 sh -c "sleep ... & sleep ... & wait"; echo done'`,
+   Topology 2), `timeout` calls `setpgid` into its own process group. After
+   cancelling `devcroft exec` with `SIGINT` or `SIGKILL` (plus 4.5s wait past
+   the 2s grace period), the outer shell dies, `timeout` is reparented to PID
+   1, and all 4 processes (`timeout`, inner `sh`, and both `sleep` children)
+   survive — and `devcroft exec` blocks waiting on the open stdio pipes. GNU
+   `timeout 9.11` inside `nix` behaves identically under the same keeper
+   implementation.
+
+**Revisit if** keeper session cleanup tracks and terminates descendant process
+groups created inside a session (cgroups on Linux / process-tree or session
+tracking on macOS), after which `timeout` can be re-evaluated.

@@ -145,10 +145,17 @@ none; that entry SHALL be recorded `host:` and warned about at `up`.
 ### Requirement: The utility inventory is qualified and published
 Every utility in the runtime inventory SHALL have recorded qualification
 against the options the qualified workloads use, and the inventory SHALL be
-published with its upstream project and version. A utility family outside
+published with its upstream project and version. Where the option corpus does
+not cover a name admitted by recorded judgment, that name SHALL be qualified
+against the option list recorded by its admitting change until the corpus
+covers it. A utility family outside
 coreutils (find, diff, grep, sed) SHALL enter the inventory only by a recorded
 decision after qualification.
 
 #### Scenario: A family is admitted by decision
 - **WHEN** `grep` passes qualification on the recorded options
 - **THEN** it enters the inventory with a new generation and the decision is recorded
+
+#### Scenario: A name admitted by judgment without corpus coverage
+- **WHEN** an extension name has no entries in the option corpus and is admitted by recorded judgment
+- **THEN** it is qualified against the option list recorded in its admitting change until the corpus covers it

@@ -153,13 +153,99 @@ number.
   comparison, published differences, and the documented remedy: declare
   `coreutils` and get GNU (rule B).
 - [Binary size grows] → Measure the stripped size before and after on both
-  hosts and record it in this design before the decision. No budget is set
-  here.
+  hosts and record it in this design before the decision. On macOS arm64
+  (Seatbelt build, `--release --bin devcroft`), baseline was `42,696,816` B
+  unstripped / `35,147,984` B stripped (~33.52 MiB); with all 18 crates linked,
+  size is `44,488,016` B unstripped / `36,646,936` B stripped (`+1,791,200` B
+  unstripped, `+1,498,952` B / `+1.43 MiB` stripped). Linux aarch64 remains
+  unmeasured on this host.
 - [Manifests that grant host `bin` paths of these names stop working] → This
   is intended (`add-own-userland`'s native-only rule). The error names the
   remedy. No repository manifest does this: checked with a grep over
   `samples/` and `tests/` as task 0.2. Once `remove-manifest-filesystem`
   lands, no manifest can grant a host path at all, and this risk is gone.
+
+## Phase 1 Qualification Measurements (macOS arm64)
+
+Measured on macOS arm64 (`Seatbelt` backend) against GNU coreutils `9.12`
+(`/nix/store/85xccc0wq2nqmp5ivaqbbb36mr5pkxxf-coreutils-9.12/bin`) and `9.11`
+(`nix-probe-sample`). Linux aarch64 measurements remain pending.
+
+### Preconditions and build delta (0.1–0.4, 1.1–1.4, 2.5)
+- **Baseline release binary:** `42,696,816` B unstripped, `35,147,984` B
+  stripped; `THIRD-PARTY-LICENSES.md` had `566` dependencies (`128` distinct
+  texts, `24` Apache-2.0 substituted).
+- **18-crate release binary:** `44,488,016` B unstripped (`+1,791,200` B),
+  `36,646,936` B stripped (`+1,498,952` B / `+1.43 MiB`).
+- **Dependency and licence delta:** `Cargo.lock` gained `35` packages
+  (`THIRD-PARTY-LICENSES.md`: `600` dependencies, `+34` shipped entries, `131`
+  distinct texts). Only `uucore 0.12.0` (`brush-builtins`) and `uucore 0.13.0`
+  exist. Added licences are all permissive (`MIT`, `Apache-2.0`, `CC0-1.0`,
+  `MIT-0`, `BSD-2-Clause`); `blake2b_simd 1.0.5` (`MIT`, upstream tarball omits
+  workspace-root `LICENSE`) has its upstream `LICENSE` vendored at
+  `scripts/license-texts/blake2b_simd.txt`.
+- **0.2 / 0.3 / 2.5:** `samples/`, `tests/`, `docs/` have 0 `[filesystem]`
+  `HostToolGrant` entries (`remove-manifest-filesystem` already landed at
+  `85a6a74`, so 2.5 is skipped). `add-own-userland` 5.1 (corpus) is still open,
+  and 0.4 amended `add-own-userland`'s inventory spec (`openspec validate
+  add-own-userland --type change --strict` passes).
+
+### Task 2.2 D4 oracle results (macOS arm64 vs GNU coreutils 9.12)
+47 total checks across all 18 candidates (`target/release/devcroft` symlinks):
+
+| Name | Options checked | macOS arm64 result | Notes |
+|---|---|---|---|
+| `timeout` | `N cmd` (timeout & ok), `--preserve-status`, child PG | PASS (exact) | Same exit 124 / 0 / 143 and PG signalling |
+| `timeout` | `-s KILL`, `-k N` | DIFF (waitpid) / PASS (shell) | Both produce `$? == 137` in `/bin/sh`; direct `waitpid` sees signal `-9` for GNU (re-raises `SIGKILL`) vs exit `137` for uutils |
+| `expr` | `+ * / >`, `: match`, `length`, `substr` | PASS (exact) | |
+| `nproc` | bare, `--all` | PASS (exact) | |
+| `base64` | encode, `-d`, `-w 0` | PASS (exact) | |
+| `od` | `-An -tx1` | PASS (exact) | |
+| `od` | `-c` | DIFF (UTF-8) / PASS (`LC_ALL=C`) | Identical under `LC_ALL=C`; in UTF-8 locale GNU uses locale `isprint()` on `0240..0377` while uutils prints octal escapes |
+| `du` | `-sh`, `-s -k` | PASS (exact) | |
+| `install` | `-m MODE`, `-d`, `-D` | PASS (exact) | Mode, dirs, and bytes match |
+| `paste` | `-d`, `-s` | PASS (exact) | |
+| `comm` | `-12`, `-23` | PASS (exact) | |
+| `fold` | `-w N` | PASS (exact) | |
+| `dd` | `if= of= bs= count=`, `status=none` | PASS | Bytes, exit code, `status=none` empty stderr match; default rate line differs trivially by elapsed timing |
+| `truncate` | `-s N`, `-s +N` | PASS (exact) | |
+| `printenv` | `NAME` (present & missing) | PASS (exact) | |
+| `printenv` | bare (`env -i A=one B=two`) | DIFF (host dyld) | macOS CoreFoundation/Security framework init inside `devcroft` adds `__CF_USER_TEXT_ENCODING=0x1F5:0x0:0x2` when unset |
+| `whoami` | bare | PASS (exact) | |
+| `kill` | `-TERM PID`, `-0 PID`, `-l`, `-l 15`, `-l TERM` | PASS (exact) | |
+| `sha256sum` | file, `-c` (pass & fail) | PASS (exact) | |
+| `md5sum` | file, `-c` (pass & fail) | PASS (exact) | |
+| `cksum` | bare | PASS (exact) | |
+
+### Task 2.3 `timeout` in a real Seatbelt sandbox (`pixi` `runtime:gen-4`)
+- In-sandbox basic checks passed: `timeout 1 sleep 5` -> `124`,
+  `timeout -s KILL 1 sleep 5` -> `137`, `timeout --preserve-status 1 sleep 5` -> `143`.
+- **Topology 1 (`timeout` is the session command:** `devcroft exec -- timeout 60 sh -c 'sleep ... & sleep ... & wait'`):
+  - `SIGINT` (`client_rc=130`): `0` survivors after cleanup + 4.5s (`timeout`, `sh`, both `sleep` gone).
+  - `SIGKILL` to `devcroft exec` (keeper grace escalation, `client_rc=-9`): `0` survivors after +4.5s.
+- **Topology 2 (`timeout` under a waiting shell:** `devcroft exec -- sh -c 'timeout 60 sh -c "sleep ... & sleep ... & wait"; echo done'`):
+  - `SIGINT` to `devcroft exec`: outer `sh` (PGID `40034`) died (`timeout`'s PPID became `1`), while `timeout` (`PGID=40035`), inner `sh`, and both `sleep` grandchildren **all 4 survived** past +4.5s (and `devcroft exec` timed out at 8s waiting on open session pipes).
+  - `SIGKILL` to `devcroft exec` (keeper `SIGTERM` -> 2s grace -> `SIGKILL` to `-40256`): **all 4 survived** (`timeout` PGID `40257`, PPID `1`, inner `sh`, and both `sleep` grandchildren) past +4.5s.
+  - **GNU `timeout` 9.11 comparison (`nix` sandbox, Topology 2, `SIGINT`):** identical survival (`4` survivors in `timeout`'s own PGID `38588`, PPID `1`).
+  - **Admission verdict under D4:** **`timeout` fails task 2.3's admission condition** on macOS arm64 because descendants outlive session cancellation in Topology 2. Reject `timeout` in task 3.1 unless a keeper process-group/tracking cleanup change lands first.
+
+### Task 2.4 Provider-row witness (macOS arm64 Seatbelt)
+- `mise` (`samples/mise-sample`) could not provision on macOS arm64 (`mise.lock` only pins `linux-arm64`), so `pixi` (`samples/pixi-sample`, `osx-arm64`, no `coreutils` declared) was used for the artifact-tier witness.
+- **`pixi` (`runtime:gen-4`):** `devcroft policy --render` shows all 18 extension names resolving to `runtime:gen-4:<sandbox>/.devcroft/qualify-pixi-ext/runtime/<name>` in both bare-name and `/bin`/`/usr/bin` forms. Inside Seatbelt: `whoami` -> `devcroft`, `nproc` -> `12`, `nproc --all` -> `12`, `sha256sum devcroft.toml` -> matches exact digest.
+- **`nix` (`samples/nix-probe-sample`):** `devcroft policy --render` shows all 18 names resolving to `closure:/nix/store/0y55d4qc8fmdhmn3c890m0zbaksprycj-coreutils-9.11/bin/coreutils` in both lookup forms. Inside Seatbelt: `whoami` -> `devcroft`, `nproc` -> `12`, `nproc --all` -> `12` (matches `pixi`). Linux fleet `--host-root` and `--fleet-cpus` remain pending on Linux.
+
+### Task 3.1 Owner decision and final 17-crate delta (macOS arm64)
+- **Decision (2026-12-07):** Admit the **17** candidates that passed D4 (`expr`,
+  `nproc`, `base64`, `od`, `du`, `install`, `paste`, `comm`, `fold`, `dd`,
+  `truncate`, `printenv`, `whoami`, `kill`, `sha256sum`, `md5sum`, `cksum`),
+  setting `GENERATION = 4`, `BASE_NAMES_REVISION = 2`, and `INVENTORY.len() = 56`
+  (`39` floor + `17` extension). Reject **`timeout`** per Task 2.3's Topology 2
+  survival failure (recorded in `docs/decisions.md`).
+- **Final 17-crate release binary (`--release --bin devcroft`, macOS arm64):**
+  `44,440,464` B unstripped (`+1,743,648` B vs baseline), `36,612,744` B
+  stripped (**+1,464,760 B / +1.40 MiB** vs baseline).
+- **Final dependency count (`THIRD-PARTY-LICENSES.md`):** `599` dependencies
+  (`+33` vs `566` baseline), `131` distinct texts, `25` Apache-2.0 substituted.
 
 ## Migration Plan
 

@@ -4,7 +4,7 @@ devcroft is distributed under Apache-2.0 (see `LICENSE-APACHE` and `NOTICE`). A 
 
 **Generated file — do not edit by hand.** Regenerate with `python3 scripts/gen-third-party-licenses.py` after any `Cargo.lock` change. Scope is normal dependencies only; dev- and build-dependencies are excluded because they are not present in a shipped binary.
 
-566 dependencies, 128 distinct license texts.
+599 dependencies, 131 distinct license texts.
 
 ## Dependencies
 
@@ -76,6 +76,8 @@ devcroft is distributed under Apache-2.0 (see `LICENSE-APACHE` and `NOTICE`). A 
 | `bit-vec` | 0.8.0 | Apache-2.0 OR MIT | [8173d5c29b4f956d](#license-text-8173d5c29b4f956d) |
 | `bitflags` | 2.13.1 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `blake2` | 0.11.0-rc.6 | MIT OR Apache-2.0 | [a9040321c3712d8f](#license-text-a9040321c3712d8f) |
+| `blake2b_simd` | 1.0.5 | MIT | [27e0387973d6b850](#license-text-27e0387973d6b850) |
+| `blake3` | 1.8.9 | CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception | [c6596eb7be8581c1](#license-text-c6596eb7be8581c1) |
 | `block-buffer` | 0.10.4 | MIT OR Apache-2.0 | [a9040321c3712d8f](#license-text-a9040321c3712d8f) |
 | `block-buffer` | 0.12.1 | MIT OR Apache-2.0 | [a9040321c3712d8f](#license-text-a9040321c3712d8f) |
 | `block-padding` | 0.4.2 | MIT OR Apache-2.0 | [a9040321c3712d8f](#license-text-a9040321c3712d8f) |
@@ -116,12 +118,15 @@ devcroft is distributed under Apache-2.0 (see `LICENSE-APACHE` and `NOTICE`). A 
 | `console` | 0.16.4 | MIT | [2022c11b24fc1e50](#license-text-2022c11b24fc1e50) |
 | `const-oid` | 0.10.2 | Apache-2.0 OR MIT | [a9040321c3712d8f](#license-text-a9040321c3712d8f) |
 | `const-oid` | 0.9.6 | Apache-2.0 OR MIT | [a9040321c3712d8f](#license-text-a9040321c3712d8f) |
+| `constant_time_eq` | 0.4.2 | CC0-1.0 OR MIT-0 OR Apache-2.0 | [62c7a1e35f564068](#license-text-62c7a1e35f564068) |
+| `constant_time_eq` | 0.6.2 | CC0-1.0 OR MIT-0 OR Apache-2.0 | [62c7a1e35f564068](#license-text-62c7a1e35f564068) |
 | `core-foundation` | 0.10.1 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `core-foundation-sys` | 0.8.7 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `core_maths` | 0.1.1 | MIT | [9ebf8c4cc0b735ca](#license-text-9ebf8c4cc0b735ca) |
 | `cpubits` | 0.1.1 | MIT OR Apache-2.0 | [a9040321c3712d8f](#license-text-a9040321c3712d8f) |
 | `cpufeatures` | 0.2.17 | MIT OR Apache-2.0 | [a9040321c3712d8f](#license-text-a9040321c3712d8f) |
 | `cpufeatures` | 0.3.0 | MIT OR Apache-2.0 | [a9040321c3712d8f](#license-text-a9040321c3712d8f) |
+| `crc-fast` | 1.10.0 | MIT OR Apache-2.0 | [c71d239df91726fc](#license-text-c71d239df91726fc) |
 | `crc32fast` | 1.5.0 | MIT OR Apache-2.0 | [c6596eb7be8581c1](#license-text-c6596eb7be8581c1) |
 | `crossbeam-deque` | 0.8.7 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `crossbeam-epoch` | 0.9.20 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
@@ -143,6 +148,8 @@ devcroft is distributed under Apache-2.0 (see `LICENSE-APACHE` and `NOTICE`). A 
 | `darling_macro` | 0.21.3 | MIT | [8ea93490d74a5a1b](#license-text-8ea93490d74a5a1b) |
 | `dashmap` | 6.2.1 | MIT | [16692e8cee4aa06e](#license-text-16692e8cee4aa06e) |
 | `data-encoding` | 2.11.1 | MIT | [b68ad1a3367b8254](#license-text-b68ad1a3367b8254) |
+| `data-encoding-macro` | 0.1.21 | MIT | [b68ad1a3367b8254](#license-text-b68ad1a3367b8254) |
+| `data-encoding-macro-internal` | 0.1.19 | MIT | [b68ad1a3367b8254](#license-text-b68ad1a3367b8254) |
 | `delegate` | 0.13.5 | MIT OR Apache-2.0 | [c6596eb7be8581c1](#license-text-c6596eb7be8581c1) |
 | `der` | 0.7.10 | Apache-2.0 OR MIT | [a9040321c3712d8f](#license-text-a9040321c3712d8f) |
 | `der` | 0.8.1 | Apache-2.0 OR MIT | [a9040321c3712d8f](#license-text-a9040321c3712d8f) |
@@ -202,6 +209,7 @@ devcroft is distributed under Apache-2.0 (see `LICENSE-APACHE` and `NOTICE`). A 
 | `globset` | 0.4.20 | Unlicense OR MIT | [0f96a83840e146e4](#license-text-0f96a83840e146e4) |
 | `group` | 0.14.0 | MIT/Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `h2` | 0.4.20 | MIT | [b21623012e6c453d](#license-text-b21623012e6c453d) |
+| `half` | 2.7.1 | MIT OR Apache-2.0 | [a6cba85bc92e0cff](#license-text-a6cba85bc92e0cff) |
 | `hashbrown` | 0.14.5 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `hashbrown` | 0.16.1 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `hashbrown` | 0.17.1 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
@@ -282,6 +290,7 @@ devcroft is distributed under Apache-2.0 (see `LICENSE-APACHE` and `NOTICE`). A 
 | `lock_api` | 0.4.14 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `log` | 0.4.33 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `lscolors` | 0.21.0 | MIT/Apache-2.0 | [c71d239df91726fc](#license-text-c71d239df91726fc) |
+| `md-5` | 0.11.0 | MIT OR Apache-2.0 | [a9040321c3712d8f](#license-text-a9040321c3712d8f) |
 | `md5` | 0.8.1 | Apache-2.0 OR MIT | [2096783a9b939ae2](#license-text-2096783a9b939ae2) |
 | `memchr` | 2.8.3 | Unlicense OR MIT | [0f96a83840e146e4](#license-text-0f96a83840e146e4) |
 | `minimal-lexical` | 0.2.1 | MIT/Apache-2.0 | [8173d5c29b4f956d](#license-text-8173d5c29b4f956d) |
@@ -303,7 +312,7 @@ devcroft is distributed under Apache-2.0 (see `LICENSE-APACHE` and `NOTICE`). A 
 | `num-bigint` | 0.4.8 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `num-complex` | 0.4.6 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `num-conv` | 0.2.2 | MIT OR Apache-2.0 | [0d542e0c8804e39a](#license-text-0d542e0c8804e39a) |
-| `num-integer` | 0.1.46 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
+| `num-integer` | 0.1.47 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `num-iter` | 0.1.46 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `num-rational` | 0.4.2 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `num-traits` | 0.2.19 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
@@ -414,6 +423,7 @@ devcroft is distributed under Apache-2.0 (see `LICENSE-APACHE` and `NOTICE`). A 
 | `sha2` | 0.11.0 | MIT OR Apache-2.0 | [a9040321c3712d8f](#license-text-a9040321c3712d8f) |
 | `sha3` | 0.11.0 | MIT OR Apache-2.0 | [a9040321c3712d8f](#license-text-a9040321c3712d8f) |
 | `sha3` | 0.12.0 | MIT OR Apache-2.0 | [a9040321c3712d8f](#license-text-a9040321c3712d8f) |
+| `shake` | 0.1.0 | MIT OR Apache-2.0 | [a9040321c3712d8f](#license-text-a9040321c3712d8f) |
 | `signal-hook-registry` | 1.4.8 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `signature` | 3.0.0 | Apache-2.0 OR MIT | [a9040321c3712d8f](#license-text-a9040321c3712d8f) |
 | `sigstore-bundle` | 0.15.1 | Apache-2.0 | [c6596eb7be8581c1](#license-text-c6596eb7be8581c1) |
@@ -427,9 +437,11 @@ devcroft is distributed under Apache-2.0 (see `LICENSE-APACHE` and `NOTICE`). A 
 | `simd-adler32` | 0.3.10 | MIT | [42a35170233e83e1](#license-text-42a35170233e83e1) |
 | `siphasher` | 1.0.3 | MIT/Apache-2.0 | [c962ee4d1d05ddc1](#license-text-c962ee4d1d05ddc1) |
 | `slab` | 0.4.12 | MIT | [8ce0830173fdac60](#license-text-8ce0830173fdac60) |
+| `sm3` | 0.5.0 | MIT OR Apache-2.0 | [a9040321c3712d8f](#license-text-a9040321c3712d8f) |
 | `smallvec` | 1.15.2 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `socket2` | 0.6.5 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `spiffe` | 0.16.1 | Apache-2.0 | [c6596eb7be8581c1](#license-text-c6596eb7be8581c1) |
+| `spin` | 0.10.1 | MIT | [6ac8711fb340c62c](#license-text-6ac8711fb340c62c) |
 | `spki` | 0.7.3 | Apache-2.0 OR MIT | [a9040321c3712d8f](#license-text-a9040321c3712d8f) |
 | `spki` | 0.8.0 | Apache-2.0 OR MIT | [a9040321c3712d8f](#license-text-a9040321c3712d8f) |
 | `sponge-cursor` | 0.1.0 | MIT OR Apache-2.0 | [a9040321c3712d8f](#license-text-a9040321c3712d8f) |
@@ -494,25 +506,41 @@ devcroft is distributed under Apache-2.0 (see `LICENSE-APACHE` and `NOTICE`). A 
 | `utf8_iter` | 1.0.4 | Apache-2.0 OR MIT | [cfc7749b96f63bd3](#license-text-cfc7749b96f63bd3) |
 | `utf8parse` | 0.2.2 | Apache-2.0 OR MIT | [62c7a1e35f564068](#license-text-62c7a1e35f564068) |
 | `utf_types` | 1.0.0 | Apache-2.0 OR MIT | [cfc7749b96f63bd3](#license-text-cfc7749b96f63bd3) |
+| `uu_base32` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
+| `uu_base64` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_basename` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_cat` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
+| `uu_checksum_common` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_chmod` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
+| `uu_cksum` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
+| `uu_comm` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_cp` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_cut` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_date` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
+| `uu_dd` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_dirname` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
+| `uu_du` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_echo` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_env` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
+| `uu_expr` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_false` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
+| `uu_fold` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_head` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_hostname` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_id` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
+| `uu_install` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
+| `uu_kill` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_ln` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_ls` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
+| `uu_md5sum` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_mkdir` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_mktemp` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_mv` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_nohup` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
+| `uu_nproc` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
+| `uu_od` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
+| `uu_paste` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
+| `uu_printenv` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_printf` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_pwd` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_readlink` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
@@ -520,6 +548,7 @@ devcroft is distributed under Apache-2.0 (see `LICENSE-APACHE` and `NOTICE`). A 
 | `uu_rm` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_rmdir` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_seq` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
+| `uu_sha256sum` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_sleep` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_sort` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_stat` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
@@ -529,9 +558,11 @@ devcroft is distributed under Apache-2.0 (see `LICENSE-APACHE` and `NOTICE`). A 
 | `uu_touch` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_tr` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_true` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
+| `uu_truncate` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_uname` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_uniq` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_wc` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
+| `uu_whoami` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uu_yes` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uucore` | 0.12.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
 | `uucore` | 0.13.0 | MIT | [29953405eaa3dcc4](#license-text-29953405eaa3dcc4) |
@@ -559,12 +590,14 @@ devcroft is distributed under Apache-2.0 (see `LICENSE-APACHE` and `NOTICE`). A 
 | `yasna` | 0.6.0 | MIT OR Apache-2.0 | [a60eea8175145316](#license-text-a60eea8175145316) |
 | `yoke` | 0.8.3 | Unicode-3.0 | [f367c1b8e1aa2624](#license-text-f367c1b8e1aa2624) |
 | `yoke-derive` | 0.8.2 | Unicode-3.0 | [f367c1b8e1aa2624](#license-text-f367c1b8e1aa2624) |
+| `z85` | 3.0.7 | MIT/Apache-2.0 | [c71d239df91726fc](#license-text-c71d239df91726fc) |
 | `zbus` | 5.19.0 | MIT | [260e4ff3fc493695](#license-text-260e4ff3fc493695) |
 | `zbus-secret-service-keyring-store` | 1.0.1 | MIT OR Apache-2.0 | [78ebc2ea2a1cec9c](#license-text-78ebc2ea2a1cec9c) |
 | `zbus_macros` | 5.19.0 | MIT | [260e4ff3fc493695](#license-text-260e4ff3fc493695) |
 | `zbus_names` | 4.3.5 | MIT | [260e4ff3fc493695](#license-text-260e4ff3fc493695) |
 | `zcheapstr` | 1.2.0 | MIT | [59871bb1612f8a05](#license-text-59871bb1612f8a05) |
 | `zerocopy` | 0.8.56 | BSD-2-Clause OR Apache-2.0 OR MIT | [9d185ac6703c4b04](#license-text-9d185ac6703c4b04) |
+| `zerocopy-derive` | 0.8.56 | BSD-2-Clause OR Apache-2.0 OR MIT | [9d185ac6703c4b04](#license-text-9d185ac6703c4b04) |
 | `zerofrom` | 0.1.8 | Unicode-3.0 | [f367c1b8e1aa2624](#license-text-f367c1b8e1aa2624) |
 | `zerofrom-derive` | 0.1.7 | Unicode-3.0 | [f367c1b8e1aa2624](#license-text-f367c1b8e1aa2624) |
 | `zeroize` | 1.9.0 | Apache-2.0 OR MIT | [cfc7749b96f63bd3](#license-text-cfc7749b96f63bd3) |
@@ -582,6 +615,7 @@ devcroft is distributed under Apache-2.0 (see `LICENSE-APACHE` and `NOTICE`). A 
 These declare Apache-2.0 but ship no license file in the published crate. Apache-2.0 section 4(a) requires that recipients receive a copy of the License, so the canonical text is supplied above on their behalf. The Apache-2.0 text carries no per-holder copyright line, so this is exact rather than approximate.
 
 - `asn1-rs-impl` 0.2.0 — MIT/Apache-2.0
+- `blake3` 1.8.9 — CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception
 - `bytecount` 0.6.9 — Apache-2.0/MIT
 - `cms` 0.2.3 — Apache-2.0 OR MIT
 - `delegate` 0.13.5 — MIT OR Apache-2.0
@@ -2541,9 +2575,37 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
+### License text 27e0387973d6b850
+
+Applies to: `blake2b_simd`
+
+```
+MIT License
+
+Copyright (c) 2018 Jack O'Connor
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ### License text 29953405eaa3dcc4
 
-Applies to: `uu_basename`, `uu_cat`, `uu_chmod`, `uu_cp`, `uu_cut`, `uu_date`, `uu_dirname`, `uu_echo`, `uu_env`, `uu_false`, `uu_head`, `uu_hostname`, and 31 more
+Applies to: `uu_base32`, `uu_base64`, `uu_basename`, `uu_cat`, `uu_checksum_common`, `uu_chmod`, `uu_cksum`, `uu_comm`, `uu_cp`, `uu_cut`, `uu_date`, `uu_dd`, and 50 more
 
 ```
 Copyright (c) uutils developers
@@ -5282,7 +5344,7 @@ Applies to: `fluent`, `fluent-bundle`, `fluent-syntax`, `intl-memoizer`
 
 ### License text 62c7a1e35f564068
 
-Applies to: `allocator-api2`, `anyhow`, `async-trait`, `bon`, `bon-macros`, `color-print`, `color-print-proc-macro`, `indenter`, `inherent`, `itoa`, `libc`, `normalize-path`, and 21 more
+Applies to: `allocator-api2`, `anyhow`, `async-trait`, `bon`, `bon-macros`, `color-print`, `color-print-proc-macro`, `constant_time_eq`, `constant_time_eq`, `indenter`, `inherent`, `itoa`, and 23 more
 
 ```
                               Apache License
@@ -5772,6 +5834,34 @@ distributed under the License is distributed on an "AS IS" BASIS,
 WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 See the License for the specific language governing permissions and
 limitations under the License.
+```
+
+### License text 6ac8711fb340c62c
+
+Applies to: `spin`
+
+```
+The MIT License (MIT)
+
+Copyright (c) 2014 Mathijs van de Nes
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 ```
 
 ### License text 6df43f6f4b5d4587
@@ -8872,7 +8962,7 @@ END OF TERMS AND CONDITIONS
 
 ### License text 9d185ac6703c4b04
 
-Applies to: `zerocopy`
+Applies to: `zerocopy`, `zerocopy-derive`
 
 ```
                                  Apache License
@@ -9756,9 +9846,192 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ```
 
+### License text a6cba85bc92e0cff
+
+Applies to: `half`
+
+```
+                                 Apache License
+                           Version 2.0, January 2004
+                        http://www.apache.org/licenses/
+
+   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+
+   1. Definitions.
+
+      "License" shall mean the terms and conditions for use, reproduction,
+      and distribution as defined by Sections 1 through 9 of this document.
+
+      "Licensor" shall mean the copyright owner or entity authorized by
+      the copyright owner that is granting the License.
+
+      "Legal Entity" shall mean the union of the acting entity and all
+      other entities that control, are controlled by, or are under common
+      control with that entity. For the purposes of this definition,
+      "control" means (i) the power, direct or indirect, to cause the
+      direction or management of such entity, whether by contract or
+      otherwise, or (ii) ownership of fifty percent (50%) or more of the
+      outstanding shares, or (iii) beneficial ownership of such entity.
+
+      "You" (or "Your") shall mean an individual or Legal Entity
+      exercising permissions granted by this License.
+
+      "Source" form shall mean the preferred form for making modifications,
+      including but not limited to software source code, documentation
+      source, and configuration files.
+
+      "Object" form shall mean any form resulting from mechanical
+      transformation or translation of a Source form, including but
+      not limited to compiled object code, generated documentation,
+      and conversions to other media types.
+
+      "Work" shall mean the work of authorship, whether in Source or
+      Object form, made available under the License, as indicated by a
+      copyright notice that is included in or attached to the work
+      (an example is provided in the Appendix below).
+
+      "Derivative Works" shall mean any work, whether in Source or Object
+      form, that is based on (or derived from) the Work and for which the
+      editorial revisions, annotations, elaborations, or other modifications
+      represent, as a whole, an original work of authorship. For the purposes
+      of this License, Derivative Works shall not include works that remain
+      separable from, or merely link (or bind by name) to the interfaces of,
+      the Work and Derivative Works thereof.
+
+      "Contribution" shall mean any work of authorship, including
+      the original version of the Work and any modifications or additions
+      to that Work or Derivative Works thereof, that is intentionally
+      submitted to Licensor for inclusion in the Work by the copyright owner
+      or by an individual or Legal Entity authorized to submit on behalf of
+      the copyright owner. For the purposes of this definition, "submitted"
+      means any form of electronic, verbal, or written communication sent
+      to the Licensor or its representatives, including but not limited to
+      communication on electronic mailing lists, source code control systems,
+      and issue tracking systems that are managed by, or on behalf of, the
+      Licensor for the purpose of discussing and improving the Work, but
+      excluding communication that is conspicuously marked or otherwise
+      designated in writing by the copyright owner as "Not a Contribution."
+
+      "Contributor" shall mean Licensor and any individual or Legal Entity
+      on behalf of whom a Contribution has been received by Licensor and
+      subsequently incorporated within the Work.
+
+   2. Grant of Copyright License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      copyright license to reproduce, prepare Derivative Works of,
+      publicly display, publicly perform, sublicense, and distribute the
+      Work and such Derivative Works in Source or Object form.
+
+   3. Grant of Patent License. Subject to the terms and conditions of
+      this License, each Contributor hereby grants to You a perpetual,
+      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
+      (except as stated in this section) patent license to make, have made,
+      use, offer to sell, sell, import, and otherwise transfer the Work,
+      where such license applies only to those patent claims licensable
+      by such Contributor that are necessarily infringed by their
+      Contribution(s) alone or by combination of their Contribution(s)
+      with the Work to which such Contribution(s) was submitted. If You
+      institute patent litigation against any entity (including a
+      cross-claim or counterclaim in a lawsuit) alleging that the Work
+      or a Contribution incorporated within the Work constitutes direct
+      or contributory patent infringement, then any patent licenses
+      granted to You under this License for that Work shall terminate
+      as of the date such litigation is filed.
+
+   4. Redistribution. You may reproduce and distribute copies of the
+      Work or Derivative Works thereof in any medium, with or without
+      modifications, and in Source or Object form, provided that You
+      meet the following conditions:
+
+      (a) You must give any other recipients of the Work or
+          Derivative Works a copy of this License; and
+
+      (b) You must cause any modified files to carry prominent notices
+          stating that You changed the files; and
+
+      (c) You must retain, in the Source form of any Derivative Works
+          that You distribute, all copyright, patent, trademark, and
+          attribution notices from the Source form of the Work,
+          excluding those notices that do not pertain to any part of
+          the Derivative Works; and
+
+      (d) If the Work includes a "NOTICE" text file as part of its
+          distribution, then any Derivative Works that You distribute must
+          include a readable copy of the attribution notices contained
+          within such NOTICE file, excluding those notices that do not
+          pertain to any part of the Derivative Works, in at least one
+          of the following places: within a NOTICE text file distributed
+          as part of the Derivative Works; within the Source form or
+          documentation, if provided along with the Derivative Works; or,
+          within a display generated by the Derivative Works, if and
+          wherever such third-party notices normally appear. The contents
+          of the NOTICE file are for informational purposes only and
+          do not modify the License. You may add Your own attribution
+          notices within Derivative Works that You distribute, alongside
+          or as an addendum to the NOTICE text from the Work, provided
+          that such additional attribution notices cannot be construed
+          as modifying the License.
+
+      You may add Your own copyright statement to Your modifications and
+      may provide additional or different license terms and conditions
+      for use, reproduction, or distribution of Your modifications, or
+      for any such Derivative Works as a whole, provided Your use,
+      reproduction, and distribution of the Work otherwise complies with
+      the conditions stated in this License.
+
+   5. Submission of Contributions. Unless You explicitly state otherwise,
+      any Contribution intentionally submitted for inclusion in the Work
+      by You to the Licensor shall be under the terms and conditions of
+      this License, without any additional terms or conditions.
+      Notwithstanding the above, nothing herein shall supersede or modify
+      the terms of any separate license agreement you may have executed
+      with Licensor regarding such Contributions.
+
+   6. Trademarks. This License does not grant permission to use the trade
+      names, trademarks, service marks, or product names of the Licensor,
+      except as required for reasonable and customary use in describing the
+      origin of the Work and reproducing the content of the NOTICE file.
+
+   7. Disclaimer of Warranty. Unless required by applicable law or
+      agreed to in writing, Licensor provides the Work (and each
+      Contributor provides its Contributions) on an "AS IS" BASIS,
+      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
+      implied, including, without limitation, any warranties or conditions
+      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
+      PARTICULAR PURPOSE. You are solely responsible for determining the
+      appropriateness of using or redistributing the Work and assume any
+      risks associated with Your exercise of permissions under this License.
+
+   8. Limitation of Liability. In no event and under no legal theory,
+      whether in tort (including negligence), contract, or otherwise,
+      unless required by applicable law (such as deliberate and grossly
+      negligent acts) or agreed to in writing, shall any Contributor be
+      liable to You for damages, including any direct, indirect, special,
+      incidental, or consequential damages of any character arising as a
+      result of this License or out of the use or inability to use the
+      Work (including but not limited to damages for loss of goodwill,
+      work stoppage, computer failure or malfunction, or any and all
+      other commercial damages or losses), even if such Contributor
+      has been advised of the possibility of such damages.
+
+   9. Accepting Warranty or Additional Liability. While redistributing
+      the Work or Derivative Works thereof, You may choose to offer,
+      and charge a fee for, acceptance of support, warranty, indemnity,
+      or other liability obligations and/or rights consistent with this
+      License. However, in accepting such obligations, You may act only
+      on Your own behalf and on Your sole responsibility, not on behalf
+      of any other Contributor, and only if You agree to indemnify,
+      defend, and hold each Contributor harmless for any liability
+      incurred by, or claims asserted against, such Contributor by reason
+      of your accepting any such warranty or additional liability.
+
+   END OF TERMS AND CONDITIONS
+```
+
 ### License text a9040321c3712d8f
 
-Applies to: `aes`, `aes-gcm`, `argon2`, `base16ct`, `base64ct`, `blake2`, `block-buffer`, `block-buffer`, `block-padding`, `blowfish`, `cbc`, `chacha20`, and 60 more
+Applies to: `aes`, `aes-gcm`, `argon2`, `base16ct`, `base64ct`, `blake2`, `block-buffer`, `block-buffer`, `block-padding`, `blowfish`, `cbc`, `chacha20`, and 63 more
 
 ```
                               Apache License
@@ -11166,7 +11439,7 @@ limitations under the License.
 
 ### License text b68ad1a3367b8254
 
-Applies to: `data-encoding`
+Applies to: `data-encoding`, `data-encoding-macro`, `data-encoding-macro-internal`
 
 ```
 The MIT License (MIT)
@@ -11255,7 +11528,7 @@ DEALINGS IN THE SOFTWARE.
 
 ### License text c6596eb7be8581c1
 
-Applies to: `anstream`, `anstyle`, `anstyle-parse`, `anstyle-query`, `asn1-rs-impl`, `bytecount`, `clap`, `clap_builder`, `clap_lex`, `cms`, `colorchoice`, `crc32fast`, and 32 more
+Applies to: `anstream`, `anstyle`, `anstyle-parse`, `anstyle-query`, `asn1-rs-impl`, `blake3`, `bytecount`, `clap`, `clap_builder`, `clap_lex`, `cms`, `colorchoice`, and 33 more
 
 ```
                                  Apache License
@@ -11463,7 +11736,7 @@ Applies to: `anstream`, `anstyle`, `anstyle-parse`, `anstyle-query`, `asn1-rs-im
 
 ### License text c71d239df91726fc
 
-Applies to: `command-fds`, `crypto-primes`, `lscolors`, `russh-sftp`, `self_cell`
+Applies to: `command-fds`, `crc-fast`, `crypto-primes`, `lscolors`, `russh-sftp`, `self_cell`, `z85`
 
 ```
                                  Apache License

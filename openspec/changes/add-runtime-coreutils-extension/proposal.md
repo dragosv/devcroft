@@ -13,9 +13,18 @@ there has to declare `coreutils` to get one of them. That is the declaration
 
 These names come from the same upstream, at the same pinned version, through
 the same `uucore::bin!` wrapper as the floor. Adding them doesn't add a new
-kind of component or process model. Each `uu_*` crate is MIT. Whether their
-dependencies bring in a licence the build doesn't ship yet is measured in task
-0.1, before the decision.
+kind of component or process model. Each `uu_*` crate is MIT. Adding all
+18 crates adds 34 transitive dependencies (`566` -> `600` in
+`THIRD-PARTY-LICENSES.md`, `128` -> `131` distinct texts), and the 17 crates
+admitted after Task 3.1 add 33 dependencies (`566` -> `599`), all permissive
+(`MIT`, `Apache-2.0`, `CC0-1.0`, `MIT-0`, `BSD-2-Clause`, plus vendored MIT text
+for `blake2b_simd 1.0.5` in `scripts/license-texts/blake2b_simd.txt`), with no
+copyleft dependency.
+
+**Task 3.1 outcome (2026-12-07):** 17 candidates admitted (`expr nproc base64 od
+du install paste comm fold dd truncate printenv whoami kill sha256sum md5sum
+cksum`, generation `4`, base names revision `2`); `timeout` rejected per D4
+Task 2.3 after failing Topology 2 session-cancellation cleanup on macOS arm64.
 
 ## What Changes
 

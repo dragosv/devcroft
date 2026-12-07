@@ -29,7 +29,7 @@ pub mod sh;
 /// rules, and anything later added to the runtime — not the devcroft
 /// release. A project pins it with `[runtime] generation`, and a binary
 /// whose generation differs refuses that project at `up`.
-pub const GENERATION: u32 = 3;
+pub const GENERATION: u32 = 4;
 
 /// The runtime directory's name under a sandbox's artifact directory
 /// (`<project>/.devcroft/<name>/runtime/`).
@@ -57,25 +57,86 @@ pub fn materialize(artifact_dir: &std::path::Path, exe: &std::path::Path) -> std
 
 /// Revision of [`BASE_NAMES`]. Bumped whenever the list changes, so a
 /// record written under an older list is recognisable as such.
-pub const BASE_NAMES_REVISION: u32 = 1;
+pub const BASE_NAMES_REVISION: u32 = 2;
 
 /// The base names: the POSIX shell, the coreutils floor measured for
-/// `add-own-userland`, and the userland families an environment commonly
-/// supplies and scripts call by absolute path.
+/// `add-own-userland`, the extension applets (`add-runtime-coreutils-extension`),
+/// and the userland families an environment commonly supplies and scripts call
+/// by absolute path.
 ///
 /// Deliberately about *userland*, not about what a runtime ships: a name a
 /// future devcroft runtime lacks still belongs here when environments
 /// supply it, because a script calling `/bin/awk` is asking the same
 /// question either way.
 pub const BASE_NAMES: &[&str] = &[
-    "sh", "env", // the two every script needs by absolute path
+    "sh",
+    "env", // the two every script needs by absolute path
     // coreutils floor
-    "ls", "cat", "cp", "mv", "rm", "mkdir", "rmdir", "ln", "touch", "head", "tail", "wc", "sort",
-    "uniq", "cut", "tr", "echo", "printf", "test", "pwd", "true", "false", "seq", "basename",
-    "dirname", "readlink", "realpath", "stat", "chmod", "mktemp", "tee", "date", "id", "uname",
-    "hostname", "yes", "sleep", "nohup",
+    "ls",
+    "cat",
+    "cp",
+    "mv",
+    "rm",
+    "mkdir",
+    "rmdir",
+    "ln",
+    "touch",
+    "head",
+    "tail",
+    "wc",
+    "sort",
+    "uniq",
+    "cut",
+    "tr",
+    "echo",
+    "printf",
+    "test",
+    "pwd",
+    "true",
+    "false",
+    "seq",
+    "basename",
+    "dirname",
+    "readlink",
+    "realpath",
+    "stat",
+    "chmod",
+    "mktemp",
+    "tee",
+    "date",
+    "id",
+    "uname",
+    "hostname",
+    "yes",
+    "sleep",
+    "nohup",
+    // coreutils extension (17 admitted; `timeout` rejected in Task 3.1)
+    "expr",
+    "nproc",
+    "base64",
+    "od",
+    "du",
+    "install",
+    "paste",
+    "comm",
+    "fold",
+    "dd",
+    "truncate",
+    "printenv",
+    "whoami",
+    "kill",
+    "sha256sum",
+    "md5sum",
+    "cksum",
     // userland families environments commonly supply
-    "grep", "sed", "awk", "find", "xargs", "diff", "tar", "gzip",
+    "grep",
+    "sed",
+    "awk",
+    "find",
+    "xargs",
+    "diff",
+    "tar",
+    "gzip",
 ];
 
 /// The absolute paths `name` is looked up at, in the order a script is

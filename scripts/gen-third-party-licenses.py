@@ -55,6 +55,7 @@ SUPPLIED = {
     ("objc2", "0.6.5"): "objc2.txt",
     ("objc2-encode", "4.1.0"): "objc2.txt",
     ("block2", "0.6.2"): "objc2.txt",
+    ("blake2b_simd", "1.0.5"): "blake2b_simd.txt",
 }
 
 # Some texts are byte-identical across hundreds of crates (the Apache-2.0

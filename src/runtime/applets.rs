@@ -53,6 +53,32 @@ macro_rules! applets {
     };
 }
 
+/// Number of coreutils floor applets from `add-own-userland`.
+pub const FLOOR_COUNT: usize = 39;
+
+/// The 17 extension applets admitted in `add-runtime-coreutils-extension`
+/// (`timeout` rejected per Task 2.3/3.1), listed in [`super::BASE_NAMES`]
+/// order.
+pub const EXTENSION_NAMES: &[&str] = &[
+    "expr",
+    "nproc",
+    "base64",
+    "od",
+    "du",
+    "install",
+    "paste",
+    "comm",
+    "fold",
+    "dd",
+    "truncate",
+    "printenv",
+    "whoami",
+    "kill",
+    "sha256sum",
+    "md5sum",
+    "cksum",
+];
+
 applets![
     (a_env, uu_env, "env"),
     (a_ls, uu_ls, "ls"),
@@ -93,6 +119,24 @@ applets![
     (a_yes, uu_yes, "yes"),
     (a_sleep, uu_sleep, "sleep"),
     (a_nohup, uu_nohup, "nohup"),
+    // `add-runtime-coreutils-extension` admitted applets (`timeout` rejected)
+    (a_expr, uu_expr, "expr"),
+    (a_nproc, uu_nproc, "nproc"),
+    (a_base64, uu_base64, "base64"),
+    (a_od, uu_od, "od"),
+    (a_du, uu_du, "du"),
+    (a_install, uu_install, "install"),
+    (a_paste, uu_paste, "paste"),
+    (a_comm, uu_comm, "comm"),
+    (a_fold, uu_fold, "fold"),
+    (a_dd, uu_dd, "dd"),
+    (a_truncate, uu_truncate, "truncate"),
+    (a_printenv, uu_printenv, "printenv"),
+    (a_whoami, uu_whoami, "whoami"),
+    (a_kill, uu_kill, "kill"),
+    (a_sha256sum, uu_sha256sum, "sha256sum"),
+    (a_md5sum, uu_md5sum, "md5sum"),
+    (a_cksum, uu_cksum, "cksum"),
 ];
 
 /// The applet `name` names, if the runtime has one.
@@ -149,7 +193,9 @@ mod tests {
             .collect();
         let inventory: Vec<&str> = INVENTORY.iter().map(|a| a.name).collect();
         assert_eq!(floor, inventory, "inventory order follows BASE_NAMES");
-        assert_eq!(INVENTORY.len(), 39);
+        assert_eq!(INVENTORY.len(), FLOOR_COUNT + EXTENSION_NAMES.len());
+        let expected_ext: Vec<&str> = INVENTORY[FLOOR_COUNT..].iter().map(|a| a.name).collect();
+        assert_eq!(expected_ext, EXTENSION_NAMES);
         for a in INVENTORY {
             assert_eq!(a.krate, format!("uu_{}", a.name));
         }

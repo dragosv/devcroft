@@ -545,14 +545,19 @@ user's uid and gid. Processes without the library use the host's user database.
 
 Where a sandbox's environment supplies no coreutils (a flox, devenv, mise or
 pixi project that does not declare them), its `ls`, `cat`, `env` and the rest
-of the coreutils floor come from devcroft's runtime: [uutils
+of the 39-name coreutils floor and generation 4's 17-name extension (`expr
+nproc base64 od du install paste comm fold dd truncate printenv whoami kill
+sha256sum md5sum cksum`) come from devcroft's runtime: [uutils
 coreutils](https://github.com/uutils/coreutils) 0.13.0, linked into the
 `devcroft` binary ([base-runtime.md](base-runtime.md)). uutils aims at GNU
 compatibility and does not reach it on every option, so a script tuned to
-GNU behaviour can differ there. A project that wants GNU declares `coreutils`
-in its environment, and its executables come first on `PATH`. nix and devbox
-sandboxes get GNU from stdenv and never meet the runtime's versions of those
-names.
+GNU behaviour can differ there (see [base-runtime.md](base-runtime.md) for
+published differences). `timeout` is not in the extension: cancelling a session
+where a waiting shell wraps `timeout` leaves descendants alive in `timeout`'s
+separate process group (`docs/decisions.md`). A project that wants GNU or
+`timeout` declares `coreutils` in its environment, and its executables come
+first on `PATH`. nix and devbox sandboxes get GNU from stdenv and never meet
+the runtime's versions of those names.
 
 The runtime carries no `grep`, `sed`, `find`, `xargs`, `diff`, `awk`, `tar` or
 `gzip`. uutils publishes `findutils`, `diffutils`, `grep` and `sed` crates;
@@ -565,7 +570,7 @@ or not at all, which is why every `devenv-<agent>-sample` still declares
 ## The runtime's `sh` is brush, and is not a complete POSIX shell
 
 It is `sh` only where an environment has no shell (mise and pixi projects that
-install none). Runtime generation 3 embeds `brush-core` 0.6.0 (brush 0.5.0).
+install none). Runtime generations 3 and 4 embed `brush-core` 0.6.0 (brush 0.5.0).
 Measured on macOS arm64, 2026-12-03, as `sh` through devcroft's multicall,
 against `/bin/sh`:
 
@@ -584,7 +589,10 @@ empty fields, `printf` with arguments its format does not use ends, and
 
 Add a shell to the environment to use that instead (pixi: `pixi add bash`).
 `#!/bin/bash` fails where the environment has no bash; nothing else answers
-for it.
+for it. Generation 4's `kill` applet only serves callers that `exec` `kill`
+(`xargs kill`, Makefiles, `/bin/kill`, `env kill`); it does not change brush's
+`kill` shell builtin, which still shadows it inside `sh` and keeps the
+published `kill PID` / `kill -0 PID` behaviour above.
 
 Three things about this measurement are still open (review of 2026-11-25):
 
