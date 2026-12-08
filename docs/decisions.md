@@ -347,90 +347,101 @@ drawn from them — that the vocabulary was fully covered — was too
 confident. The refusal path is load-bearing today, not a guard against
 hypothetical future plugins.
 
-### Built: mise (sixth provider, artifact tier, one qualified profile)
+### Built: mise (sixth provider, artifact tier, confined materialization)
 
 **Property that fails:** criterion 3 for closure purposes. Tools are prebuilt
-and link against the host's libc, so the guarantee is the artifact tier, and
-`up` and `status` say so. Every host file a tool needs is a rendered grant
-with origin `provider:mise`. None is inherited from the baseline.
+or built from locked recipes and link against the host's libc, so the
+guarantee is the artifact tier (with per-tool `pin: bytes` vs `pin: version`
+reported by `up`, `status` and `policy --render`). Every host file a tool needs
+is a rendered grant with origin `provider:mise`. None is inherited from the
+baseline.
 
-**What was admitted, and why so little.** Group 0 of `add-mise-provider`
-measured each candidate backend with a sentinel archive whose executables
-write a marker when run (`openspec/changes/add-mise-provider/evidence/`).
-The core Node, Go and Python backends run the binary they just downloaded,
-on the host, during `mise install`, and no setting turns that off. A locked
-checksum says the bytes are the ones the project chose, not that they are
-safe to execute outside the sandbox, so those backends are refused. The
-`http:` backend ran nothing it downloaded. It restored upstream Node and Go
-from a generated lock on macOS ARM64 and Linux ARM64 and left the inputs
-byte-identical, and a real build passed in the narrow sandbox. GitHub, aqua
-and conda passed the synthetic sentinel but have no real runtime
-qualification, so they stay unadmitted. x64 and musl produced lock evidence
-only, so they are refused rather than extrapolated.
+**How `add-confined-materialization` lifted the initial `http:`-only limit:**
+Group 0 of `add-mise-provider` originally kept core backends (`node`, `go`,
+`python`), `aqua:`, `github:`, `conda:`, `npm:`, `cargo:` and `postinstall`
+refused because `mise install` ran on the host and executed downloaded binaries
+(`openspec/changes/add-mise-provider/evidence/`). Under `ADAPTER = "mise-confined-2"`,
+devcroft now runs both `mise install --locked` and `mise env --json` inside the
+confined `__materialize` sandbox (`policy.for_materialization()`): it can write
+only the object being built, reaches only the lock's and backend's HTTPS hosts
+with empty `HOME`, reads no caller credentials, and never exposes downloaded
+executables outside the boundary. All backends, bare registry names, verified
+lock sidecars (`.mise/locks`), `postinstall` and safe `install_env` options are
+admitted; tools whose lock omits a target URL/checksum are pinned as
+`pin: version` with a single `up` warning. x64 and musl remain refused pending
+their runtime qualification rows.
 
-**What devcroft does instead of trusting mise with the project:**
-- mise is handed a derived, tools-only definition, under an environment
-  devcroft builds from an allowlist, with an empty `HOME`. Every other
-  project-level configuration location mise would load is refused by path.
-  `[hooks]`, `[plugins]`, aliases and any `[settings]` key outside a small
-  allowlist are refused by key.
+**What devcroft still keeps confined or excluded:**
+- Host-side `mise` runs only `--version`. `mise` is handed a derived `[tools]`
+  definition beside byte copies of `mise.lock` and verified sidecars; every
+  other project configuration location (`conf.d`, `.tool-versions`, local
+  overrides), `[hooks]`, `[plugins]`, aliases, unsafe `install_env`
+  (credentials, TLS overrides, external host paths) and non-allowed
+  `[settings]` keys are refused by name.
 - `[env]` never reaches mise. devcroft renders the admitted directives into
   an activation script that runs in confined provisioning, anchored at the
   project root. Every other template or directive is refused.
-- Objects are immutable, shared by recipe and referenced by each sandbox's
-  `Meta`. `rm` reclaims the unreferenced ones under a store lock that every
-  `up` holds shared.
-- The shell is the environment's, or devcroft's runtime's; the host's is
-  never granted (`embed-brush-runtime`), nor is `/usr/bin`,
-  so criterion 5 is tested rather than assumed: a host `cc`, `gcc`, `ld` or
-  `git` does not run inside (`tests/mise_provider_e2e.rs`).
+- Objects are immutable, read-only once sealed (`artifacts::seal`), shared by
+  recipe and referenced by each sandbox's `Meta`. `rm` reclaims unreferenced
+  objects under a store lock held shared by every `up`.
+- The shell is the environment's, or devcroft's runtime shell
+  (`add-own-userland` / `embed-brush-runtime`); the host's `/bin/sh` and
+  `/usr/bin` are never granted (`tests/mise_provider_e2e.rs`), and
+  `mise::diagnose` reflects that contract.
+- A brokered host for `mise` is refused by name: `mise` does not send the
+  proxy's session token header on plain archive downloads.
 
-**Revisit if** a backend's install step stops executing what it downloaded,
-or becomes switchable off, or if materialization can run confined: that is
-the recorded way to admit the core backends. Also revisit when another
-target gets a real runtime row.
+**Revisit** target restrictions when x64/musl qualification rows pass, and
+revisit brokered `mise` downloads once `mise` supports token-authenticated
+mirror endpoints consistently across backends.
 
-### Built: pixi (seventh provider, artifact tier, Conda-only)
+### Built: pixi (seventh provider, artifact tier, confined materialization)
 
 **Property that fails:** criterion 3 for closure purposes, as for mise.
 Packages link against the host's loader and libc, so the guarantee is the
-artifact tier, and every host file is a rendered `provider:pixi` grant.
+artifact tier (per-package `pin: bytes` vs `pin: version` for in-tree/VCS PyPI
+dependencies), and every host file is a rendered `provider:pixi` grant (plus
+opt-in `host:macos-sdk (no-exec)` when `[env.pixi] macos_sdk` is enabled on
+macOS).
 
-**What Group 0 measured** (`add-pixi-provider`, pixi 0.84.2, osx-arm64 and
-linux-aarch64, `openspec/changes/add-pixi-provider/evidence/`):
+**What Group 0 measured and how `add-confined-materialization` expanded it**
+(`add-pixi-provider`, pixi 0.84.2, osx-arm64 and linux-aarch64,
+`openspec/changes/add-pixi-provider/evidence/`):
 
-- **Inert host-side steps, with Conda alone.** `pixi lock`,
-  `pixi install --locked` and the *text* form of `shell-hook` ran no package
-  `activate.d`, no post-link script and no project activation script. The
-  JSON form ran them all, so it is never used.
-- **PyPI is refused.** Installing a PyPI wheel ran the environment's own
-  `python` on the host (uv's interpreter query) before installing anything,
-  so PyPI dependencies are refused (owner, 2026-11-22). The way to lift that
-  is confined materialization, a change of its own.
-- **The keychain is not hidden by `HOME`.** The macOS binary links the Apple
-  keychain store, and rattler consults it whatever `$HOME` says. So lock URLs
-  are restricted to `conda.anaconda.org` and `repo.prefix.dev` (owner,
-  2026-11-22), which makes "no caller credential is used" true by
-  construction rather than by environment.
+- **Inert activation, confined install (`ADAPTER = "pixi-confined-1"`).**
+  Host-side `pixi` runs only `--version`. Both `pixi install --locked` and
+  text `pixi shell-hook` run inside the confined `__materialize` sandbox with
+  macOS keychain services denied and an empty `HOME`. Confined execution
+  admitted Conda `run-post-link-scripts`, hashed HTTPS PyPI wheels and sdists,
+  `git+https` VCS packages, in-tree/editable dependencies and the default
+  `pixi init --format pyproject` layout (projects with in-tree dependencies
+  key the object to the canonical project root and mount its top-level entries
+  into staging only for the build).
+- **Any HTTPS channel and brokered Conda channels.** With macOS keychain
+  access denied inside `__materialize` (`KeychainDenial::All`), the two-host
+  Conda allowlist was lifted: any HTTPS Conda or PyPI host without userinfo or
+  fragments is admitted, and Conda channels needing `[[credentials.broker]]`
+  (`header = "authorization"`, no placeholder) route through `mirrors` and
+  rattler's auth file via `nono-proxy`. Brokered PyPI indices stay refused by
+  name until measured.
 - **Pixi composes activation in an order nobody would guess.** A
   target-level activation *replaces* the plain one. So devcroft keeps the
   scripts in the staged manifest and rewrites one path prefix rather than
   reimplementing the composition. Pixi drops a missing script from the text,
   so the staging copy carries a placeholder for each script that exists.
-- **Completeness was tested, not claimed.** numpy runs, and a Go build and a
-  C build with conda-forge's `gcc` (Linux; macOS needs the host SDK) pass
-  with the host's `cc`, `gcc`, `ld` and `git` refused. Only the shell and the
-  glibc family are granted from the host.
+- **Completeness was tested, not claimed.** numpy runs, a Go build and
+  pyproject editable layouts pass with host `cc`, `gcc`, `ld` and `git` refused
+  (`tests/pixi_provider_e2e.rs`); macOS native links can additionally opt into
+  `[env.pixi] macos_sdk` (`add-pixi-macos-sdkroot`).
 - **tk's needs are warned about, not granted.** Every conda-forge Python
   brings tk, whose `wish` needs `libX11` on Linux. It is named in one warning
   and not granted (owner, 2026-11-22), rather than refusing every Python
   environment. On macOS the frameworks it needs are already in the baseline
   (`/System/Library`), so there is nothing to warn about.
 
-**Revisit if** PyPI installation can run confined, or uv can be told an
-interpreter's tags without running it. Also revisit when another target gets
-a real runtime row, or when a channel with credentials is needed: that is a
-credential-handling design, not a configuration flag.
+**Revisit** target restrictions when x64/musl qualification rows pass, and
+brokered PyPI indices when pip/uv auth routing under confined materialization
+is measured.
 
 ### Rejected: `host` / `none` passthrough
 

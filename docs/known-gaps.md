@@ -1170,26 +1170,31 @@ bundle outside the view (now granted, origin `trust-store`), and no `sh` on
 `PATH` and a `SHELL` naming a host path (devcroft's resolved shell now ends
 `PATH` and is `SHELL`).
 
-## mise: one narrow profile, and what it leaves out
+## mise: confined materialization, and what remains outside it
 
-`env.provider = "mise"` works for one qualified profile:
+`env.provider = "mise"` installs via confined materialization (`__materialize`)
+and covers every backend in `mise.lock`:
 
-- **Tools:** literal HTTPS `http:` tools only.
-- **Lock:** a `mise.lock` carrying a URL and SHA-256 for the platform.
-- **Hosts:** native ARM64 only, macOS or glibc Linux.
+- **Tools & options:** `http:`, `aqua:`, `github:`, `core:*`, `npm:`, `cargo:`,
+  `pipx:`, `conda:`, bare registry names, lock sidecars (`.mise/locks`),
+  `postinstall` and safe `install_env`.
+- **Lock:** `mise.lock` (v2–v4) matching each requested tool, using HTTPS URLs
+  without userinfo or fragments and checksums where recorded.
+- **Hosts:** native ARM64 only (`macos-arm64` or glibc `linux-arm64`).
 
-Everything outside it is refused by name rather than approximated.
+What remains refused or limited:
 
-- **Most of mise's backends are refused.** `node = "24"` and the other
-  core backends execute the downloaded binary on the host during
-  installation (measured). GitHub, aqua, conda and the plugin backends are
-  unqualified. A project has to spell each tool as `http:<name>` with its
-  URL.
-- **x64 and musl hosts are refused.** Their locks were measured, but their
-  runtimes were not.
-- **No host userland.** A sandbox has what `[tools]` declares plus a shell.
-  On Linux there is no `grep` or `sed` unless a tool provides one. macOS
-  grants `/bin` for the shell.
+- **x64 and musl hosts are refused** pending their runtime qualification rows.
+- **`version`-pinned tools depend on upstream resolvers for transitive deps:**
+  tools whose `mise.lock` entry records only a version (`pin: version`, such as
+  `npm:`/`cargo:`/some `core:` shapes) warn at `up` and reuse the sealed
+  object until the lock changes or `devcroft up --recreate`.
+- **No brokered downloads for mise yet.** A lock naming a host configured in
+  `[[credentials.broker]]` is refused by name (`mise` does not attach the
+  proxy token header to archive fetches).
+- **No host userland.** A sandbox has `[tools]`, devcroft's embedded runtime
+  userland (`runtime:gen-5`), and the environment's or runtime shell. `/usr/bin`
+  is never granted.
 - **`mise run` is unavailable inside.** The host mise binary and its task
   runner are not granted, so `[tasks]` is carried nowhere. Run the command
   directly. `doctor` says so.
@@ -1198,35 +1203,36 @@ Everything outside it is refused by name rather than approximated.
   directives and non-dotenv files are refused.
 - **No services yet.** `[daemons]` is refused until `add-mise-daemons`.
 - **No fleet.** A fleet agent on a mise project is refused.
-- **Installation needs the host network at `up`**, like every provider's
-  provisioning. A rate-limited or authenticated download fails, and no
-  token is forwarded.
 
-## pixi: Conda-only, and what that leaves out
+## pixi: confined materialization, and what that leaves out
 
-`env.provider = "pixi"` works for one qualified profile:
+`env.provider = "pixi"` installs via confined materialization (`__materialize`)
+on native ARM64 (`macos-arm64` or glibc `linux-arm64`):
 
-- **Lock:** a `pixi.lock` in format 7.
-- **Packages:** binary conda packages from `conda.anaconda.org` or
-  `repo.prefix.dev`.
-- **Hosts:** native ARM64 only, macOS or glibc Linux.
+- **Lock:** `pixi.lock` in format 7.
+- **Packages:** Conda packages (including `run-post-link-scripts`) from any
+  HTTPS host, hashed HTTPS PyPI wheels and sdists, `git+https` VCS packages,
+  and in-tree/editable dependencies (including `pixi init --format pyproject`).
+- **Authenticated Conda channels:** supported via `[[credentials.broker]]`
+  (`header = "authorization"`, no placeholder); macOS keychain services are
+  denied during `__materialize`.
 
-- **No PyPI.** Installing a PyPI package runs the environment's interpreter
-  on the host (measured), so every `pypi:` lock entry is refused. That
-  includes the default `pixi init --format pyproject` layout, which installs
-  the project itself as an editable package.
-- **No private or authenticated channels.** Any other package host is
-  refused, because the macOS pixi binary would otherwise present a credential
-  from the user's keychain.
+What remains refused or limited:
+
+- **x64 and musl hosts are refused** pending runtime qualification rows.
+- **`version`-pinned in-tree/VCS dependencies:** objects with in-tree editable
+  dependencies key to the canonical project root and carry `pin: version`.
+- **Brokered PyPI indices are refused by name** until pip/uv header routing is
+  measured under `__materialize`.
 - **No `pixi run`.** The host's pixi is not granted, and tasks are not
   carried. Run the command directly.
 - **A dlopen'd library may be missing on Linux.** The host inventory is the
-  shell plus the glibc family. Anything an environment needs beyond it is
-  named in one `up` warning and not granted; tkinter's `libX11` is the common
-  case. On macOS the baseline already grants `/usr/lib` and `/System/Library`,
-  which covers what conda-forge binaries link.
-- **No C link on macOS.** conda-forge's clang needs the host SDK, the gap
-  above. Linux builds with the environment's own `gcc` and sysroot.
+  glibc family and any environment shell. Anything an environment needs beyond
+  it is named in one `up` warning and not granted; tkinter's `libX11` is the
+  common case. On macOS the baseline already grants `/usr/lib` and
+  `/System/Library`, which covers what conda-forge binaries link.
+- **Native macOS C/Rust links need opt-in SDK headers:** set
+  `[env.pixi] macos_sdk = true | "<ver>"` on macOS (`host:macos-sdk (no-exec)`).
 - **No fleet, no services.** A fleet agent on a pixi project is refused, and
   pixi has no service concept.
 

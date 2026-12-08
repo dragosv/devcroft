@@ -18,6 +18,8 @@ missing Pixi prerequisite SHALL be distinguished from an unknown provider.
 - **THEN** `doctor` names the prerequisite and `up` fails at layer `provider`, exit code 3
 
 ### Requirement: Pixi reports guarantee, selection and support scope
+*(Amended by `add-confined-materialization`: `status`, `policy --render` and `doctor` reflect confined materialization, admitted PyPI/editable/post-link/HTTPS-channel shapes, and per-package `bytes`/`version` pin levels.)*
+
 `up` and `status` SHALL identify the selected Pixi environment and the
 artifact tier with its host-runtime dependence. The staleness line SHALL name
 the Pixi manifest. Errors SHALL keep the existing layers and exit codes. A

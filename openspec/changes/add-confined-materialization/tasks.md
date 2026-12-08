@@ -47,9 +47,9 @@ macOS ARM64 was measured on 2026-12-04, in `evidence/lock-pins-*.json` and `evid
 
 ## 6. Amend other changes and the docs
 
-- [ ] 6.1 `add-mise-provider`: amend "Locked mise resolution", "Host-side mise sees tools only" and "Host-side materialization executes nothing it downloaded" in its env-provider spec to point to confined materialization, and update its config and cli requirements that state the `http:`-only profile.
-- [ ] 6.2 `add-pixi-provider`: amend "Strict Pixi binary materialization" and "Host-side Pixi runs isolated and executes nothing it downloaded" in its env-provider spec, and update its cli support-scope requirement.
-- [ ] 6.3 Close `add-mise-aqua-github-backends` as superseded. Its measurement gate is task 0.1, and its `doctor` shell requirement is task 2.5.
-- [ ] 6.4 Note in `add-mise-daemons` that real servers (`postgresql`, `redis`) are admitted through this change.
-- [ ] 6.5 Update `docs/decisions.md` (the mise and pixi entries, moving them from narrow profiles to confined materialization), `docs/known-gaps.md` (replace both narrow-profile entries with what remains: tasks, `version`-pinned tools and project-keyed objects), `README.md`'s providers table, `openspec/config.yaml`, the mise and pixi samples, and `docs/threat-model.md` if materialization changes what the isolation backs.
-- [ ] 6.6 If a crate is added, regenerate `THIRD-PARTY-LICENSES.md`.
+- [x] 6.1 `add-mise-provider`: amend "Locked mise resolution", "Host-side mise sees tools only" and "Host-side materialization executes nothing it downloaded" in its env-provider spec to point to confined materialization, and update its config and cli requirements that state the `http:`-only profile.
+- [x] 6.2 `add-pixi-provider`: amend "Strict Pixi binary materialization" and "Host-side Pixi runs isolated and executes nothing it downloaded" in its env-provider spec, and update its cli support-scope requirement.
+- [x] 6.3 Close `add-mise-aqua-github-backends` as superseded. Its measurement gate is task 0.1, and its `doctor` shell requirement is task 2.5.
+- [x] 6.4 Note in `add-mise-daemons` that real servers (`postgresql`, `redis`) are admitted through this change.
+- [x] 6.5 Update `docs/decisions.md` (the mise and pixi entries, moving them from narrow profiles to confined materialization), `docs/known-gaps.md` (replace both narrow-profile entries with what remains: tasks, `version`-pinned tools and project-keyed objects), `README.md`'s providers table, `openspec/config.yaml`, the mise and pixi samples, and `docs/threat-model.md` if materialization changes what the isolation backs.
+- [x] 6.6 If a crate is added, regenerate `THIRD-PARTY-LICENSES.md`. (No crate added; `Cargo.lock` and `THIRD-PARTY-LICENSES.md` unchanged.)

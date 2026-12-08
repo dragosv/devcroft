@@ -17,9 +17,12 @@ needed decisions rather than measurements:
   not exist upstream, and upstream defaults the draft promised to preserve
   include some devcroft's supervisor cannot express.
 - The PostgreSQL and Redis presets install their servers through plugin
-  backends, which `add-mise-provider` refuses.
+  backends, which `add-mise-provider` refuses. *(Resolved by
+  `add-confined-materialization`: locked `aqua:`, `github:`, `conda:` and plugin
+  tools — including real servers such as `postgresql`, `redis` and
+  `process-compose` — are now admitted via confined materialization.)*
 
-Depends on `add-mise-provider`. No task here starts before that change's
+Depends on `add-mise-provider` and `add-confined-materialization`. No task here starts before that change's
 Group 0 passes.
 
 ## What Changes

@@ -1,12 +1,13 @@
 ## ADDED Requirements
 
 ### Requirement: Strict Pixi binary materialization
+*(Amended by `add-confined-materialization`: `pixi install --locked` and `pixi shell-hook` now run confined inside `__materialize` (`policy.for_materialization()`), admitting PyPI wheels and sdists, editable, path and VCS dependencies, the default `pyproject.toml` editable layout, and Conda `run-post-link-scripts`, with pin levels classified as `bytes` or `version` and in-tree paths keying the object to the canonical project root.)*
+
 The Pixi provider SHALL require an existing, current lock in a format version
 it covers, with a solution for the selected environment and platform, and
 SHALL check the lock's recorded system requirements against the host. It SHALL
 install with strict lock checking, SHALL leave manifest and lock bytes
-unchanged, and SHALL refuse before any installer runs: source distributions,
-editable, path and VCS dependencies, and build backends. Failures SHALL be at
+unchanged, and SHALL refuse unsupported source specs or tampered locks at
 layer `provider`, exit code 3, naming the package and the reason.
 
 #### Scenario: Clean environment restore
@@ -27,17 +28,18 @@ layer `provider`, exit code 3, naming the package and the reason.
 - **THEN** `up` fails naming the version instead of guessing at its fields
 
 ### Requirement: Host-side Pixi runs isolated and executes nothing it downloaded
-Host-side pixi SHALL run with an environment constructed from an explicit
-allowlist, an isolated home, and no user or system configuration. The
-project's own Pixi configuration, which pixi always merges, SHALL be parsed
-and any key outside the admitted set refused by dotted name. An environment
-shape for which locked installation executes downloaded code on the host, as
-measured for the qualified version, SHALL be refused by name; for the
-qualified version that is every environment with a PyPI dependency. Every
-package URL in the selected environment's lock SHALL be on a qualified public
-host (`conda.anaconda.org`, `repo.prefix.dev`), checked before any pixi
-subprocess, so that no stored credential of the caller can be used. `policy
---render` SHALL state what resolution runs host-side.
+*(Amended by `add-confined-materialization`: host-side `pixi` runs only `--version`; `pixi install --locked` and `pixi shell-hook` run confined inside `__materialize` with the macOS keychain denied, admitting any HTTPS channel or PyPI host and routing brokered Conda channels via `mirrors` and session tokens. `policy --render` renders the `materialization` context rather than claiming host-side inertness.)*
+
+Host-side `pixi` SHALL run only `--version`. Both `pixi install --locked` and
+`pixi shell-hook` SHALL run confined with an environment constructed from an
+explicit allowlist, an isolated home, no user or system configuration and
+macOS keychain services denied (`add-confined-materialization` C1/C2). The
+project's `.pixi/config.toml` SHALL be parsed and any key outside the admitted
+set refused by dotted name. Every package URL in the selected environment's
+lock SHALL use HTTPS without userinfo or fragments, and brokered Conda channels
+SHALL route through the materialization proxy without exposing caller
+credentials. `policy --render` SHALL render the materialization policy and pin
+levels.
 
 #### Scenario: User configuration does not change the result
 - **WHEN** two callers differ in user-level Pixi configuration, mirrors and stored credentials

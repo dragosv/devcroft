@@ -34,6 +34,8 @@ missing manifest SHALL be a provider error, not an unknown-provider error.
 - **THEN** `up` refuses it by path instead of resolving without it
 
 ### Requirement: Every mise table is consumed, refused or stated
+*(Amended by `add-confined-materialization`: `[tools]` entries now accept version strings, tables with `version`, `http:` with literal `url`, `postinstall` and safe `install_env` — TLS-disabling flags, credentials and host paths outside the project remain refused.)*
+
 The system SHALL classify each top-level table of the selected manifest. It
 SHALL consume `[tools]` and `[env]`, SHALL read only the allowed `[settings]`
 keys and refuse any other settings key by dotted name whatever its value, and

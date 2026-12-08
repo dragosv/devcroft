@@ -1,12 +1,9 @@
 ## ADDED Requirements
 
 ### Requirement: Locked mise resolution
-The mise provider SHALL require, for every selected tool, an admitted backend
-and a lock entry carrying a URL and a checksum for the current platform,
-verified by devcroft before any mise subprocess. It SHALL leave the project's
-manifest and lock bytes unchanged. Missing, incomplete or unadmitted inputs
-SHALL fail at layer `provider`, exit code 3, before keeper startup, naming the
-tool, backend, platform and a corrective hint.
+*(Amended by `add-confined-materialization`: confined materialization now admits every mise backend — `http:`, `aqua:`, `github:`, `core:*`, `npm:`, `cargo:`, `pipx:`, etc. — and bare registry names, alongside lock sidecars; pin strength is classified per tool as `bytes` or `version`, reported at `up`, `status` and `policy --render`.)*
+
+The mise provider SHALL require, for every selected tool, a lock entry matching its specifier and backend, with HTTPS artifact URLs (no userinfo or fragments) and checksums beside downloads where the lock records them. It SHALL leave the project's manifest, lock bytes and verified lock sidecars unchanged. Missing, incomplete or tampered inputs SHALL fail at layer `provider`, exit code 3, before keeper startup, naming the tool, backend, platform and a corrective hint.
 
 #### Scenario: Cold locked restore
 - **WHEN** a supported project starts with an empty artifact store
@@ -23,13 +20,9 @@ tool, backend, platform and a corrective hint.
 - **THEN** `up` refuses the tool and backend with the reason, before running its install code
 
 ### Requirement: Host-side mise sees tools only
-Host-side `mise` SHALL be invoked only against a derived configuration that
-devcroft writes, containing `[tools]` and the settings devcroft itself sets,
-beside byte copies of the lock inputs. The project's `[env]`, templates, hooks
-and tasks SHALL NOT be present in it. The subprocess environment SHALL be
-constructed from an explicit allowlist with an isolated `HOME` and with every
-mise directory, including the one installs are written to, inside devcroft's
-own object; no ambient `MISE_*` variable SHALL be inherited.
+*(Amended by `add-confined-materialization`: host-side `mise` runs only `--version`; `mise install --locked` and `mise env --json` run inside the confined `__materialize` process under `policy.for_materialization()`, rather than unconfined on the host.)*
+
+Host-side `mise` SHALL run only `--version` under an allowlisted empty configuration. Both `mise install --locked` and `mise env --json` SHALL run confined against the derived `[tools]` configuration beside byte copies of `mise.lock` and verified sidecars, with no project `[env]`, templates or hooks. The subprocess environment SHALL be constructed from an explicit allowlist with an isolated `HOME` inside devcroft's object and zero inherited ambient `MISE_*` variables.
 
 #### Scenario: Ambient mise state does not change the result
 - **WHEN** two callers differ in global mise config, `MISE_ENV`, other `MISE_*` variables and default-package files in their home directories
@@ -40,10 +33,9 @@ own object; no ambient `MISE_*` variable SHALL be inherited.
 - **THEN** the user's own mise installs, cache, state and trust records are unchanged
 
 ### Requirement: Host-side materialization executes nothing it downloaded
-A backend SHALL be admitted only if installing through it on the host executes
-no downloaded artifact, as measured for the qualified mise version. A backend
-that does SHALL be refused by name. `policy --render` SHALL state what
-resolution runs host-side.
+*(Superseded in mechanism by `add-confined-materialization`: instead of executing nothing downloaded on an unconfined host, `mise install --locked` runs confined inside `__materialize` (`policy.for_materialization()`), able to write only its staging directory, reach only the lock and backend hosts, and read zero caller credentials. `policy --render` renders that `materialization` context alongside the runtime policy.)*
+
+A locked installation SHALL never execute downloaded code unconfined on the host. `policy --render` SHALL show every grant, host denial, network allowlist and pin level under which confined materialization runs.
 
 #### Scenario: Backend runs the tool after extracting it
 - **WHEN** qualification finds that a backend executes the installed tool during installation

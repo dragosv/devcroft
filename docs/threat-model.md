@@ -82,7 +82,10 @@ worth making — it closes an inversion where `up` runs project code on the host
 *outside* any boundary, which is worse than the process tier, not equal to it.
 But the change moves provisioning from "no boundary" to "process-tier boundary".
 It does not deliver use case B. Any wording in that change implying otherwise is
-overclaiming.
+overclaiming. The same applies to `add-confined-materialization`: running `mise`
+and `pixi` installers inside the `__materialize` boundary prevents downloaded
+installers and scripts from mutating the host or reading caller credentials,
+within this same process-tier model rather than delivering use case B.
 
 **Not part of the boundary.** The macOS exec redirect, which makes `/bin/sh`
 and the other base names resolve inside a sandbox, is compatibility: a process

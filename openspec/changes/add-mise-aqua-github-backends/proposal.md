@@ -1,5 +1,7 @@
 # Admit locked aqua, GitHub and Conda backends in the mise provider
 
+> **Superseded by [`add-confined-materialization`](../add-confined-materialization/proposal.md)** (`6.3`): its measurement gate is carried by `add-confined-materialization` task `0.1`, backend admission for `aqua:`, `github:`, `conda:` and bare registry names landed in task `2.2` (`ADAPTER = "mise-confined-2"`), and the non-host shell fix in `provider::mise::diagnose` landed in task `2.5` (`embed-brush-runtime` / `add-own-userland`). No separate work remains under this change.
+
 ## Why
 
 The initial `mise` provider (`add-mise-provider`) admits only literal `http:` tools with platform-specific URLs written directly in `mise.toml`. That makes a single `mise.toml` non-portable across macOS and Linux, rejects mainstream registry declarations (`process-compose`, `ripgrep`, `jq`) that resolve to `aqua:` or `github:` in `mise.lock`, and blocks `add-mise-daemons` from declaring real servers (`postgresql`, `redis`) or language runtimes without triggering the `core:*` host-execution ban. In addition, `provider::mise::diagnose` still canonicalizes and reports the host's `/bin/sh` instead of the runtime shell introduced by `embed-brush-runtime`.

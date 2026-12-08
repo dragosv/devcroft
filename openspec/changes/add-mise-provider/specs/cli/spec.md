@@ -1,6 +1,8 @@
 ## ADDED Requirements
 
 ### Requirement: mise discovery and provider diagnostics
+*(Amended by `add-confined-materialization` task 2.5 and `add-own-userland`: `doctor` reports the environment's shell or devcroft's runtime shell (`brush`), never host `/bin/sh`, and status reports per-tool `pin:` levels without the old `http:`-only limit.)*
+
 `init` SHALL recognize a root mise manifest by reading files only, using the
 existing explicit selection when several providers are present. `doctor` SHALL
 scope mise checks to projects that select mise and SHALL report the mise

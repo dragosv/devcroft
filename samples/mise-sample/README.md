@@ -34,13 +34,15 @@ The `[tasks]` entry demonstrates a declaration that is deliberately not carried.
 `[env]` is interpreted by devcroft and runs once in confined provisioning,
 including the supported `_.source`, `_.file` and `_.path` directives.
 
-Only literal HTTPS `http:<name>` tools with `version` and `url` options are
-admitted initially. Ordinary `go = "1.24.0"` uses mise's core backend, which
-executes the downloaded Go binary on the host during installation and is refused.
-Plugin, aqua, GitHub and conda backends are also unadmitted pending their own
-real-runtime qualification. No downloaded tool runs host-side through the
-admitted HTTP path. Services (`[daemons]`) belong to `add-mise-daemons` and are
-currently refused; `--skip-hooks` explicitly skips their declaration.
+The sample keeps a literal `http:` Go declaration so it stays self-contained;
+under `add-confined-materialization`, `mise install --locked` and
+`mise env --json` run inside devcroft's confined `__materialize` sandbox rather
+than unconfined on the host. That also unlocks locked `aqua:`, `github:`,
+`core:*` and `conda:` tools when locked with HTTPS URLs and checksums, with
+per-tool pin strength (`pin: bytes` vs `pin: version`) shown in `status` and
+`policy --render`'s `materialization:` section. Unsafe options (`install_env`
+with credentials/TLS overrides/external paths) remain refused; `[daemons]`
+belongs to `add-mise-daemons` and `--skip-hooks` skips its declaration.
 
 To update Go, change the literal version and platform URL, run `mise lock` on
 that native platform, and check the checksum against Go's published release

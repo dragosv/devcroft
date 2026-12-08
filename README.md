@@ -49,8 +49,8 @@ uses, and it buys three things:
 
 ## Install
 
-You need Rust 1.95 or later and an environment provider: flox, nix, devbox or
-devenv (mise and pixi work for a narrower profile). devcroft isn't on
+You need Rust 1.95 or later and an environment provider: flox, nix, devbox,
+devenv, mise or pixi. devcroft isn't on
 crates.io yet:
 
 ```sh
@@ -161,8 +161,8 @@ never holds it. See [the agent matrix](docs/agents.md).
 | nix | closure | `flake.nix` and `flake.lock` |
 | devbox | closure | `devbox.json` and lock |
 | devenv | closure | `devenv.nix` and lock |
-| mise | artifact | `mise.toml` and `mise.lock`, `http:` tools only |
-| pixi | artifact | `pixi.toml` and `pixi.lock`, Conda packages only |
+| mise | artifact | `mise.toml` and `mise.lock`, installed confined on native ARM64 |
+| pixi | artifact | `pixi.toml` or `pyproject.toml` and `pixi.lock`, installed confined on native ARM64 |
 
 A **closure** is a complete package set from the shared store, independent of
 your host. An **artifact** environment is checksum-pinned but links against

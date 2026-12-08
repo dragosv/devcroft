@@ -95,27 +95,28 @@ context: |
     from standard builds: swift". The paragraph below is the reasoning that
     held before it, and is kept because it still governs every *other*
     artifact-tier candidate:
-  - **A second artifact-tier provider exists: `mise` (add-mise-provider),
-    for one qualified profile.** Literal HTTPS `http:` tools only, with a
-    `mise.lock` carrying a URL and SHA-256 for the platform, on native
-    ARM64 (macOS, glibc Linux). Core backends are refused, because
-    installing them runs the downloaded binary host-side (measured). mise
-    sees a derived tools-only definition under an allowlisted environment.
-    devcroft interprets `[env]` and runs it confined. Objects live under
-    `~/.local/share/devcroft-artifacts/mise/`, are shared by recipe,
-    referenced by `Meta` and reclaimed by `rm`. The host shell is granted
-    as a file on Linux, and `/usr/bin` is never granted. `[daemons]` is
-    `add-mise-daemons`. It re-qualified by measurement under the owner's
-    request, which is the bar below working rather than being waived.
-  - **A third artifact-tier provider exists: `pixi` (add-pixi-provider),
-    Conda-only.** pixi.lock format 7, binary conda packages from
-    `conda.anaconda.org` and `repo.prefix.dev` only, on native ARM64. PyPI is
-    refused, because installing it runs the environment's interpreter on the
-    host (measured, pixi 0.84.2). The text shell-hook is measured inert. Its
-    staging paths are rewritten to the project, and it runs confined.
-    Objects share the artifact store with mise (`provider::artifacts`).
-    Executables needing host libraries beyond the libc family are warned
-    about, not granted.
+  - **A second artifact-tier provider exists: `mise` (`add-mise-provider`,
+    `add-confined-materialization`).** `mise install --locked` and
+    `mise env --json` run inside the confined `__materialize` sandbox (`__materialize`,
+    `policy.for_materialization()`) on native ARM64 (macOS, glibc Linux);
+    host-side `mise` runs only `--version`. All backends (`http:`, `aqua:`,
+    `github:`, `core:*`, `npm:`, `cargo:`, etc.), verified lock sidecars,
+    `postinstall` and safe `install_env` are admitted, with per-tool
+    `bytes`/`version` pin levels reported. devcroft interprets `[env]` and runs
+    it confined. Objects live under `~/.local/share/devcroft-artifacts/mise/`,
+    are shared by recipe, referenced by `Meta` and reclaimed by `rm`. The shell
+    comes from the environment or devcroft's runtime (`add-own-userland`), and
+    `/usr/bin` is never granted. `[daemons]` is `add-mise-daemons`.
+  - **A third artifact-tier provider exists: `pixi` (`add-pixi-provider`,
+    `add-confined-materialization`).** `pixi.lock` format 7, installed confined
+    inside `__materialize` with macOS keychain services denied (`KeychainDenial::All`),
+    on native ARM64. Admits any HTTPS Conda channel (including Conda
+    `run-post-link-scripts` and `[[credentials.broker]]` mirrors), hashed
+    HTTPS PyPI wheels/sdists, `git+https` VCS deps and in-tree/editable
+    projects (keying the object to the canonical project root), alongside
+    opt-in `[env.pixi] macos_sdk` (`host:macos-sdk (no-exec)`). Objects share
+    the artifact store (`provider::artifacts`). Executables needing host
+    libraries beyond the libc family are warned about, not granted.
   - No other artifact-tier provider is scheduled, and that is a recorded
     decision rather than a scheduling accident: devcroft's product
     guarantee is the closure tier, the `Provider` seam stays generic,

@@ -1,3 +1,5 @@
+> **Closed as superseded by `add-confined-materialization`** (tasks `0.1`, `2.2` and `2.5`). Do not implement separately.
+
 ## 1. Qualify lock and offline-locked behavior
 
 - [ ] 1.1 On `macos-arm64` and `linux-aarch64` with `mise >= 2026.11.9`, generate real `mise.lock` files for `aqua:`, `github:`, bare registry shorthands (`process-compose`, `ripgrep`) and `conda:` (`postgresql` or `nodejs`). Record exact lock schemas, sidecar files (if any), network calls during `mise install --locked`, and `MISE_*` settings needed so locked restore uses only locked URLs + SHA-256 without invoking external `cosign`/`slsa` binaries or executing downloaded payloads. Record results under `openspec/changes/add-mise-aqua-github-backends/evidence/` and `design.md`.
