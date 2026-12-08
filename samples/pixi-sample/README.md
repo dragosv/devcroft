@@ -65,6 +65,24 @@ pixi adds nothing for them.
 a compiler comes from the environment (`c-compiler`) or not at all. The
 manifest grants only this project for writing.
 
+### Opt-in macOS SDK headers (`[env.pixi] macos_sdk`)
+
+On macOS hosts only, a Conda-based native C/C++/Rust build that needs Apple
+`.tbd` stubs and SDK headers can opt in with:
+
+```toml
+[env.pixi]
+macos_sdk = true        # or an explicit SDK version such as "15.2"
+```
+
+When enabled (it is `false` by default and refused on non-macOS hosts at layer
+`config`), devcroft discovers a verified `MacOSX*.sdk` directory, sets
+`SDKROOT` and `CONDA_BUILD_SYSROOT` inside the sandbox when unset, surfaces it
+in `devcroft doctor`, and adds a **read-only, non-executable** grant on that
+`.sdk` directory alone — shown in `devcroft policy --render` as
+`host:macos-sdk (no-exec)`. Host Command Line Tools binaries and `/usr/bin`
+stay denied.
+
 On Linux, `up` warns that tk's libraries need `libX11`, which is outside that
 inventory. It is not granted, so tkinter will not load there. Nothing else in
 the sample is affected. macOS prints no such warning.

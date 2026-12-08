@@ -129,7 +129,7 @@ pub struct Env {
     pub pixi: Option<PixiSelection>,
 }
 
-/// `[env.pixi]`. Both keys are optional; unknown keys are config errors.
+/// `[env.pixi]`. All keys are optional; unknown keys are config errors.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PixiSelection {
@@ -137,6 +137,62 @@ pub struct PixiSelection {
     pub manifest: Option<String>,
     /// An exact named environment.
     pub environment: Option<String>,
+    /// Opt-in read-only, non-executable macOS SDKROOT grant (`add-pixi-macos-sdkroot`).
+    pub macos_sdk: Option<MacosSdkSelector>,
+}
+
+/// `[env.pixi] macos_sdk`: `false` (default), `true` (active default SDK),
+/// or an explicit version prefix such as `"15"` or `"15.2"`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MacosSdkSelector {
+    Disabled,
+    Default,
+    Version(String),
+}
+
+impl MacosSdkSelector {
+    /// Whether this selector enables resolving a macOS SDK.
+    pub fn is_enabled(&self) -> bool {
+        !matches!(self, Self::Disabled)
+    }
+
+    pub fn display_value(&self) -> &str {
+        match self {
+            Self::Disabled => "false",
+            Self::Default => "true",
+            Self::Version(v) => v,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for MacosSdkSelector {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct SelectorVisitor;
+        impl<'de> serde::de::Visitor<'de> for SelectorVisitor {
+            type Value = MacosSdkSelector;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                write!(f, "a boolean or an SDK version string (such as \"15.2\")")
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Self::Value, E> {
+                Ok(if v {
+                    MacosSdkSelector::Default
+                } else {
+                    MacosSdkSelector::Disabled
+                })
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(MacosSdkSelector::Version(v.to_owned()))
+            }
+
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Self::Value, E> {
+                Ok(MacosSdkSelector::Version(v))
+            }
+        }
+        d.deserialize_any(SelectorVisitor)
+    }
 }
 
 impl Default for Env {
@@ -1078,6 +1134,64 @@ mod tests {
             ),
             "{err}"
         );
+    }
+
+    #[test]
+    fn env_pixi_macos_sdk_is_validated() {
+        let base = "[sandbox]\nname = \"p\"\n[env]\nprovider = \"pixi\"\n";
+        let (m, _) = parse(&format!("{base}[env.pixi]\nmacos_sdk = false\n")).unwrap();
+        assert_eq!(
+            m.env.pixi.as_ref().and_then(|p| p.macos_sdk.as_ref()),
+            Some(&MacosSdkSelector::Disabled)
+        );
+        // `false` is allowed even if evaluated on a non-macOS host.
+        validate::check_env_for_os(&m.env, false).unwrap();
+
+        if cfg!(target_os = "macos") {
+            let (m_ver, _) = parse(&format!("{base}[env.pixi]\nmacos_sdk = \"15.2\"\n")).unwrap();
+            assert_eq!(
+                m_ver.env.pixi.as_ref().and_then(|p| p.macos_sdk.as_ref()),
+                Some(&MacosSdkSelector::Version("15.2".to_owned()))
+            );
+            let non_mac_err = validate::check_env_for_os(&m_ver.env, false)
+                .unwrap_err()
+                .to_string();
+            assert!(
+                non_mac_err.contains("macos_sdk") && non_mac_err.contains("macOS"),
+                "{non_mac_err}"
+            );
+
+            let (m_true, _) = parse(&format!("{base}[env.pixi]\nmacos_sdk = true\n")).unwrap();
+            assert_eq!(
+                m_true.env.pixi.as_ref().and_then(|p| p.macos_sdk.as_ref()),
+                Some(&MacosSdkSelector::Default)
+            );
+            let linux_err = validate::check_env_for_os(&m_true.env, false)
+                .unwrap_err()
+                .to_string();
+            assert!(linux_err.contains("env.pixi.macos_sdk"), "{linux_err}");
+        } else {
+            for val in ["true", "\"15.2\""] {
+                let err = parse(&format!("{base}[env.pixi]\nmacos_sdk = {val}\n"))
+                    .unwrap_err()
+                    .to_string();
+                assert!(err.contains("env.pixi.macos_sdk"), "{val}: {err}");
+            }
+        }
+
+        let wrong_provider = parse(
+            "[sandbox]\nname = \"p\"\n[env]\nprovider = \"flox\"\n[env.pixi]\nmacos_sdk = true\n",
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(wrong_provider.contains("env.pixi"), "{wrong_provider}");
+
+        for bad in ["\"\"", "\".15\"", "\"15.\"", "\"15..2\"", "\"15.2-beta\""] {
+            let err = parse(&format!("{base}[env.pixi]\nmacos_sdk = {bad}\n"))
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("env.pixi.macos_sdk"), "{bad}: {err}");
+        }
     }
 
     #[test]

@@ -692,3 +692,182 @@ fn a_brokered_channel_is_fetched_through_the_broker_and_still_verified() {
     let _ = run(&q, &["rm", "--yes"]);
     let _ = std::fs::remove_dir_all(&config);
 }
+
+#[cfg(target_os = "macos")]
+fn has_verified_host_macos_sdk() -> bool {
+    [
+        "/Library/Developer/CommandLineTools/SDKs",
+        "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs",
+    ]
+    .iter()
+    .any(|root| {
+        std::fs::read_dir(root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| {
+                let name = entry.file_name();
+                let s = name.to_string_lossy();
+                s.starts_with("MacOSX")
+                    && s.ends_with(".sdk")
+                    && entry.path().join("SDKSettings.json").is_file()
+            })
+    })
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_sdk_grants_canonical_sdk_noexec_and_exports_env_without_toolchain_exec() {
+    let _store = serialized();
+    if !qualified_host() || !has_verified_host_macos_sdk() {
+        eprintln!(
+            "skipping: host is not qualified for pixi or has no verified macOS SDK under CommandLineTools/Xcode"
+        );
+        return;
+    }
+
+    let p = project("macos-sdk-ok", "[env.pixi]\nmacos_sdk = true\n");
+    let up_out = up(&p);
+    assert!(up_out.contains("guarantee: artifact"), "{up_out}");
+
+    // `policy --render` shows the canonical SDK grant with `host:macos-sdk (no-exec)`
+    // and never grants CommandLineTools itself or host `/usr/bin`.
+    let pol = devcroft(&p.0, &["policy", "--render"]);
+    assert!(
+        pol.status.success(),
+        "policy --render failed: {}",
+        text(&pol)
+    );
+    let rendered = text(&pol);
+    let sdk_lines: Vec<&str> = rendered
+        .lines()
+        .filter(|l| l.contains("host:macos-sdk"))
+        .collect();
+    assert_eq!(
+        sdk_lines.len(),
+        1,
+        "expected 1 host:macos-sdk line:\n{rendered}"
+    );
+    assert!(
+        sdk_lines[0].contains("/SDKs/MacOSX")
+            && sdk_lines[0].contains(".sdk")
+            && sdk_lines[0].contains("host:macos-sdk (no-exec)"),
+        "unexpected host:macos-sdk line: {}",
+        sdk_lines[0]
+    );
+    let runtime_fs_section = rendered
+        .split("filesystem.deny:")
+        .next()
+        .unwrap_or(&rendered);
+    assert!(
+        !runtime_fs_section.lines().any(|l| l
+            .trim_start()
+            .starts_with("/Library/Developer/CommandLineTools ")),
+        "CommandLineTools parent dir must not be granted:\n{runtime_fs_section}"
+    );
+    assert!(
+        !runtime_fs_section
+            .lines()
+            .any(|l| l.trim_start().starts_with("/usr/bin")),
+        "/usr/bin must not be granted at runtime:\n{runtime_fs_section}"
+    );
+    let base_runtime_section = rendered
+        .split("base.runtime ")
+        .nth(1)
+        .and_then(|s| s.split("\n\n").next())
+        .expect("policy --render should include base.runtime section");
+    assert!(
+        base_runtime_section.contains("host 0,") && !base_runtime_section.contains("host:/"),
+        "base.runtime must contain zero host: provenance entries:\n{base_runtime_section}"
+    );
+
+    // `doctor` reports the resolved SDK path and version.
+    let doc = devcroft(&p.0, &["doctor"]);
+    assert!(doc.status.success(), "doctor failed: {}", text(&doc));
+    let doc_text = text(&doc);
+    assert!(
+        doc_text.contains("macOS SDK ") && doc_text.contains("/SDKs/MacOSX"),
+        "doctor must surface resolved macOS SDK:\n{doc_text}"
+    );
+
+    // Direct `exec` (no shell wrapper) sees captured SDKROOT and CONDA_BUILD_SYSROOT.
+    let direct_sdkroot = devcroft(&p.0, &["exec", "--", "printenv", "SDKROOT"]);
+    assert!(direct_sdkroot.status.success(), "{}", text(&direct_sdkroot));
+    let sdkroot = String::from_utf8_lossy(&direct_sdkroot.stdout)
+        .trim()
+        .to_owned();
+    assert!(
+        sdkroot.contains("/SDKs/MacOSX") && sdkroot.ends_with(".sdk"),
+        "unexpected SDKROOT={sdkroot:?}"
+    );
+    assert!(
+        rendered.contains(&sdkroot),
+        "rendered policy should match resolved SDKROOT={sdkroot}:\n{rendered}"
+    );
+
+    let direct_sysroot = devcroft(&p.0, &["exec", "--", "printenv", "CONDA_BUILD_SYSROOT"]);
+    assert!(direct_sysroot.status.success(), "{}", text(&direct_sysroot));
+    assert_eq!(
+        String::from_utf8_lossy(&direct_sysroot.stdout).trim(),
+        sdkroot
+    );
+
+    let settings_path = format!("{sdkroot}/SDKSettings.json");
+    let why_out = devcroft(&p.0, &["why", "--path", &settings_path, "--op", "read"]);
+    assert!(why_out.status.success(), "why failed: {}", text(&why_out));
+    let why_text = text(&why_out);
+    assert!(
+        why_text.contains("host:macos-sdk"),
+        "devcroft why must attribute $SDKROOT/SDKSettings.json to host:macos-sdk:\n{why_text}"
+    );
+
+    // Sandbox can read SDK headers/metadata under $SDKROOT, while host clang remains denied.
+    let probe = sh(
+        &p,
+        "head -c 32 \"$SDKROOT/SDKSettings.json\" >/dev/null && \
+         test -r \"$SDKROOT/usr/include/stdio.h\" && \
+         ! /Library/Developer/CommandLineTools/usr/bin/clang --version >/dev/null 2>&1 && \
+         ! /usr/bin/clang --version >/dev/null 2>&1",
+    );
+    assert!(
+        probe.status.success(),
+        "sandbox SDK/clang probe failed: {}",
+        text(&probe)
+    );
+
+    let rm_out = devcroft(&p.0, &["rm", "--yes"]);
+    assert!(rm_out.status.success(), "rm failed: {}", text(&rm_out));
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_sdk_missing_version_fails_at_layer_provider_before_state() {
+    let _store = serialized();
+    if !qualified_host() {
+        eprintln!("skipping: host is not qualified for pixi");
+        return;
+    }
+
+    let p = project("macos-sdk-missing", "[env.pixi]\nmacos_sdk = \"99.0\"\n");
+    let out = devcroft(&p.0, &["up"]);
+    assert!(!out.status.success(), "missing SDK version must fail");
+    assert_eq!(
+        out.status.code(),
+        Some(3),
+        "missing SDK version must fail at layer provider (exit 3): {}",
+        text(&out)
+    );
+    let body = text(&out);
+    assert!(
+        body.contains("provider") && body.contains("99.0") && body.contains("discovered versions"),
+        "error should name layer provider, missing version, and discovered versions:\n{body}"
+    );
+    let state_dir = devcroft::lifecycle::StatePaths::new("macos-sdk-missing")
+        .unwrap()
+        .root;
+    assert!(
+        !state_dir.exists(),
+        "failed provider resolution must leave no state dir at {}",
+        state_dir.display()
+    );
+}

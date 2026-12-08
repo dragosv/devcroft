@@ -192,6 +192,9 @@ pub enum Origin {
     /// started with (`add-own-userland`): the directory of links to the
     /// runtime's utilities. Never from a manifest or a provider.
     Runtime(u32),
+    /// An opt-in, data-only host macOS SDK grant resolved by devcroft
+    /// itself (`add-pixi-macos-sdkroot`, `remove-manifest-filesystem` D1).
+    HostMacosSdk,
     /// A grant or host of the confined materialization context
     /// (`add-confined-materialization` C3): a host named by the lock
     /// (`materialization:<provider>`), or one a backend is measured to
@@ -232,6 +235,7 @@ impl<'de> serde::Deserialize<'de> for Origin {
             "pid-namespace" => Ok(Origin::PidNamespace),
             "identity" => Ok(Origin::Identity),
             "credential:broker" => Ok(Origin::CredentialBroker),
+            "host:macos-sdk" => Ok(Origin::HostMacosSdk),
             t => match (
                 t.strip_prefix("manifest:"),
                 t.strip_prefix("provider:"),
@@ -280,6 +284,7 @@ impl std::fmt::Display for Origin {
             Origin::Identity => write!(f, "identity"),
             Origin::Tools(provider) => write!(f, "tools:{provider}"),
             Origin::CredentialBroker => write!(f, "credential:broker"),
+            Origin::HostMacosSdk => write!(f, "host:macos-sdk"),
             Origin::Runtime(generation) => write!(f, "runtime:gen-{generation}"),
             Origin::Materialization {
                 provider,
@@ -290,6 +295,14 @@ impl std::fmt::Display for Origin {
                 backend: Some(backend),
             } => write!(f, "materialization:{provider}:{backend}"),
         }
+    }
+}
+
+impl Origin {
+    /// Whether filesystem read grants carrying this origin also allow
+    /// `process-exec*` on macOS (`scope_exec_to_read_grants`).
+    pub fn is_executable(&self) -> bool {
+        !matches!(self, Origin::HostMacosSdk)
     }
 }
 
@@ -681,6 +694,14 @@ impl CompiledPolicy {
         self.filesystem_read.extend(paths.iter().map(|p| {
             AnnotatedValue::new(p.as_ref().to_string_lossy().into_owned(), Origin::Identity)
         }));
+        self
+    }
+
+    /// An opt-in, data-only macOS SDK read grant (`add-pixi-macos-sdkroot`),
+    /// non-executable (`Origin::HostMacosSdk`).
+    pub fn with_macos_sdk_grant(mut self, path: impl Into<String>) -> Self {
+        self.filesystem_read
+            .push(AnnotatedValue::new(path, Origin::HostMacosSdk));
         self
     }
 

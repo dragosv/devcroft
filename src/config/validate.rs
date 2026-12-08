@@ -44,7 +44,7 @@ pub fn check_unknown_keys(table: &toml::Table) -> Result<(), ConfigError> {
         // same suggestion every other unknown key does.
         if key == "env" {
             if let Some(pixi) = value.get("pixi").and_then(|v| v.as_table()) {
-                const PIXI_FIELDS: &[&str] = &["manifest", "environment"];
+                const PIXI_FIELDS: &[&str] = &["manifest", "environment", "macos_sdk"];
                 for field in pixi.keys() {
                     if !PIXI_FIELDS.contains(&field.as_str()) {
                         return Err(ConfigError::UnknownKey {
@@ -114,6 +114,10 @@ pub fn collect_warnings(env: &Env, warnings: &mut Vec<Warning>) {
 
 /// One name cannot both be given a literal and take the host's value.
 pub fn check_env(env: &Env) -> Result<(), ConfigError> {
+    check_env_for_os(env, cfg!(target_os = "macos"))
+}
+
+pub(super) fn check_env_for_os(env: &Env, is_macos: bool) -> Result<(), ConfigError> {
     for name in &env.forward {
         if env.vars.contains_key(name) {
             return Err(ConfigError::EnvVarBothSetAndForwarded { name: name.clone() });
@@ -160,6 +164,28 @@ pub fn check_env(env: &Env) -> Result<(), ConfigError> {
                 value: environment.clone(),
                 reason: "must be a pixi environment name (letters, digits, `-`, `_`)",
             });
+        }
+        if let Some(sdk) = &selection.macos_sdk {
+            if let super::MacosSdkSelector::Version(ver) = sdk
+                && (ver.is_empty()
+                    || ver.starts_with('.')
+                    || ver.ends_with('.')
+                    || ver.contains("..")
+                    || !ver.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+            {
+                return Err(ConfigError::InvalidValue {
+                    key: "env.pixi.macos_sdk",
+                    value: ver.clone(),
+                    reason: "must be a boolean or a numeric macOS SDK version string such as \"15.2\"",
+                });
+            }
+            if sdk.is_enabled() && !is_macos {
+                return Err(ConfigError::InvalidValue {
+                    key: "env.pixi.macos_sdk",
+                    value: sdk.display_value().to_owned(),
+                    reason: "is only supported on macOS hosts (cannot enable on a non-macOS host)",
+                });
+            }
         }
     }
     Ok(())

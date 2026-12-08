@@ -50,6 +50,10 @@ use std::path::{Path, PathBuf};
 pub struct CapabilityPlan {
     pub filesystem_allow: Vec<String>,
     pub filesystem_read: Vec<String>,
+    /// Read-only paths granted as data only, without execute permission on
+    /// macOS (`add-pixi-macos-sdkroot`, `Origin::HostMacosSdk`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filesystem_read_noexec: Vec<String>,
     pub filesystem_deny: Vec<String>,
     /// See [`CompiledPolicy::local_temp`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -163,6 +167,13 @@ impl CompiledPolicy {
             filesystem_read: self
                 .filesystem_read
                 .iter()
+                .filter(|a| a.origin.is_executable())
+                .map(|a| a.value.clone())
+                .collect(),
+            filesystem_read_noexec: self
+                .filesystem_read
+                .iter()
+                .filter(|a| !a.origin.is_executable())
                 .map(|a| a.value.clone())
                 .collect(),
             filesystem_deny: self
@@ -262,7 +273,9 @@ impl EffectiveGrantOverlap {
     pub fn layer(&self) -> OverlapLayer {
         match self.origin {
             Origin::Workspace => OverlapLayer::Config,
-            Origin::Provider(_) | Origin::TrustStore | Origin::Tools(_) => OverlapLayer::Provider,
+            Origin::Provider(_) | Origin::TrustStore | Origin::Tools(_) | Origin::HostMacosSdk => {
+                OverlapLayer::Provider
+            }
             _ => OverlapLayer::Backend,
         }
     }
@@ -473,9 +486,12 @@ impl CapabilityPlan {
         for value in &self.filesystem_read {
             caps = grant(caps, value, project_root, AccessMode::Read)?;
         }
+        for value in &self.filesystem_read_noexec {
+            caps = grant(caps, value, project_root, AccessMode::Read)?;
+        }
         #[cfg(target_os = "macos")]
         {
-            caps = scope_exec_to_read_grants(caps)?;
+            caps = scope_exec_to_read_grants(caps, &self.filesystem_read_noexec, project_root)?;
             caps = grant_pty_slaves(caps)?;
             caps = deny_writes(
                 caps,
@@ -539,7 +555,11 @@ impl CapabilityPlan {
                 });
             }
         }
-        for value in &self.filesystem_read {
+        for value in self
+            .filesystem_read
+            .iter()
+            .chain(&self.filesystem_read_noexec)
+        {
             if let Some(entry) = resolve_and_validate(value, project_root)? {
                 out.push(ResolvedGrant {
                     path: entry.canonical,
@@ -658,8 +678,19 @@ impl CapabilityPlan {
 /// from an already sandboxed process (`EPERM`, measured), so this has to
 /// be in the one profile the keeper applies.
 #[cfg(target_os = "macos")]
-fn scope_exec_to_read_grants(mut caps: CapabilitySet) -> Result<CapabilitySet, CapabilitySetError> {
+fn scope_exec_to_read_grants(
+    mut caps: CapabilitySet,
+    noexec: &[String],
+    project_root: &Path,
+) -> Result<CapabilitySet, CapabilitySetError> {
+    let mut noexec_entries = Vec::with_capacity(noexec.len());
+    for value in noexec {
+        if let Some(entry) = resolve_and_validate(value, project_root)? {
+            noexec_entries.push(entry);
+        }
+    }
     let mut rules = vec!["(deny process-exec*)".to_string()];
+    let mut noexec_denies = Vec::new();
     for cap in caps.fs_capabilities() {
         if !matches!(cap.access, AccessMode::Read | AccessMode::ReadWrite) {
             continue;
@@ -669,6 +700,25 @@ fn scope_exec_to_read_grants(mut caps: CapabilitySet) -> Result<CapabilitySet, C
         if cap.original != cap.resolved {
             spellings.push(cap.original.as_path());
         }
+        if cap.access == AccessMode::Read
+            && noexec_entries.iter().any(|e| {
+                cap.resolved == e.canonical
+                    || cap.original == e.as_written
+                    || cap.resolved == e.as_written
+            })
+        {
+            // nono 0.82 itself emits `(allow process-exec* (...))` for every
+            // `Read` capability before appending `platform_rules`; emit an
+            // explicit equal-specificity deny last so Seatbelt last-rule-wins
+            // denies exec inside data-only grants (`add-pixi-macos-sdkroot`).
+            for path in spellings {
+                noexec_denies.push(format!(
+                    "(deny process-exec* ({kind} \"{}\"))",
+                    seatbelt_escape(path)
+                ));
+            }
+            continue;
+        }
         for path in spellings {
             rules.push(format!(
                 "(allow process-exec* ({kind} \"{}\"))",
@@ -676,6 +726,7 @@ fn scope_exec_to_read_grants(mut caps: CapabilitySet) -> Result<CapabilitySet, C
             ));
         }
     }
+    rules.extend(noexec_denies);
     for rule in rules {
         caps = caps.platform_rule(rule)?;
     }
@@ -817,7 +868,12 @@ fn check_no_deny_overlaps_allow(
         let Ok(deny_canon) = resolve_canonical_or_ancestor(&deny_raw) else {
             continue;
         };
-        for allow in plan.filesystem_allow.iter().chain(&plan.filesystem_read) {
+        for allow in plan
+            .filesystem_allow
+            .iter()
+            .chain(&plan.filesystem_read)
+            .chain(&plan.filesystem_read_noexec)
+        {
             if is_within(deny, allow) {
                 return Err(CapabilitySetError::DenyOverlapsAllow {
                     deny: deny.clone(),
@@ -1398,6 +1454,156 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn noexec_read_grants_allow_read_without_process_exec() {
+        let root = project_dir();
+        let outside = std::env::temp_dir().join(format!(
+            "devcroft-noexec-sdk-{}-{}",
+            std::process::id(),
+            root.file_name().unwrap().to_string_lossy()
+        ));
+        let sdk = outside.join("SDKs/MacOSX.sdk");
+        std::fs::create_dir_all(&sdk).unwrap();
+        let (manifest, _) = parse("[sandbox]\nname = \"capsetnoexec\"\n").unwrap();
+
+        let compiled = compile(&manifest).with_macos_sdk_grant(sdk.to_string_lossy().into_owned());
+        let plan = compiled.to_capability_plan();
+        assert!(
+            plan.filesystem_read_noexec
+                .iter()
+                .any(|p| p.ends_with("MacOSX.sdk"))
+        );
+        let caps = plan.to_capability_set(&root).unwrap();
+        let rules = caps.platform_rules();
+        let canonical_sdk = sdk.canonicalize().unwrap();
+        let canonical_str = canonical_sdk.to_string_lossy().into_owned();
+        assert!(
+            !rules
+                .iter()
+                .any(|r| r.starts_with("(allow process-exec*") && r.contains(&canonical_str)),
+            "noexec grant must not emit allow process-exec rule: {rules:?}"
+        );
+        assert!(
+            rules.iter().any(|r| {
+                r == &format!(
+                    "(deny process-exec* (subpath \"{}\"))",
+                    seatbelt_escape(&canonical_sdk)
+                )
+            }),
+            "noexec grant must emit explicit deny process-exec rule: {rules:?}"
+        );
+        assert!(
+            caps.fs_capabilities()
+                .iter()
+                .any(|c| c.resolved == canonical_sdk && c.access == AccessMode::Read)
+        );
+
+        let _ = std::fs::remove_dir_all(&outside);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn seatbelt_noexec_denies_exec_while_allowing_read() {
+        const CHILD_ENV: &str = "DEVCROFT_SEATBELT_NOEXEC_CHILD";
+        if let Ok(spec) = std::env::var(CHILD_ENV) {
+            let mut parts = spec.splitn(2, '\n');
+            let project_root = PathBuf::from(parts.next().unwrap());
+            let sdk = PathBuf::from(parts.next().unwrap());
+            let (manifest, _) = parse("[sandbox]\nname = \"seatbeltnoexecchild\"\n").unwrap();
+            let caps = compile(&manifest)
+                .with_macos_sdk_grant(sdk.to_string_lossy().into_owned())
+                .to_capability_plan()
+                .to_capability_set(&project_root)
+                .unwrap();
+            if let Err(e) = nono::Sandbox::apply_auto(&caps) {
+                let msg = e.to_string();
+                if msg.contains("Operation not permitted") {
+                    eprintln!("skipping: Seatbelt cannot nest in this environment ({msg})");
+                    return;
+                }
+                panic!("unexpected Seatbelt apply_auto failure: {msg}");
+            }
+
+            let settings = std::fs::read_to_string(sdk.join("SDKSettings.json")).unwrap();
+            assert_eq!(settings, "{\"Version\":\"15.5\"}");
+
+            let sh_err = std::process::Command::new(sdk.join("hello.sh"))
+                .output()
+                .expect_err("noexec script inside macOS SDK must not execute");
+            assert_eq!(
+                sh_err.kind(),
+                std::io::ErrorKind::PermissionDenied,
+                "expected EPERM for noexec script: {sh_err}"
+            );
+
+            let bin_err = std::process::Command::new(sdk.join("hello-bin"))
+                .arg("--help")
+                .output()
+                .expect_err("noexec binary inside macOS SDK must not execute");
+            assert_eq!(
+                bin_err.kind(),
+                std::io::ErrorKind::PermissionDenied,
+                "expected EPERM for noexec binary: {bin_err}"
+            );
+            return;
+        }
+
+        if !crate::policy::backend_supported() {
+            eprintln!("skipping: this host has no usable Seatbelt support");
+            return;
+        }
+
+        use std::os::unix::fs::PermissionsExt;
+        let root = project_dir();
+        let outside = std::env::temp_dir().join(format!(
+            "devcroft-seatbelt-noexec-{}-{}",
+            std::process::id(),
+            root.file_name().unwrap().to_string_lossy()
+        ));
+        let sdk = outside.join("SDKs/MacOSX15.5.sdk");
+        std::fs::create_dir_all(&sdk).unwrap();
+        let canonical_sdk = sdk.canonicalize().unwrap();
+        std::fs::write(
+            canonical_sdk.join("SDKSettings.json"),
+            "{\"Version\":\"15.5\"}",
+        )
+        .unwrap();
+        let script = canonical_sdk.join("hello.sh");
+        std::fs::write(&script, "#!/bin/sh\necho ok\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let bin = canonical_sdk.join("hello-bin");
+        std::fs::copy(&exe, &bin).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let out = std::process::Command::new(&exe)
+            .args([
+                "--exact",
+                "policy::capability_set::tests::seatbelt_noexec_denies_exec_while_allowing_read",
+                "--nocapture",
+            ])
+            .env(
+                CHILD_ENV,
+                format!("{}\n{}", root.display(), canonical_sdk.display()),
+            )
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&outside);
+        let _ = std::fs::remove_dir_all(&root);
+        let child_stderr = String::from_utf8_lossy(&out.stderr);
+        if child_stderr.contains("skipping:") {
+            eprintln!("{}", child_stderr.trim_end());
+        }
+        assert!(
+            out.status.success(),
+            "child Seatbelt noexec probe failed:\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            child_stderr
+        );
     }
 
     #[cfg(target_os = "macos")]

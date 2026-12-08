@@ -484,6 +484,9 @@ fn up_locked(
             },
         )
         .map_err(UpError::Provider)?;
+    let macos_sdk_grant = provider
+        .macos_sdk_grant(project_root)
+        .map_err(UpError::Provider)?;
 
     // `network.services` names services the environment must declare, and
     // is checked here, before any state exists, so a typo fails as a typo
@@ -723,6 +726,7 @@ fn up_locked(
             local_temp: local_temp
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
+            macos_sdk_grant: macos_sdk_grant.clone(),
             host_shell_grants: Vec::new(),
         },
     )?;
@@ -740,6 +744,7 @@ fn up_locked(
         &trust_store.grants,
         proxy,
         tools.as_ref().map(|(origin, record)| (*origin, record)),
+        macos_sdk_grant.as_deref(),
         &exe,
         &runtime_plan,
     )
@@ -950,6 +955,7 @@ fn up_process(
     // The tooling layer's origin tag and its record, as `Meta` holds it, so
     // the grant compiled here is the one `policy --render` reconstructs.
     tools: Option<(&'static str, &state::ToolsRecord)>,
+    macos_sdk_grant: Option<&str>,
     exe: &Path,
     runtime_plan: &crate::runtime::RuntimePlan,
 ) -> Result<UpOutcome, UpError> {
@@ -1200,6 +1206,10 @@ fn up_process(
             &runtime_plan.host_libraries,
             runtime_plan.generation,
         );
+    let compiled = match macos_sdk_grant {
+        Some(sdk) => compiled.with_macos_sdk_grant(sdk),
+        None => compiled,
+    };
 
     // Who the sandbox's user is, in its view (`fleet::mount::Identity`):
     // only where there is a view, and only for the paths no grant covers.

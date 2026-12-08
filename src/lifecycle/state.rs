@@ -530,6 +530,10 @@ pub struct Meta {
     pub runtime_host_libraries: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_temp: Option<String>,
+    /// Opt-in, read-only, non-executable macOS SDK grant resolved by
+    /// devcroft itself (`add-pixi-macos-sdkroot`, `Origin::HostMacosSdk`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub macos_sdk_grant: Option<String>,
     /// What an older devcroft granted for the host's shell. Never written
     /// now; read so the first `up` after can say it is gone.
     #[serde(default)]
@@ -1075,6 +1079,7 @@ mod tests {
             runtime_object_id: None,
             runtime_host_libraries: Vec::new(),
             local_temp: None,
+            macos_sdk_grant: None,
         };
         write_meta(&paths.meta, &meta).unwrap();
         assert_eq!(read_meta(&paths.meta).unwrap(), Some(meta));
@@ -1117,6 +1122,7 @@ mod tests {
             runtime_object_id: None,
             runtime_host_libraries: Vec::new(),
             local_temp: None,
+            macos_sdk_grant: None,
         };
         write_meta(&paths.meta, &meta).unwrap();
         assert!(!paths.meta.with_extension("json.tmp").exists());

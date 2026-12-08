@@ -72,7 +72,16 @@ enum Kind {
 }
 
 /// The project's `[env.pixi]`, read from the same `devcroft.toml` `up` used.
-fn selection(root: &Path) -> Result<(Option<String>, String), ProviderError> {
+fn selection(
+    root: &Path,
+) -> Result<
+    (
+        Option<String>,
+        String,
+        Option<crate::config::MacosSdkSelector>,
+    ),
+    ProviderError,
+> {
     let path = root.join(crate::config::MANIFEST_FILE_NAME);
     let text = std::fs::read_to_string(&path).map_err(io(&path))?;
     let (manifest, _) = crate::config::parse(&text).map_err(|e| fail(e.to_string()))?;
@@ -80,7 +89,194 @@ fn selection(root: &Path) -> Result<(Option<String>, String), ProviderError> {
     Ok((
         pixi.manifest,
         pixi.environment.unwrap_or_else(|| "default".to_owned()),
+        pixi.macos_sdk,
     ))
+}
+
+const MACOS_SDK_ROOTS: &[&str] = &[
+    "/Library/Developer/CommandLineTools/SDKs",
+    "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs",
+];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResolvedMacosSdk {
+    path: String,
+    version: String,
+    settings_sha256: String,
+}
+
+fn parse_sdk_version(version: &str) -> Vec<u64> {
+    version
+        .split('.')
+        .map(|part| part.parse::<u64>().unwrap_or(0))
+        .collect()
+}
+
+fn inspect_macos_sdk_dir(candidate: &Path) -> Option<ResolvedMacosSdk> {
+    let canon_sdk = std::fs::canonicalize(candidate).ok()?;
+    if !std::fs::metadata(&canon_sdk).ok()?.is_dir() {
+        return None;
+    }
+    let sdk_name = canon_sdk.file_name()?.to_str()?;
+    if !(sdk_name.starts_with("MacOSX") && sdk_name.ends_with(".sdk")) {
+        return None;
+    }
+    let parent_name = canon_sdk.parent()?.file_name()?.to_str()?;
+    if parent_name != "SDKs" {
+        return None;
+    }
+    let settings_path = canon_sdk.join("SDKSettings.json");
+    let canon_settings = std::fs::canonicalize(&settings_path).ok()?;
+    if !canon_settings.starts_with(&canon_sdk)
+        || !std::fs::metadata(&canon_settings).ok()?.is_file()
+    {
+        return None;
+    }
+    let bytes = std::fs::read(&canon_settings).ok()?;
+    let json: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+    let version = json
+        .get("Version")
+        .and_then(serde_json::Value::as_str)
+        .filter(|v| !v.is_empty())?
+        .to_owned();
+    let digest = Sha256::digest(&bytes);
+    let settings_sha256: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    Some(ResolvedMacosSdk {
+        path: canon_sdk.to_string_lossy().into_owned(),
+        version,
+        settings_sha256,
+    })
+}
+
+fn scan_sdk_roots(roots: &[PathBuf]) -> (Vec<String>, Vec<ResolvedMacosSdk>) {
+    let mut default_targets: Vec<String> = Vec::new();
+    let mut by_path: BTreeMap<String, ResolvedMacosSdk> = BTreeMap::new();
+
+    for root in roots {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            continue;
+        };
+        let default_link = root.join("MacOSX.sdk");
+        if let Some(resolved) = inspect_macos_sdk_dir(&default_link)
+            && !default_targets.contains(&resolved.path)
+        {
+            default_targets.push(resolved.path.clone());
+        }
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else {
+                continue;
+            };
+            if !(name.starts_with("MacOSX") && name.ends_with(".sdk")) {
+                continue;
+            }
+            if let Some(resolved) = inspect_macos_sdk_dir(&entry.path()) {
+                by_path.entry(resolved.path.clone()).or_insert(resolved);
+            }
+        }
+    }
+
+    let mut candidates: Vec<ResolvedMacosSdk> = by_path.into_values().collect();
+    candidates.sort_by(|a, b| {
+        parse_sdk_version(&a.version)
+            .cmp(&parse_sdk_version(&b.version))
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    (default_targets, candidates)
+}
+
+fn discover_macos_sdk_in(
+    roots: &[PathBuf],
+    selector: &crate::config::MacosSdkSelector,
+) -> Result<ResolvedMacosSdk, ProviderError> {
+    let (default_targets, candidates) = scan_sdk_roots(roots);
+    match selector {
+        crate::config::MacosSdkSelector::Disabled => {
+            Err(fail("macOS SDK resolution was requested while disabled"))
+        }
+        crate::config::MacosSdkSelector::Default => {
+            for target in &default_targets {
+                if let Some(found) = candidates.iter().find(|c| &c.path == target) {
+                    return Ok(found.clone());
+                }
+            }
+            candidates.last().cloned().ok_or_else(|| {
+                fail(
+                    "no verified macOS SDK found under /Library/Developer/CommandLineTools/SDKs \
+                     or /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs; \
+                     install Apple Command Line Tools (`xcode-select --install`) or Xcode",
+                )
+            })
+        }
+        crate::config::MacosSdkSelector::Version(requested) => {
+            if let Some(exact) = candidates.iter().rfind(|c| c.version == *requested) {
+                return Ok(exact.clone());
+            }
+            let prefix = format!("{requested}.");
+            if let Some(prefixed) = candidates
+                .iter()
+                .filter(|c| c.version.starts_with(&prefix))
+                .max_by(|a, b| {
+                    parse_sdk_version(&a.version)
+                        .cmp(&parse_sdk_version(&b.version))
+                        .then_with(|| a.path.cmp(&b.path))
+                })
+            {
+                return Ok(prefixed.clone());
+            }
+            let mut versions: Vec<&str> = candidates.iter().map(|c| c.version.as_str()).collect();
+            versions.dedup();
+            let discovered = if versions.is_empty() {
+                "none".to_owned()
+            } else {
+                versions.join(", ")
+            };
+            Err(fail(format!(
+                "requested macOS SDK version `{requested}` was not found (discovered versions: {discovered})"
+            )))
+        }
+    }
+}
+
+fn discover_macos_sdk(
+    selector: &crate::config::MacosSdkSelector,
+) -> Result<ResolvedMacosSdk, ProviderError> {
+    let roots: Vec<PathBuf> = MACOS_SDK_ROOTS.iter().map(PathBuf::from).collect();
+    let (_, canonical_candidates) = scan_sdk_roots(&roots);
+    if !canonical_candidates.is_empty() {
+        return discover_macos_sdk_in(&roots, selector);
+    }
+    // Fallback to clean `xcrun --sdk macosx --show-sdk-path` only when
+    // neither canonical SDK directory has verified candidates.
+    if let Ok(output) = Command::new("/usr/bin/xcrun")
+        .env_clear()
+        .args(["--sdk", "macosx", "--show-sdk-path"])
+        .output()
+        && output.status.success()
+        && let Ok(raw_path) = std::str::from_utf8(&output.stdout)
+    {
+        let trimmed = raw_path.trim();
+        if !trimmed.is_empty()
+            && let Some(resolved) = inspect_macos_sdk_dir(Path::new(trimmed))
+            && let Some(parent) = Path::new(&resolved.path).parent()
+        {
+            return discover_macos_sdk_in(&[parent.to_path_buf()], selector);
+        }
+    }
+    discover_macos_sdk_in(&roots, selector)
+}
+
+pub(crate) fn macos_sdk_grant(root: &Path) -> Result<Option<String>, ProviderError> {
+    let (_, _, macos_sdk) = selection(root)?;
+    let Some(selector) = macos_sdk.filter(crate::config::MacosSdkSelector::is_enabled) else {
+        return Ok(None);
+    };
+    if !cfg!(target_os = "macos") {
+        return Err(fail(
+            "`env.pixi.macos_sdk` is only supported on macOS hosts",
+        ));
+    }
+    Ok(Some(discover_macos_sdk(&selector)?.path))
 }
 
 fn is_pixi_pyproject(path: &Path) -> Result<bool, ProviderError> {
@@ -236,6 +432,7 @@ pub(crate) struct Input {
     root: PathBuf,
     manifest: String,
     environment: String,
+    macos_sdk: Option<crate::config::MacosSdkSelector>,
     manifest_bytes: Vec<u8>,
     lock: Option<Vec<u8>>,
     config: Option<Vec<u8>>,
@@ -248,7 +445,7 @@ impl Input {
     /// state, not an error.
     fn load(root: &Path, strict: bool) -> Result<Self, ProviderError> {
         let root = root.canonicalize().map_err(io(root))?;
-        let (selector, environment) = selection(&root)?;
+        let (selector, environment, macos_sdk) = selection(&root)?;
         let (manifest, kind) = discover(&root, selector.as_deref())?;
         let manifest_path = root.join(&manifest);
         let manifest_bytes = std::fs::read(&manifest_path).map_err(io(&manifest_path))?;
@@ -282,6 +479,7 @@ impl Input {
             root,
             manifest,
             environment,
+            macos_sdk,
             manifest_bytes,
             lock,
             config,
@@ -765,6 +963,18 @@ pub(crate) fn fingerprint(root: &Path) -> Result<String, ProviderError> {
         parts.push(script.as_os_str().as_encoded_bytes().to_vec());
         parts.push(capture::optional_file_part(&input.root.join(script)));
     }
+    if let Some(selector) = input.macos_sdk.as_ref().filter(|s| s.is_enabled()) {
+        match discover_macos_sdk(selector) {
+            Ok(sdk) => {
+                parts.push(b"macos-sdk".to_vec());
+                parts.push(sdk.path.into_bytes());
+                parts.push(sdk.settings_sha256.into_bytes());
+            }
+            Err(_) => {
+                parts.push(b"macos-sdk-missing".to_vec());
+            }
+        }
+    }
     let parts: Vec<_> = parts.iter().map(Vec::as_slice).collect();
     Ok(capture::fingerprint(&parts))
 }
@@ -963,6 +1173,17 @@ pub(crate) fn resolve(
     materialization: Option<&super::Materialization<'_>>,
 ) -> Result<Resolution, ProviderError> {
     let input = Input::load(root, true)?;
+    let resolved_sdk = match input.macos_sdk.as_ref().filter(|s| s.is_enabled()) {
+        Some(selector) => {
+            if !cfg!(target_os = "macos") {
+                return Err(fail(
+                    "`env.pixi.macos_sdk` is only supported on macOS hosts",
+                ));
+            }
+            Some(discover_macos_sdk(selector)?)
+        }
+        None => None,
+    };
     let target = target().expect("checked by check_lock");
     // The file the policy grants: never the directory a `PATH` entry
     // links from.
@@ -1261,10 +1482,17 @@ pub(crate) fn resolve(
         &input.root,
         &crate::lifecycle::materialize::runtime_path(&object).to_string_lossy(),
     )?;
-    let activation = format!(
+    let mut activation = format!(
         "cd {}\n{hook}\nunset PIXI_EXE\n",
         shell_quote(&input.root.to_string_lossy())
     );
+    if let Some(sdk) = &resolved_sdk {
+        let quoted = shell_quote(&sdk.path);
+        activation.push_str(&format!(
+            "if [ -z \"${{SDKROOT:-}}\" ]; then export SDKROOT={quoted}; fi\n\
+             if [ -z \"${{CONDA_BUILD_SYSROOT:-}}\" ]; then export CONDA_BUILD_SYSROOT={quoted}; fi\n"
+        ));
+    }
 
     let bin = prefix.join("bin");
     let mut grants = vec![prefix.to_string_lossy().into_owned()];
@@ -1519,10 +1747,23 @@ pub fn diagnose(root: &Path) -> Result<String, ProviderError> {
             })
             .sum()
     }
+    let sdk_note = match input.macos_sdk.as_ref().filter(|s| s.is_enabled()) {
+        Some(_selector) if !cfg!(target_os = "macos") => {
+            "; macOS SDK unsupported on non-macOS host".to_owned()
+        }
+        Some(selector) => match discover_macos_sdk(selector) {
+            Ok(sdk) => {
+                let short_sha = &sdk.settings_sha256[..sdk.settings_sha256.len().min(12)];
+                format!("; macOS SDK {} at {} ({short_sha})", sdk.version, sdk.path)
+            }
+            Err(e) => format!("; macOS SDK error: {e}"),
+        },
+        None => String::new(),
+    };
     Ok(format!(
         "{version}; {} environment `{}` on {}, Conda and PyPI packages from any HTTPS channel, \
          installed confined; store {} bytes; `pixi run` is unavailable inside the sandbox, so \
-         tasks are not runnable by name",
+         tasks are not runnable by name{sdk_note}",
         input.manifest,
         input.environment,
         target().unwrap_or("unqualified"),
@@ -1910,5 +2151,103 @@ mod tests {
                 .any(|(n, p)| n.starts_with("zlib") && *p == crate::provider::Pin::Bytes),
             "{pins:?}"
         );
+    }
+
+    fn write_synthetic_sdk(sdks_dir: &Path, name: &str, version: &str) -> PathBuf {
+        let sdk = sdks_dir.join(name);
+        std::fs::create_dir_all(&sdk).unwrap();
+        std::fs::write(
+            sdk.join("SDKSettings.json"),
+            format!("{{\"Version\":\"{version}\"}}"),
+        )
+        .unwrap();
+        sdk
+    }
+
+    #[test]
+    fn macos_sdk_discovery_prefers_symlink_default_and_matches_versions() {
+        let dir = fixture("");
+        let sdks = dir.0.join("SDKs");
+        let sdk14 = write_synthetic_sdk(&sdks, "MacOSX14.5.sdk", "14.5");
+        let sdk15_2 = write_synthetic_sdk(&sdks, "MacOSX15.2.sdk", "15.2");
+        let _sdk15_5 = write_synthetic_sdk(&sdks, "MacOSX15.5.sdk", "15.5");
+        std::os::unix::fs::symlink(&sdk15_2, sdks.join("MacOSX.sdk")).unwrap();
+
+        let roots = vec![sdks.clone()];
+        let default =
+            discover_macos_sdk_in(&roots, &crate::config::MacosSdkSelector::Default).unwrap();
+        assert_eq!(default.version, "15.2");
+        assert_eq!(
+            Path::new(&default.path),
+            sdk15_2.canonicalize().unwrap().as_path()
+        );
+
+        let exact_14 = discover_macos_sdk_in(
+            &roots,
+            &crate::config::MacosSdkSelector::Version("14.5".to_owned()),
+        )
+        .unwrap();
+        assert_eq!(exact_14.version, "14.5");
+        assert_eq!(
+            Path::new(&exact_14.path),
+            sdk14.canonicalize().unwrap().as_path()
+        );
+
+        let prefix_15 = discover_macos_sdk_in(
+            &roots,
+            &crate::config::MacosSdkSelector::Version("15".to_owned()),
+        )
+        .unwrap();
+        assert_eq!(prefix_15.version, "15.5");
+
+        let err = discover_macos_sdk_in(
+            &roots,
+            &crate::config::MacosSdkSelector::Version("99.0".to_owned()),
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            err.contains("99.0") && err.contains("14.5") && err.contains("15.5"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn macos_sdk_discovery_rejects_non_sdks_parent_and_escaping_settings() {
+        let dir = fixture("");
+        let wrong_parent = dir.0.join("NotSDKs");
+        write_synthetic_sdk(&wrong_parent, "MacOSX15.5.sdk", "15.5");
+        assert!(
+            inspect_macos_sdk_dir(&wrong_parent.join("MacOSX15.5.sdk")).is_none(),
+            "parent dir not named SDKs must be rejected"
+        );
+
+        let sdks = dir.0.join("SDKs");
+        let sdk = sdks.join("MacOSX15.5.sdk");
+        std::fs::create_dir_all(&sdk).unwrap();
+        let outside_json = dir.0.join("outside.json");
+        std::fs::write(&outside_json, "{\"Version\":\"15.5\"}").unwrap();
+        std::os::unix::fs::symlink(&outside_json, sdk.join("SDKSettings.json")).unwrap();
+        assert!(
+            inspect_macos_sdk_dir(&sdk).is_none(),
+            "SDKSettings.json symlink escaping .sdk must be rejected"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn pixi_fingerprint_changes_with_macos_sdk_setting_and_host_sdk() {
+        if !Path::new("/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk").exists() {
+            return;
+        }
+        let f = fixture("[env.pixi]\nmacos_sdk = false\n");
+        let fp_disabled = fingerprint(&f.0).unwrap();
+
+        let base_toml = std::fs::read_to_string(f.0.join(crate::config::MANIFEST_FILE_NAME))
+            .unwrap()
+            .replace("macos_sdk = false", "macos_sdk = true");
+        std::fs::write(f.0.join(crate::config::MANIFEST_FILE_NAME), base_toml).unwrap();
+        let fp_enabled = fingerprint(&f.0).unwrap();
+        assert_ne!(fp_disabled, fp_enabled);
     }
 }

@@ -1846,3 +1846,33 @@ runtime generation `5` (60 applets total; `BASE_NAMES_REVISION = 2` unchanged).
 options (`-r`, `-N`, `-w`) and does not export a CLI entry point in its
 library target (`src/lib.rs`). Revisit if upstream exposes a library entry
 point and supports `-r`/`-N`/`-w`.
+
+---
+
+### Opt-in non-executable `host:macos-sdk` for pixi (`add-pixi-macos-sdkroot`)
+
+**Decision (2026-12-07):** Add `[env.pixi] macos_sdk = false | true | "<ver>"`
+(disabled by default; refused at layer `config`, exit 2, on non-macOS hosts or
+non-`pixi` providers) to resolve a verified canonical `SDKs/MacOSX*.sdk`
+directory on the host and grant it read-only and non-executable (`Origin::HostMacosSdk`,
+rendered as `host:macos-sdk (no-exec)`), setting `SDKROOT` and
+`CONDA_BUILD_SYSROOT` when unset.
+
+**Why a data-only `host:macos-sdk` exception is safe and why Seatbelt needs an explicit deny:**
+- Native C/C++/Rust/macOS builds inside `provider = "pixi"` still use a
+  provider-installed compiler (`clang`, `rustc` inside `~/.local/share/devcroft-artifacts/pixi/`)
+  that links Apple system headers and `.tbd` stubs (`MacOSX*.sdk`). Neither
+  `/Library/Developer/CommandLineTools` nor `/usr/bin` is granted: host tools
+  such as `/usr/bin/clang` and CLT `clang` remain denied.
+- Measured on macOS arm64 with `nono 0.82.0`: `nono::sandbox::macos::generate_profile`
+  now emits `(allow process-exec* (...))` for every `Read` capability in
+  `caps.fs_capabilities()` *before* appending `platform_rules()`. Under
+  Seatbelt's last-rule-wins rule order, simply omitting an allow rule inside
+  `scope_exec_to_read_grants` left executables inside a `Read` capability
+  runnable. devcroft therefore emits explicit equal-specificity
+  `(deny process-exec* (subpath "..."))` rules after `allow` rules for every
+  `filesystem_read_noexec` grant, verified to allow reading `SDKSettings.json`
+  while refusing execution of scripts and copied Mach-O binaries inside the SDK
+  with `EPERM`.
+- Revisit if Conda distributes an open-source Apple SDK sysroot archive with a
+  clean redistributable license under `conda-forge`.

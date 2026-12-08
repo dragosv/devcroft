@@ -859,6 +859,10 @@ pub trait ProviderEntry {
     fn native(&self) -> Option<&'static str> {
         None
     }
+
+    fn macos_sdk_grant(&self, _project_root: &Path) -> Result<Option<String>, ProviderError> {
+        Ok(None)
+    }
 }
 
 impl ProviderEntry for ProviderKind {
@@ -894,6 +898,13 @@ impl ProviderEntry for ProviderKind {
 
     fn native(&self) -> Option<&'static str> {
         ProviderKind::native(*self)
+    }
+
+    fn macos_sdk_grant(&self, project_root: &Path) -> Result<Option<String>, ProviderError> {
+        match self {
+            ProviderKind::Pixi => pixi::macos_sdk_grant(project_root),
+            _ => Ok(None),
+        }
     }
 }
 

@@ -1041,6 +1041,7 @@ fn bind_probe_main(args: &[String]) -> i32 {
     let plan = devcroft::policy::CapabilityPlan {
         filesystem_allow: Vec::new(),
         filesystem_read: Vec::new(),
+        filesystem_read_noexec: Vec::new(),
         filesystem_deny: Vec::new(),
         filesystem_write_deny: Vec::new(),
         local_temp: None,
@@ -4400,6 +4401,10 @@ fn compile_with_provider_grants(
                 )
             }
         }
+        None => compiled,
+    };
+    let compiled = match &meta.macos_sdk_grant {
+        Some(sdk) => compiled.with_macos_sdk_grant(sdk.clone()),
         None => compiled,
     };
     let compiled = match &meta.local_temp {

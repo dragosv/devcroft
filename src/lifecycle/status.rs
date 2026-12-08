@@ -442,6 +442,7 @@ mod tests {
                     runtime_object_id: None,
                     runtime_host_libraries: Vec::new(),
                     local_temp: None,
+                    macos_sdk_grant: None,
                     host_shell_grants: Vec::new(),
                 },
             )

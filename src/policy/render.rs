@@ -480,7 +480,11 @@ fn render_section(out: &mut String, title: &str, values: &[AnnotatedValue]) {
         return;
     }
     for v in values {
-        writeln!(out, "  {:<40} {}", v.value, v.origin).unwrap();
+        if v.origin.is_executable() {
+            writeln!(out, "  {:<40} {}", v.value, v.origin).unwrap();
+        } else {
+            writeln!(out, "  {:<40} {} (no-exec)", v.value, v.origin).unwrap();
+        }
     }
 }
 
@@ -545,6 +549,22 @@ mod tests {
         assert!(out.contains("~/.ssh") && out.contains("baseline"));
         assert!(out.contains("network.block: false"));
         assert!(out.contains("github.com") && out.contains("manifest:network.allow"));
+    }
+
+    #[test]
+    fn render_marks_macos_sdk_grant_no_exec() {
+        let (manifest, _) = parse("[sandbox]\nname = \"myproj\"\n").unwrap();
+        let out = render(
+            &compile(&manifest)
+                .with_macos_sdk_grant("/Library/Developer/CommandLineTools/SDKs/MacOSX15.5.sdk"),
+        );
+        assert!(
+            out.lines().any(|l| {
+                l.contains("/Library/Developer/CommandLineTools/SDKs/MacOSX15.5.sdk")
+                    && l.contains("host:macos-sdk (no-exec)")
+            }),
+            "{out}"
+        );
     }
 
     /// `add-mount-isolation` spec: "policy --render SHALL show what a
