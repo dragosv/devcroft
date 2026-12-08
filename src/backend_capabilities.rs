@@ -40,6 +40,15 @@ pub enum Status {
     /// distinct from `NotAdopted`, which is devcroft's own choice not to
     /// use something the platform *can* provide.
     Unsupported,
+    /// The capability's subject does not exist on this platform (measured,
+    /// not assumed).
+    ///
+    /// Distinct from all other variants: not an unenforced platform
+    /// constraint (`Unsupported`), not an unmeasured belief (`Unverified`),
+    /// and not something devcroft declined (`NotAdopted`). Must cite what
+    /// established the subject's absence to the same evidence standard as
+    /// every other status (`add-not-applicable-status`).
+    NotApplicable,
     /// The backend library offers this; devcroft does not configure or
     /// use it. Recorded rather than omitted, because the gap between
     /// offered and adopted is the whole point of this matrix once there
@@ -60,6 +69,7 @@ impl fmt::Display for Status {
             Status::Enforced => "enforced",
             Status::EnforcedWithNamedDegradation => "enforced (degraded)",
             Status::Unsupported => "unsupported",
+            Status::NotApplicable => "not-applicable",
             Status::NotAdopted => "not-adopted",
             Status::Unverified => "unverified",
         })
@@ -360,9 +370,14 @@ pub fn capabilities() -> &'static [Capability] {
                     open until this change traced it.",
             },
             macos: PlatformStatus {
-                status: Status::Unverified,
-                evidence: "Seatbelt has no scoping-ABI equivalent \
-                    examined; unmeasured on a macOS host.",
+                status: Status::NotApplicable,
+                evidence: "Darwin has no abstract unix socket namespace: it treats \
+                    sun_path as an ordinary pathname, so an empty path does not \
+                    exist. Measured on aarch64-darwin with two independent probes \
+                    to rule out a Python C-string binding artefact: Python \
+                    `bind(\"\\0devcroft-probe\")` returns ENOENT, and C `sockaddr_un` \
+                    with `sun_path[0] == 0` and an explicit `addrlen` returns ENOENT. \
+                    Nothing to reach and nothing to scope.",
             },
             linux_probe: Some(landlock_scoping_available),
             macos_probe: None,
@@ -731,5 +746,52 @@ mod tests {
         names.sort_unstable();
         names.dedup();
         assert_eq!(names.len(), before, "duplicate capability name");
+    }
+
+    #[test]
+    fn not_applicable_status_and_abstract_unix_sockets_contract() {
+        assert_eq!(Status::NotApplicable.to_string(), "not-applicable");
+
+        for cap in capabilities() {
+            if cap.linux.status == Status::NotApplicable {
+                assert!(
+                    cap.linux_probe.is_none(),
+                    "{}: not-applicable on Linux must not carry a host probe",
+                    cap.name
+                );
+            }
+            if cap.macos.status == Status::NotApplicable {
+                assert!(
+                    cap.macos_probe.is_none(),
+                    "{}: not-applicable on macOS must not carry a host probe",
+                    cap.name
+                );
+            }
+        }
+
+        let abstract_unix = capabilities()
+            .iter()
+            .find(|c| c.name == "abstract-unix-sockets")
+            .unwrap();
+        assert_eq!(
+            abstract_unix.linux.status,
+            Status::EnforcedWithNamedDegradation
+        );
+        assert_eq!(abstract_unix.macos.status, Status::NotApplicable);
+        assert!(abstract_unix.macos.evidence.contains("Python"));
+        assert!(abstract_unix.macos.evidence.contains("sockaddr_un"));
+
+        let per_agent_netns = capabilities()
+            .iter()
+            .find(|c| c.name == "per-agent-network-namespace")
+            .unwrap();
+        assert_eq!(per_agent_netns.macos.status, Status::Unsupported);
+
+        assert!(
+            !capabilities()
+                .iter()
+                .any(|c| c.macos.status == Status::Unverified),
+            "every macOS capability matrix row must be measured"
+        );
     }
 }

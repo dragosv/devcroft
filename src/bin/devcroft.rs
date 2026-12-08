@@ -1907,8 +1907,8 @@ fn doctor_backend() -> bool {
 ///
 /// **Never fails `doctor`** — a `[FAIL]` here would mean "this host
 /// cannot do something devcroft claims to enforce", which is real for
-/// `NotAdopted`/`Unsupported`/`Unverified` entries by definition, not a
-/// broken host. Reported as `[INFO]` throughout, matching
+/// `NotAdopted`/`Unsupported`/`NotApplicable`/`Unverified` entries by
+/// definition, not a broken host. Reported as `[INFO]` throughout, matching
 /// `doctor_agent_namespaces`'s own reasoning for the identical choice.
 ///
 /// Spec: "`doctor` SHALL NOT probe the host" for `NotAdopted` entries —
@@ -1929,6 +1929,9 @@ fn doctor_backend_capabilities() {
             }
             Status::Unsupported => {
                 println!("  [INFO] {:<32} unsupported on this platform", cap.name);
+            }
+            Status::NotApplicable => {
+                println!("  [INFO] {:<32} not-applicable on this platform", cap.name);
             }
             Status::Unverified => {
                 println!(

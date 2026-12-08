@@ -325,6 +325,15 @@ kinds and Landlock treats them differently:
   Requires Landlock ABI V6+; older kernels get no enforcement here, which
   `add-backend-capabilities`'s matrix records as the platform boundary
   rather than a gap in what devcroft asks for.
+  On macOS (`aarch64-darwin`), `abstract-unix-sockets` moved from `unverified`
+  to `not-applicable` (`add-not-applicable-status`): Darwin treats `sun_path`
+  as a filesystem pathname and has no abstract namespace. Measured with two
+  independent probes so `unverified` wouldn't be replaced by an assumption
+  or a C-string binding artefact: Python `bind("\0devcroft-probe")` and C
+  `sockaddr_un` with `sun_path[0] == 0` and an explicit `addrlen` both return
+  `ENOENT`. Keeping `not-applicable` distinct from `unsupported` avoids
+  misrepresenting an absent threat as a platform loss (unlike
+  `per-agent-network-namespace`, which remains `unsupported` on macOS).
 - **Pathname** sockets (`/nix/var/nix/daemon-socket/socket`) were not
   expressible at any Landlock ABI — the half `add-mount-isolation`
   closes, described above.

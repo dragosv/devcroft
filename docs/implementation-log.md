@@ -1492,3 +1492,14 @@ Implemented groups 2–5 across `src/` (`config`, `policy`, `trust_store`, `life
   - Full `--no-fail-fast` sweep with `DEVCROFT_TEST_PROVIDER=test`: ~60 integration targets passed (`nix`, `devbox`, `devenv`, `mise`, `test` rows); the 5 migrated assertion failures (`config_warnings_cli`, `filesystem_deny_never_compiles`, `provider_addition_is_inert`, `provisioning_attribution`, `pixi_provider_e2e`) were fixed and re-verified green above. One unrelated failure remained: `tests/broker_claude.rs` (`claude-code-2.1.293` / Bun v1.4.3 macOS arm64 exited with `TypeError: Failed to format a number` inside Bun's bundle before making an HTTP request; `provider_addition_is_inert` confirms baseline Seatbelt grants did not change).
   - **Material skips on macOS ARM64:** Linux mount/PID/user/network namespace & Landlock tests (`mount_locked_flags`, `mount_view_e2e`, `up_pid_namespace`, `runtime_namespace`, `isolated_egress_e2e`, `network_isolation_e2e`, `abstract_socket_not_reachable`, `fleet_*`), `postgres` (`shmget` unsupported under Seatbelt), `rsync` (`chdir` refused under Seatbelt), unauthenticated `flox` FloxHub tests under `DEVCROFT_TEST_PROVIDER=test`, `DEVCROFT_TEST_NODE` JS test, and `script` PTY test.
   - **Linux pending:** tasks `1.1`–`1.3`, `2.4` (live `fleet` CLI), `3.3`/`3.10`/`7.2` (Landlock), `3.6` (fleet mount view), `3.7` (curl/git/Go/Node TLS matrix), and `5.1` (Linux sample `/tmp` checks + online `flox-clap`/`nix-go`).
+
+**`add-not-applicable-status` implementation (2026-12-08, macOS ARM64).**
+Added `Status::NotApplicable` (`"not-applicable"`) to the closed capability
+vocabulary in `src/backend_capabilities.rs`, updated `doctor_backend_capabilities()`
+in `src/bin/devcroft.rs`, moved `abstract-unix-sockets` on macOS from `unverified`
+to `not-applicable` (citing both independent `aarch64-darwin` probes: Python
+`bind("\0devcroft-probe")` -> `ENOENT` and C `sockaddr_un` with explicit `addrlen`
+-> `ENOENT`), kept Linux rows and macOS `per-agent-network-namespace` (`unsupported`)
+unchanged, and recorded the measurement in `docs/known-gaps.md`. `devcroft doctor`
+on macOS ARM64 now reports `not-applicable on this platform` for `abstract-unix-sockets`
+with zero `unverified` capability entries; Linux verification (`task 5.5`) remains pending.
