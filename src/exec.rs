@@ -47,6 +47,7 @@ pub enum ExecError {
     /// e.g. `cmd` doesn't exist).
     SpawnErr(String),
     Protocol(io::Error),
+    Terminal(io::Error),
 }
 
 impl fmt::Display for ExecError {
@@ -58,6 +59,7 @@ impl fmt::Display for ExecError {
             ExecError::Connect(e) => write!(f, "connecting to keeper: {e}"),
             ExecError::SpawnErr(msg) => write!(f, "keeper refused to spawn: {msg}"),
             ExecError::Protocol(e) => write!(f, "keeper protocol error: {e}"),
+            ExecError::Terminal(e) => write!(f, "configuring local terminal raw mode: {e}"),
         }
     }
 }
@@ -154,10 +156,10 @@ pub fn shell(sandbox_name: &str, req: &ShellRequest) -> Result<i32, ExecError> {
         result => result?,
     };
 
-    // Held only for its `Drop` — restores the terminal on every return
-    // path once this falls out of scope. A no-op if stdin isn't actually
-    // a tty (e.g. this test process, or `shell` run non-interactively).
-    let _raw_mode = RawModeGuard::enable();
+    // Local raw mode and forwarded-signal blocking happen inside
+    // `stream_session`, strictly after `SpawnOk`, so interrupting a slow
+    // spawn keeps default signal handling and `SpawnErr` renders in cooked
+    // mode (`support-osc7501-terminal` 2.1).
     stream_session(stream, interactive)
 }
 
@@ -196,12 +198,22 @@ fn connect_and_spawn(
 /// `shell` — the only difference between them is which signals get
 /// blocked and what a pty session does with `SIGWINCH`.
 fn stream_session(stream: UnixStream, pty: bool) -> Result<i32, ExecError> {
-    // Block the forwarded signals on this (main) thread *before* spawning
-    // any other thread, so the mask — and with it, "a dedicated thread
-    // handles these signals, nothing dies from the default disposition"
-    // — is inherited by all of them (same technique as the keeper's own
-    // shutdown handler in src/bin/devcroft.rs).
+    // Block the forwarded signals on this (main) thread *before* enabling raw
+    // mode or spawning any other thread, so the mask — and with it, "a
+    // dedicated thread handles these signals, nothing dies from the default
+    // disposition" — is inherited by all threads (same technique as the
+    // keeper's shutdown handler in src/bin/devcroft.rs).
     let signal_set = block_forwarded_signals(pty);
+
+    // Enable raw mode only after `SpawnOk` and after blocking signals,
+    // failing the session rather than running in cooked mode if `tcsetattr`
+    // fails, and restoring the original terminal attributes via `Drop` on
+    // every observable exit.
+    let _raw_mode = if pty {
+        Some(RawModeGuard::enable().map_err(ExecError::Terminal)?)
+    } else {
+        None
+    };
 
     let write_half = stream.try_clone().map_err(ExecError::Connect)?;
     // Held by the signal forwarder so it can end the session from this side
@@ -394,41 +406,71 @@ fn terminal_size() -> Option<PtySize> {
     })
 }
 
-/// Puts stdin into raw mode (no echo, no line buffering, no signal-
-/// generating control characters — `shell`'s pty and the sandboxed
+/// Puts the terminal on `fd` into raw mode (no echo, no line buffering, no
+/// signal-generating control characters — `shell`'s pty and the sandboxed
 /// shell's own line discipline own all of that now) for the scope of this
-/// guard, restoring the original terminal settings on drop. A no-op, both
-/// ways, when stdin isn't a tty.
+/// guard, retrying `EINTR`, failing on any other `tcgetattr`/`tcsetattr`
+/// error, and restoring the original terminal settings on drop. A no-op when
+/// `fd` is not a TTY.
 struct RawModeGuard {
+    fd: libc::c_int,
     original: Option<libc::termios>,
 }
 
+fn tcgetattr_retry(fd: libc::c_int) -> io::Result<libc::termios> {
+    // SAFETY: zero-initialized `libc::termios` is valid to pass to `tcgetattr`.
+    let mut term: libc::termios = unsafe { std::mem::zeroed() };
+    loop {
+        // SAFETY: `fd` is a valid open descriptor and `&mut term` points to initialized stack memory.
+        if unsafe { libc::tcgetattr(fd, &mut term) } == 0 {
+            return Ok(term);
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() != io::ErrorKind::Interrupted {
+            return Err(err);
+        }
+    }
+}
+
+fn tcsetattr_retry(fd: libc::c_int, term: &libc::termios) -> io::Result<()> {
+    loop {
+        // SAFETY: `fd` is an open descriptor and `term` is a valid initialized `libc::termios`.
+        if unsafe { libc::tcsetattr(fd, libc::TCSANOW, term) } == 0 {
+            return Ok(());
+        }
+        let err = io::Error::last_os_error();
+        if err.kind() != io::ErrorKind::Interrupted {
+            return Err(err);
+        }
+    }
+}
+
 impl RawModeGuard {
-    fn enable() -> Self {
-        let mut term: libc::termios = unsafe { std::mem::zeroed() };
-        if unsafe { libc::isatty(libc::STDIN_FILENO) } == 0
-            || unsafe { libc::tcgetattr(libc::STDIN_FILENO, &mut term) } != 0
-        {
-            return RawModeGuard { original: None };
+    fn enable() -> io::Result<Self> {
+        Self::enable_on_fd(libc::STDIN_FILENO)
+    }
+
+    fn enable_on_fd(fd: libc::c_int) -> io::Result<Self> {
+        // SAFETY: `isatty` has no preconditions beyond passing a `c_int` fd.
+        if unsafe { libc::isatty(fd) } == 0 {
+            return Ok(RawModeGuard { fd, original: None });
         }
-        let original = term;
-        let mut raw = term;
-        unsafe {
-            libc::cfmakeraw(&mut raw);
-            libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &raw);
-        }
-        RawModeGuard {
+        let original = tcgetattr_retry(fd)?;
+        let mut raw = original;
+        // SAFETY: `raw` is a valid initialized `libc::termios`.
+        unsafe { libc::cfmakeraw(&mut raw) };
+        tcsetattr_retry(fd, &raw)?;
+        Ok(RawModeGuard {
+            fd,
             original: Some(original),
-        }
+        })
     }
 }
 
 impl Drop for RawModeGuard {
     fn drop(&mut self) {
-        if let Some(term) = self.original {
-            unsafe {
-                libc::tcsetattr(libc::STDIN_FILENO, libc::TCSANOW, &term);
-            }
+        if let Some(term) = &self.original {
+            let _ = tcsetattr_retry(self.fd, term);
         }
     }
 }
@@ -503,9 +545,45 @@ mod tests {
         if unsafe { libc::isatty(libc::STDIN_FILENO) } != 0 {
             return;
         }
-        let guard = RawModeGuard::enable();
+        let guard = RawModeGuard::enable().unwrap();
         assert!(guard.original.is_none());
         drop(guard); // must not panic with nothing to restore
+    }
+
+    #[test]
+    fn raw_mode_guard_enables_raw_mode_on_pty_and_restores_on_drop() {
+        let pty = crate::keeper::pty::open_pty(&PtySize { rows: 24, cols: 80 }).unwrap();
+        let slave_fd = pty.slave_fd;
+        let before = tcgetattr_retry(slave_fd).unwrap();
+        assert_ne!(
+            before.c_lflag & libc::ICANON,
+            0,
+            "pty should start canonical"
+        );
+
+        {
+            let guard = RawModeGuard::enable_on_fd(slave_fd).unwrap();
+            assert!(guard.original.is_some());
+            let during = tcgetattr_retry(slave_fd).unwrap();
+            assert_eq!(during.c_lflag & (libc::ICANON | libc::ECHO), 0);
+        }
+
+        let after = tcgetattr_retry(slave_fd).unwrap();
+        // Darwin sets/clears `PENDIN` as internal tty discipline state across tcsetattr.
+        assert_eq!(
+            after.c_lflag & !libc::PENDIN,
+            before.c_lflag & !libc::PENDIN
+        );
+        assert_ne!(after.c_lflag & (libc::ICANON | libc::ECHO | libc::ISIG), 0);
+        assert_eq!(after.c_iflag, before.c_iflag);
+        assert_eq!(after.c_oflag, before.c_oflag);
+        // SAFETY: `slave_fd` is owned by this test until closed here.
+        unsafe { libc::close(slave_fd) };
+    }
+
+    #[test]
+    fn tcsetattr_retry_fails_cleanly_on_bad_fd() {
+        assert!(tcsetattr_retry(-1, &unsafe { std::mem::zeroed() }).is_err());
     }
 
     /// End-to-end against a real (in-process, unrestricted) `Keeper` —

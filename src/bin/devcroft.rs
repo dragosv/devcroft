@@ -3349,9 +3349,20 @@ fn cli_logs(args: &[String]) -> i32 {
         }
     };
 
-    match devcroft::lifecycle::logs(&name, tail) {
-        Ok(text) => {
-            print!("{text}");
+    match devcroft::lifecycle::logs_bytes(&name, tail) {
+        Ok(bytes) => {
+            use std::io::Write;
+            // SAFETY: `isatty` has no preconditions beyond passing a valid fd integer.
+            let rendered = if unsafe { libc::isatty(libc::STDOUT_FILENO) } != 0 {
+                devcroft::lifecycle::escape_terminal_controls(&bytes)
+            } else {
+                bytes
+            };
+            let mut out = std::io::stdout().lock();
+            if let Err(e) = out.write_all(&rendered).and_then(|()| out.flush()) {
+                eprintln!("devcroft logs: {e}");
+                return 1;
+            }
             0
         }
         Err(e) => {

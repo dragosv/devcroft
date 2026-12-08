@@ -189,3 +189,7 @@ rustls = "0.23"
 brush-shell = "0.5.0"
 # `uu_echo`, `uu_pwd` and `uu_sleep` for `examples/test-row-sh.rs` come from
 # `[dependencies]` since `add-own-userland` linked the runtime in.
+
+[[test]]
+name = "osc7501_transport"
+harness = false

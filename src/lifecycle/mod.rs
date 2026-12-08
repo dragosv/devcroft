@@ -35,7 +35,10 @@ pub use state::{
     Allocation, Health, Meta, StatePaths, ToolsRecord, client_key_paths, fleet_state_dir, health,
     policy_digest, read_meta,
 };
-pub use status::{KeeperStatus, SandboxStatus, SandboxSummary, StatusError, logs, ps, status};
+pub use status::{
+    KeeperStatus, SandboxStatus, SandboxSummary, StatusError, escape_terminal_controls, logs,
+    logs_bytes, ps, status,
+};
 pub use terminate::{GRACE_PERIOD, TerminateError, down, rm};
 pub(crate) use up::is_keeper_internal;
 pub use up::{

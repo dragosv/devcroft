@@ -233,8 +233,16 @@ fn attention(project_root: Option<&str>, name: &str) -> Attention {
 /// redirects to this file). `tail_lines` limits to the last N lines;
 /// `None` returns everything.
 pub fn logs(sandbox_name: &str, tail_lines: Option<usize>) -> io::Result<String> {
+    let bytes = logs_bytes(sandbox_name, tail_lines)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Raw log bytes for `sandbox_name` (`support-osc7501-terminal` 2.2):
+/// returns exact bytes when piped, allowing TTY output to escape C0/C1
+/// terminal controls separately without altering the stored log or piped stream.
+pub fn logs_bytes(sandbox_name: &str, tail_lines: Option<usize>) -> io::Result<Vec<u8>> {
     let paths = StatePaths::new(sandbox_name)?;
-    let mut contents = std::fs::read_to_string(&paths.log)?;
+    let mut contents = std::fs::read(&paths.log)?;
 
     // Service output lives in a second file, because process-compose
     // writes it there (`-L`) rather than to the keeper's stdout. Appended
@@ -245,24 +253,54 @@ pub fn logs(sandbox_name: &str, tail_lines: Option<usize>) -> io::Result<String>
     // line with the emitting process's name, which satisfies the
     // per-service attribution requirement without devcroft re-tagging.
     if let Some(meta) = state::read_meta(&paths.meta)?
-        && let Ok(service_log) = std::fs::read_to_string(crate::services::log_path(
+        && let Ok(service_log) = std::fs::read(crate::services::log_path(
             Path::new(&meta.project_root),
             sandbox_name,
         ))
-        && !service_log.trim().is_empty()
+        && service_log.iter().any(|b| !b.is_ascii_whitespace())
     {
-        contents.push_str("\n--- services ---\n");
-        contents.push_str(&service_log);
+        contents.extend_from_slice(b"\n--- services ---\n");
+        contents.extend_from_slice(&service_log);
     }
 
     match tail_lines {
         None => Ok(contents),
         Some(n) => {
-            let lines: Vec<&str> = contents.lines().collect();
+            let trimmed = contents.strip_suffix(b"\n").unwrap_or(&contents);
+            let lines: Vec<&[u8]> = if trimmed.is_empty() {
+                Vec::new()
+            } else {
+                trimmed.split(|&b| b == b'\n').collect()
+            };
             let start = lines.len().saturating_sub(n);
-            Ok(lines[start..].join("\n"))
+            Ok(lines[start..].join(&b'\n'))
         }
     }
+}
+
+/// Escapes every C0 and C1 control character (except `\n` and `\t`), `DEL`,
+/// UTF-8 C1 (`U+0080`..=`U+009F`), and raw non-UTF-8 bytes (including raw 8-bit
+/// C1 `0x80`..=`0x9f`) as visible `\xNN` sequences so viewing logs on a TTY
+/// cannot emit OSC 7501 or any other terminal control sequence.
+pub fn escape_terminal_controls(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        for ch in chunk.valid().chars() {
+            let code = ch as u32;
+            if ch == '\n' || ch == '\t' {
+                out.push(code as u8);
+            } else if code < 0x20 || code == 0x7f || (0x80..=0x9f).contains(&code) {
+                out.extend_from_slice(format!("\\x{code:02x}").as_bytes());
+            } else {
+                let mut buf = [0u8; 4];
+                out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+            }
+        }
+        for &b in chunk.invalid() {
+            out.extend_from_slice(format!("\\x{b:02x}").as_bytes());
+        }
+    }
+    out
 }
 
 /// Every sandbox with existing state (cli spec: "`ps` lists all
@@ -520,5 +558,20 @@ mod tests {
         );
 
         server.join().unwrap();
+    }
+
+    #[test]
+    fn escape_terminal_controls_renders_c0_and_c1_visibly_and_keeps_text() {
+        let input = b"line1\tcol2\n\x1b]7501;state=working\x1b\\\x07\x9d7501;state=done\x9c\xc2\x9d\x7f\xe2\x80\x94\n";
+        let escaped = escape_terminal_controls(input);
+        let s = std::str::from_utf8(&escaped).unwrap();
+        assert_eq!(
+            s,
+            "line1\tcol2\n\\x1b]7501;state=working\\x1b\\\\x07\\x9d7501;state=done\\x9c\\x9d\\x7f\u{2014}\n"
+        );
+        assert!(!escaped.contains(&0x1b));
+        assert!(!escaped.contains(&0x07));
+        assert!(!escaped.contains(&0x9d));
+        assert!(!escaped.contains(&0x7f));
     }
 }
