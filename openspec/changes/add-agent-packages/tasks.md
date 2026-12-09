@@ -1,6 +1,6 @@
 ## 0. Fixtures and the qualification record
 
-- [ ] 0.1 Build `devcroft-test-agent`, a Rust multicall fixture under `tests/fixtures/`, with these personalities:
+- [x] 0.1 Build `devcroft-test-agent`, a Rust multicall fixture under `tests/fixtures/`, with these personalities:
   - CLI and PTY;
   - OSC 7501;
   - process trees, including `setsid`, double fork and inherited stdio;
@@ -14,11 +14,11 @@
   - Define in-process tools for reading and editing a file, running a command and reporting a result, and no others.
   - Build it on `linux-aarch64` and `macos-arm64`. Confirm that devcroft’s `Cargo.lock`, `THIRD-PARTY-LICENSES.md` and `cargo package --list` are unchanged.
   - Run it inside a sandbox to edit a file and run the project test, in scripted mode and against `fake-llm` through the broker, both in CI.
-- [ ] 0.3 Build `tests/fixtures/fake-llm` in the same fixtures workspace.
+- [x] 0.3 Build `tests/fixtures/fake-llm` in the same fixtures workspace.
   - It speaks OpenAI chat completions with SSE streaming, and it is structured so that Anthropic Messages can be added for `add-claude-agent-recipe`.
   - Each scenario is a script of answers matched on request content. An unexpected request fails the run.
   - It records what it received: headers, tool schemas and prompts.
-- [ ] 0.4 Add the broker’s upstream override and test CA under `test-support` only, next to the existing seam in `src/proxy/server.rs`. Prove both directions:
+- [x] 0.4 Add the broker’s upstream override and test CA under `test-support` only, next to the existing seam in `src/proxy/server.rs`. Prove both directions:
   - a build without the feature, given every input the hook reads, still connects only to the declared host with the normal trust store;
   - a build with it delivers the synthetic key, never the placeholder, to `fake-llm`.
 - [ ] 0.5 Define the versioned qualification record: rows per artifact digest, devcroft version, backend and its version, platform, launch path and auth mode, and declared versus observed results (`pass`, `fail`, `drift`, `skipped`, `unknown`). Make `agent list`, `doctor`, the CI release gate and `docs/agents.md` read it. Prove that a skipped or unknown mandatory probe leaves a row unqualified.

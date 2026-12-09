@@ -284,3 +284,13 @@ longer than 16 KiB is cut, and the line ends in `[truncated]`.
   `amp login`, Copilot's device flow) were not tried.
 - **macOS.** Not run. Its boundary is Seatbelt with no view, so none of the
   three fixes above is what decides there, and nothing here predicts it.
+
+## Qualification record
+
+Recipe support published by `agent list`, `doctor`, and CI release gates comes
+from [agents/qualification-record.toml](../agents/qualification-record.toml).
+
+<!-- qualification-record:start -->
+No recipes are qualified yet in `agents/qualification-record.toml` (schema v1).
+<!-- qualification-record:end -->
+

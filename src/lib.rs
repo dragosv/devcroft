@@ -25,6 +25,7 @@
 //! internals happen to look like today.
 
 pub mod agent_hook;
+pub mod agent_qualification;
 pub mod backend_capabilities;
 pub mod config;
 pub mod exec;

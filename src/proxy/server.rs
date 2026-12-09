@@ -349,6 +349,30 @@ pub fn start(
     })
 }
 
+/// Test-only lookup for `DEVCROFT_TEST_BROKER_UPSTREAM`, accepting either a
+/// single URL (`https://localhost:12345`) or semicolon-separated `host=url`
+/// entries so multi-host scenarios can route each host independently.
+#[cfg(feature = "test-support")]
+fn test_broker_upstream(host: &str) -> Option<String> {
+    let raw = std::env::var("DEVCROFT_TEST_BROKER_UPSTREAM").ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if !trimmed.contains('=') {
+        return Some(trimmed.to_owned());
+    }
+    for entry in trimmed.split(';') {
+        if let Some((entry_host, url)) = entry.trim().split_once('=')
+            && entry_host.trim().eq_ignore_ascii_case(host)
+            && !url.trim().is_empty()
+        {
+            return Some(url.trim().to_owned());
+        }
+    }
+    None
+}
+
 /// The `nono-proxy` route for one brokered credential, reading its value
 /// from `credential_var` in this process's own environment
 /// (`nono-proxy`'s `env://` source). The caller sets that variable from
@@ -364,12 +388,20 @@ pub fn broker_route(
 ) -> nono_proxy::config::RouteConfig {
     let upstream = format!("https://{}", route.host);
     // **Test builds only.** An end-to-end test needs a route to reach a TLS
-    // upstream on loopback, which `https://<host>` on 443 cannot be without
-    // root (`add-agent-workload` 4b.8, owner's decision 2026-11-19). Never
-    // compiled into a published build: a variable that redirects a brokered
-    // credential to any URL is exfiltration by environment.
+    // upstream on loopback and trust its ephemeral CA, which `https://<host>`
+    // on 443 cannot do without root (`add-agent-workload` 4b.8, owner's
+    // decision 2026-11-19; `add-agent-packages` 0.4). Never compiled into a
+    // published build: a variable that redirects a brokered credential or adds
+    // a trust anchor for it is exfiltration by environment.
     #[cfg(feature = "test-support")]
-    let upstream = std::env::var("DEVCROFT_TEST_BROKER_UPSTREAM").unwrap_or(upstream);
+    let upstream = test_broker_upstream(&route.host).unwrap_or(upstream);
+    #[cfg(feature = "test-support")]
+    let tls_ca = std::env::var("DEVCROFT_TEST_BROKER_CA")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| route.tls_ca.clone());
+    #[cfg(not(feature = "test-support"))]
+    let tls_ca = route.tls_ca.clone();
     nono_proxy::config::RouteConfig {
         prefix: route.prefix.clone(),
         upstream,
@@ -377,7 +409,7 @@ pub fn broker_route(
         inject_header: route.header.clone(),
         env_var: Some(route.env.clone()),
         phantom_format: route.placeholder.clone(),
-        tls_ca: route.tls_ca.clone(),
+        tls_ca,
         ..Default::default()
     }
 }

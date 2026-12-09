@@ -1864,6 +1864,8 @@ fn cli_doctor() -> i32 {
     doctor_service_supervisor();
     println!();
     doctor_backend_capabilities();
+    println!();
+    doctor_agent_qualifications();
 
     println!();
     if ok {
@@ -1963,6 +1965,53 @@ fn doctor_backend_capabilities() {
                         println!("  [INFO] {:<32} {label}", cap.name);
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Reports recipe qualification rows for the current platform from the
+/// single embedded qualification record (`add-agent-packages` 0.5).
+fn doctor_agent_qualifications() {
+    use devcroft::agent_qualification::{QualificationRecord, RowVerdict};
+
+    let platform = QualificationRecord::current_platform();
+    let record = match QualificationRecord::embedded() {
+        Ok(r) => r,
+        Err(e) => {
+            println!("  [FAIL] agent qualification: {e}");
+            return;
+        }
+    };
+
+    let rows: Vec<_> = record
+        .rows
+        .iter()
+        .filter(|r| r.platform == platform)
+        .collect();
+    if rows.is_empty() {
+        println!("  [INFO] agent qualification: no qualified recipes recorded for {platform} yet");
+        return;
+    }
+
+    for row in rows {
+        match row.evaluate() {
+            RowVerdict::Qualified => {
+                println!(
+                    "  [OK]   agent qualification: {} {} ({}, {})",
+                    row.recipe, row.recipe_version, row.launch_path, row.auth_mode
+                );
+            }
+            RowVerdict::Unqualified { reasons } => {
+                let joined: Vec<String> = reasons.iter().map(ToString::to_string).collect();
+                println!(
+                    "  [WARN] agent qualification: {} {} ({}, {}) unqualified ({})",
+                    row.recipe,
+                    row.recipe_version,
+                    row.launch_path,
+                    row.auth_mode,
+                    joined.join("; ")
+                );
             }
         }
     }
