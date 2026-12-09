@@ -3,4 +3,5 @@ resolver = "2"
 members = [
     "devcroft-test-agent",
     "fake-llm",
+    "model-loop-agent",
 ]
