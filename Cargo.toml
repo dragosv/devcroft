@@ -206,3 +206,7 @@ brush-shell = "0.5.0"
 [[test]]
 name = "osc7501_transport"
 harness = false
+
+[[test]]
+name = "agent_osc7501"
+harness = false
