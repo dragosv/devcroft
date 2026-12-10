@@ -168,10 +168,31 @@ pub fn spawn_at(
     // this call returns only once the child has written it.
     let (port_r, port_w) = pipe()?;
 
-    // Inheritable in the child alone, never made so here: a fleet
-    // supervisor has other threads forking, and a fd with CLOEXEC cleared
-    // leaks into their children for good (`lifecycle::pass_fds`).
+    // Clear ambient environment so unrelated host secrets never sit in the
+    // proxy process's environment block; forward only an explicit minimal
+    // set needed for TLS/locale/temp operation (plus test-support broker
+    // hooks when that non-default feature is compiled).
     let mut cmd = Command::new(exe);
+    cmd.env_clear();
+    for var in [
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "TMPDIR",
+        "TZ",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+    ] {
+        if let Some(val) = std::env::var_os(var) {
+            cmd.env(var, val);
+        }
+    }
+    #[cfg(feature = "test-support")]
+    for var in ["DEVCROFT_TEST_BROKER_UPSTREAM", "DEVCROFT_TEST_BROKER_CA"] {
+        if let Some(val) = std::env::var_os(var) {
+            cmd.env(var, val);
+        }
+    }
     crate::lifecycle::pass_fds(&mut cmd, &[port_w.as_raw_fd(), unix_listener.as_raw_fd()]);
     cmd.arg("__egress_proxy")
         .arg(port_w.as_raw_fd().to_string())
@@ -188,12 +209,6 @@ pub fn spawn_at(
         .stdin(Stdio::piped())
         .stdout(log.try_clone()?)
         .stderr(log);
-    // `up`'s own environment holds each brokered value under its own name,
-    // since that is where it was read from; the proxy inherits the rest of
-    // the shell but not those, so its environment block never holds one.
-    for b in brokers {
-        cmd.env_remove(&b.env);
-    }
     // SAFETY: setsid() only touches this (freshly forked, single-
     // threaded) child's own session/process-group state — the same call,
     // same safety argument, as `up.rs::spawn_keeper`'s.

@@ -6628,6 +6628,14 @@ fn keeper_main(fd: RawFd, ssh_fd: RawFd) -> ! {
     let ssh_keys = std::env::var("DEVCROFT_SSH_HOST_KEY")
         .ok()
         .zip(std::env::var("DEVCROFT_SSH_AUTHORIZED_KEY").ok());
+    if let Ok(raw) = std::env::var("DEVCROFT_PROTECTED_BROKER_VARS") {
+        let protected: Vec<String> = raw
+            .split(',')
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+        devcroft::keeper::set_protected_env_vars(protected);
+    }
     // SAFETY: no thread has been spawned yet in this process — the relay
     // spawn below is the first, and `self_restrict` spawns none.
     unsafe {
@@ -6635,6 +6643,7 @@ fn keeper_main(fd: RawFd, ssh_fd: RawFd) -> ! {
         std::env::remove_var("DEVCROFT_SSH_AUTHORIZED_KEY");
         std::env::remove_var("DEVCROFT_SANDBOX_HOME");
         std::env::remove_var("DEVCROFT_ACTIVATION_PROVISIONED");
+        std::env::remove_var("DEVCROFT_PROTECTED_BROKER_VARS");
         std::env::remove_var(devcroft::lifecycle::ACTIVATION_OVERLAY_ENV);
         // Taken above if present; a session has no use for the number.
         std::env::remove_var("DEVCROFT_PROXY_RELAY_FD");

@@ -56,10 +56,23 @@ pub struct EnvOverlay {
 }
 
 static ACTIVATION_ENV: std::sync::OnceLock<EnvOverlay> = std::sync::OnceLock::new();
+static PROTECTED_ENV_VARS: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// Records brokered placeholder and credential variable names that an activation
+/// script overlay must never overwrite or unset (`add-agent-packages` Task 3.3).
+pub fn set_protected_env_vars(vars: Vec<String>) {
+    let _ = PROTECTED_ENV_VARS.set(vars);
+}
 
 /// Record the activation script's changes, once per keeper. A second call
 /// is ignored: the keeper runs its activation script once.
-pub fn set_activation_env(overlay: EnvOverlay) {
+pub fn set_activation_env(mut overlay: EnvOverlay) {
+    if let Some(protected) = PROTECTED_ENV_VARS.get() {
+        for var in protected {
+            overlay.set.remove(var);
+        }
+        overlay.unset.retain(|v| !protected.contains(v));
+    }
     let _ = ACTIVATION_ENV.set(overlay);
 }
 

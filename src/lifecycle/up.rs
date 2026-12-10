@@ -489,10 +489,96 @@ fn prepare_agent_before_lock(
     let pre_policy =
         policy::compile(manifest).with_agent_hosts(origin_name, &resolved_recipe.hosts);
 
+    // Collect every credential & endpoint variable declared by any auth mode
+    // on this recipe so collisions are refused across every mode.
+    let mut recipe_cred_vars = std::collections::BTreeSet::new();
+    if let Some(rb) = &resolved_recipe.auth.broker {
+        recipe_cred_vars.insert(rb.env.clone());
+        recipe_cred_vars.insert(rb.endpoint_env.clone());
+    }
+    if let Ok(loaded) = agent_opts
+        .catalog
+        .find(&rec.recipe, Some(&rec.resolved_version))
+    {
+        for mode_decl in loaded.auth.values() {
+            if let Some(b) = &mode_decl.broker {
+                recipe_cred_vars.insert(b.env.clone());
+                recipe_cred_vars.insert(b.endpoint_env.clone());
+            }
+        }
+    }
+    for var_name in &recipe_cred_vars {
+        if manifest.env.vars.contains_key(var_name)
+            || manifest.env.forward.contains(var_name)
+            || opts.credentials.contains(var_name)
+        {
+            return Err(UpError::Config(format!(
+                "agent `{}` credential variable `{var_name}` conflicts with manifest `[env]` or user `[credentials] env`",
+                rec.recipe
+            )));
+        }
+    }
+
     let mut effective_brokers = opts.brokers.to_vec();
     let mut resolved_broker_values: std::collections::BTreeMap<String, zeroize::Zeroizing<String>> =
         Default::default();
-    let mut removed_cred_vars = Vec::new();
+    let removed_cred_vars: Vec<String> = recipe_cred_vars.iter().cloned().collect();
+
+    let mut matched_identical = false;
+    for ub in opts.brokers {
+        let host_collides = resolved_recipe
+            .hosts
+            .iter()
+            .any(|h| h.eq_ignore_ascii_case(&ub.host))
+            || resolved_recipe
+                .auth
+                .broker
+                .as_ref()
+                .is_some_and(|rb| rb.host.eq_ignore_ascii_case(&ub.host));
+        let var_collides =
+            recipe_cred_vars.contains(&ub.env) || recipe_cred_vars.contains(&ub.endpoint_env);
+        if host_collides || var_collides {
+            if rec.auth_mode == "api-key"
+                && let Some(rb) = &resolved_recipe.auth.broker
+                && ub.host.eq_ignore_ascii_case(&rb.host)
+                && ub.header == rb.header
+                && ub.env == rb.env
+                && ub.endpoint_env == rb.endpoint_env
+                && ub.placeholder == rb.placeholder
+            {
+                println!(
+                    "devcroft: user `[[credentials.broker]]` entry for `{}` matches agent `{}` and will be used once",
+                    ub.host, rec.recipe
+                );
+                matched_identical = true;
+            } else {
+                let conflict_target = match &resolved_recipe.auth.broker {
+                    Some(rb) => format!(
+                        "{}, header={}, env={}, endpoint_env={}, placeholder={}",
+                        rb.host,
+                        rb.header,
+                        rb.env,
+                        rb.endpoint_env,
+                        rb.placeholder.as_deref().unwrap_or("<none>")
+                    ),
+                    None => format!(
+                        "auth_mode={}, hosts=[{}]",
+                        rec.auth_mode,
+                        resolved_recipe.hosts.join(", ")
+                    ),
+                };
+                return Err(UpError::Config(format!(
+                    "user `[[credentials.broker]]` ({}, header={}, env={}, endpoint_env={}, placeholder={}) conflicts with agent `{}` broker ({conflict_target})",
+                    ub.host,
+                    ub.header,
+                    ub.env,
+                    ub.endpoint_env,
+                    ub.placeholder.as_deref().unwrap_or("<none>"),
+                    rec.recipe,
+                )));
+            }
+        }
+    }
 
     if rec.auth_mode == "api-key" {
         if !pre_policy.network_block {
@@ -502,58 +588,6 @@ fn prepare_agent_before_lock(
             )));
         }
         if let Some(rb) = &resolved_recipe.auth.broker {
-            for var_name in [&rb.env, &rb.endpoint_env] {
-                if manifest.env.vars.contains_key(var_name)
-                    || manifest.env.forward.contains(var_name)
-                    || opts.credentials.contains(var_name)
-                {
-                    return Err(UpError::Config(format!(
-                        "agent `{}` broker variable `{var_name}` conflicts with manifest `[env]` or user `[credentials] env`",
-                        rec.recipe
-                    )));
-                }
-            }
-            removed_cred_vars.push(rb.env.clone());
-
-            let mut matched_identical = false;
-            for ub in opts.brokers {
-                let host_collides = ub.host.eq_ignore_ascii_case(&rb.host)
-                    || resolved_recipe
-                        .hosts
-                        .iter()
-                        .any(|h| h.eq_ignore_ascii_case(&ub.host));
-                let var_collides = ub.env == rb.env
-                    || ub.endpoint_env == rb.endpoint_env
-                    || ub.env == rb.endpoint_env
-                    || ub.endpoint_env == rb.env;
-                if host_collides || var_collides {
-                    if ub.host.eq_ignore_ascii_case(&rb.host)
-                        && ub.header == rb.header
-                        && ub.env == rb.env
-                        && ub.endpoint_env == rb.endpoint_env
-                        && ub.placeholder == rb.placeholder
-                    {
-                        println!(
-                            "devcroft: user `[[credentials.broker]]` entry for `{}` matches agent `{}` and will be used once",
-                            ub.host, rec.recipe
-                        );
-                        matched_identical = true;
-                    } else {
-                        return Err(UpError::Config(format!(
-                            "user `[[credentials.broker]]` ({}, header={}, env={}, endpoint_env={}) conflicts with agent `{}` broker ({}, header={}, env={}, endpoint_env={})",
-                            ub.host,
-                            ub.header,
-                            ub.env,
-                            ub.endpoint_env,
-                            rec.recipe,
-                            rb.host,
-                            rb.header,
-                            rb.env,
-                            rb.endpoint_env
-                        )));
-                    }
-                }
-            }
             if !matched_identical {
                 effective_brokers.push(crate::config::BrokerDecl {
                     host: rb.host.clone(),
@@ -1521,9 +1555,14 @@ fn up_process(
     let effective_brokers: &[crate::config::BrokerDecl] = prepared
         .map(|p| p.effective_brokers.as_slice())
         .unwrap_or(opts.brokers);
-    let sandbox_home_for_policy =
-        crate::services::artifact_dir(project_root, &manifest.sandbox.name).join("home");
-    std::fs::create_dir_all(&sandbox_home_for_policy).map_err(UpError::State)?;
+    let artifact_for_home = crate::services::artifact_dir(project_root, &manifest.sandbox.name);
+    let sandbox_home_for_policy = artifact_for_home.join("home");
+    crate::runtime::owned_dir::OwnedDir::open(&artifact_for_home, "home").map_err(|e| {
+        UpError::Config(format!(
+            "sandbox HOME {}: {e}",
+            sandbox_home_for_policy.display()
+        ))
+    })?;
     let compiled = match prepared {
         Some(p) => match &p.next_state {
             state::AgentMetaState::Selected(rec) => compiled.with_agent(
@@ -2239,6 +2278,23 @@ fn up_process(
     for a in &allocations {
         env.insert(a.var.clone(), a.port.to_string());
     }
+    // Remove recipe credential variables from anything inherited before
+    // applying broker placeholders/endpoints last.
+    let mut protected_broker_vars: Vec<String> = Vec::new();
+    for var in prepared
+        .map(|p| p.removed_cred_vars.as_slice())
+        .unwrap_or(&[])
+    {
+        if resolution.env.contains_key(var) {
+            println!(
+                "devcroft: removed credential variable `{var}` from sandbox environment (brokered)"
+            );
+        }
+        env.remove(var);
+        if !protected_broker_vars.contains(var) {
+            protected_broker_vars.push(var.clone());
+        }
+    }
     if let Some((port, token)) = &proxy {
         // Userinfo in the proxy URL, not a bespoke header or env var:
         // every standard HTTP client already turns `user@host` in a
@@ -2262,16 +2318,6 @@ fn up_process(
         // under the variable the real value was read from, and the
         // proxy's route for its host. Last, so neither the provider, the
         // manifest nor a delivered credential can put the value back.
-        for var in prepared
-            .map(|p| p.removed_cred_vars.as_slice())
-            .unwrap_or(&[])
-        {
-            if resolution.env.contains_key(var) {
-                println!(
-                    "devcroft: removed credential variable `{var}` from sandbox environment (brokered)"
-                );
-            }
-        }
         for (i, b) in effective_brokers.iter().enumerate() {
             let prefix = crate::proxy::broker_prefix(i);
             env.insert(
@@ -2286,7 +2332,18 @@ fn up_process(
                     ))
                 })?;
             env.insert(b.env.clone(), phantom);
+            for v in [&b.env, &b.endpoint_env] {
+                if !protected_broker_vars.contains(v) {
+                    protected_broker_vars.push(v.clone());
+                }
+            }
         }
+    }
+    if !protected_broker_vars.is_empty() {
+        env.insert(
+            "DEVCROFT_PROTECTED_BROKER_VARS".to_string(),
+            protected_broker_vars.join(","),
+        );
     }
 
     // The relay is only needed when the sandbox is *both* isolated (no
@@ -2311,9 +2368,9 @@ fn up_process(
     // `init`, already removed by `rm`. `HOME` currently names the *host's*
     // home, which the baseline denies — so every tool that writes there fails,
     // and an agent's own installer cannot run at all.
-    let sandbox_home =
-        crate::services::artifact_dir(project_root, &manifest.sandbox.name).join("home");
-    std::fs::create_dir_all(&sandbox_home).map_err(UpError::State)?;
+    let sandbox_home = artifact_for_home.join("home");
+    crate::runtime::owned_dir::OwnedDir::open(&artifact_for_home, "home")
+        .map_err(|e| UpError::Config(format!("sandbox HOME {}: {e}", sandbox_home.display())))?;
 
     // Assembled here, host-side, and handed to the keeper to run before
     // it starts any service (`fix-service-hook-ordering`). The order is
@@ -2433,6 +2490,10 @@ fn up_process(
             &compiled,
             project_root,
         );
+        for var in &protected_broker_vars {
+            overlay.set.remove(var);
+        }
+        overlay.unset.retain(|v| !protected_broker_vars.contains(v));
     }
 
     let keeper_pid = spawn_keeper(
@@ -2698,7 +2759,7 @@ fn prepare_services(
 /// helper and `spawn_keeper` add. Named one by one rather than by prefix,
 /// since a project may name its own variables `DEVCROFT_*` (this repository's
 /// tests do) and a fleet task's process is meant to see `DEVCROFT_TASK`.
-const KEEPER_INTERNAL: [&str; 20] = [
+const KEEPER_INTERNAL: [&str; 21] = [
     crate::runtime::redirect::KEEPER_LIB_VAR,
     crate::runtime::redirect::KEEPER_EXEC_LOG_VAR,
     crate::runtime::redirect::KEEPER_NS_VAR,
@@ -2717,6 +2778,7 @@ const KEEPER_INTERNAL: [&str; 20] = [
     "DEVCROFT_PROXY_SOCKET",
     "DEVCROFT_PROXY_RELAY_FD",
     "DEVCROFT_ACTIVATION_PROVISIONED",
+    "DEVCROFT_PROTECTED_BROKER_VARS",
     ACTIVATION_FD_ENV,
     ACTIVATION_OVERLAY_ENV,
 ];

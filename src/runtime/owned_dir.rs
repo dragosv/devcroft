@@ -37,25 +37,156 @@ impl OwnedDir {
 
     #[cfg(target_os = "macos")]
     pub(super) fn child(&self, name: &OsStr, create: Option<libc::mode_t>) -> io::Result<Self> {
-        let name = c(name)?;
+        self.open_child(name, create)
+    }
+
+    /// Opens an immediate child directory with `O_NOFOLLOW`, creating it with
+    /// `mode` via `mkdirat` when `create` is `Some`.
+    pub fn open_child(&self, name: &OsStr, create: Option<libc::mode_t>) -> io::Result<Self> {
+        let name_c = c(name)?;
         let fd = self.0.as_raw_fd();
         let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
-        // SAFETY: fd is live and name is a single NUL-terminated component.
+        // SAFETY: fd is live and `name_c` is a single NUL-terminated component.
         unsafe {
             if let Some(mode) = create
-                && libc::mkdirat(fd, name.as_ptr(), mode) < 0
+                && libc::mkdirat(fd, name_c.as_ptr(), mode) < 0
             {
                 let e = io::Error::last_os_error();
                 if e.kind() != io::ErrorKind::AlreadyExists {
                     return Err(e);
                 }
             }
-            Ok(Self(OwnedFd::from_raw_fd(check(libc::openat(
-                fd,
-                name.as_ptr(),
-                flags,
-            ))?)))
+            let child_fd = check(libc::openat(fd, name_c.as_ptr(), flags)).map_err(|e| {
+                io::Error::new(
+                    e.kind(),
+                    format!(
+                        "{}: must be a real directory, not a link ({e})",
+                        name.to_string_lossy()
+                    ),
+                )
+            })?;
+            Ok(Self(OwnedFd::from_raw_fd(child_fd)))
         }
+    }
+
+    /// Traverses relative directory components inside this directory using
+    /// `O_NOFOLLOW`, rejecting `.`/`..`/root prefixes and symlinks.
+    pub fn open_subpath(&self, rel: &Path, create: bool) -> io::Result<Self> {
+        let mut cur = self.open_child(OsStr::new("."), None)?;
+        for comp in rel.components() {
+            match comp {
+                std::path::Component::Normal(part) => {
+                    cur = cur.open_child(part, create.then_some(0o755))?;
+                }
+                _ => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        format!("invalid relative directory `{}`", rel.display()),
+                    ));
+                }
+            }
+        }
+        Ok(cur)
+    }
+
+    /// Reads regular file `name` inside this directory without following symlinks.
+    /// Returns `Ok(None)` if absent; fails if `name` is a symlink, directory, or special file.
+    pub fn read_regular_file(&self, name: &str) -> io::Result<Option<(Vec<u8>, u32)>> {
+        use std::io::Read;
+        let name_c = c(OsStr::new(name))?;
+        let flags = libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
+        // SAFETY: `self.0` is a live directory fd and `name_c` is NUL-terminated.
+        let rc = unsafe { libc::openat(self.0.as_raw_fd(), name_c.as_ptr(), flags) };
+        if rc < 0 {
+            let e = io::Error::last_os_error();
+            if e.kind() == io::ErrorKind::NotFound {
+                return Ok(None);
+            }
+            return Err(e);
+        }
+        // SAFETY: `rc` is a newly opened descriptor owned here.
+        let mut file = unsafe { std::fs::File::from_raw_fd(rc) };
+        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: `fstat` initializes `stat` for the live file descriptor.
+        unsafe {
+            check(libc::fstat(file.as_raw_fd(), stat.as_mut_ptr()))?;
+        }
+        // SAFETY: `fstat` succeeded above.
+        let stat = unsafe { stat.assume_init() };
+        if (stat.st_mode & libc::S_IFMT) != libc::S_IFREG {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("`{name}` is not a regular file"),
+            ));
+        }
+        let mut buf = Vec::new();
+        file.read_to_end(&mut buf)?;
+        Ok(Some((buf, (stat.st_mode & 0o777) as u32)))
+    }
+
+    /// Atomically writes regular file `name` via an exclusive temp file (`O_EXCL | O_NOFOLLOW`)
+    /// and `renameat`, refusing first if any existing non-regular target (e.g. symlink or dir)
+    /// sits at `name`.
+    pub fn write_atomic_regular(&self, name: &str, bytes: &[u8], mode: u32) -> io::Result<()> {
+        let dir_fd = self.0.as_raw_fd();
+        let name_c = c(OsStr::new(name))?;
+        let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
+        // SAFETY: `dir_fd` is live and `name_c` is NUL-terminated.
+        let st_rc = unsafe {
+            libc::fstatat(
+                dir_fd,
+                name_c.as_ptr(),
+                stat.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if st_rc == 0 {
+            // SAFETY: `fstatat` succeeded above.
+            let stat = unsafe { stat.assume_init() };
+            if (stat.st_mode & libc::S_IFMT) != libc::S_IFREG {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("target `{name}` is not a regular file; refusing to replace it"),
+                ));
+            }
+        } else {
+            let e = io::Error::last_os_error();
+            if e.kind() != io::ErrorKind::NotFound {
+                return Err(e);
+            }
+        }
+
+        let tmp_name = format!(
+            ".{name}.tmp.{}.{:x}",
+            std::process::id(),
+            rand::random::<u32>()
+        );
+        let tmp_c = c(OsStr::new(&tmp_name))?;
+        let flags =
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+        // SAFETY: `O_EXCL | O_NOFOLLOW` creates a brand-new regular file owned by this call.
+        let fd = unsafe {
+            OwnedFd::from_raw_fd(check(libc::openat(
+                dir_fd,
+                tmp_c.as_ptr(),
+                flags,
+                mode as libc::c_uint,
+            ))?)
+        };
+        let mut file = std::fs::File::from(fd);
+        if let Err(e) = io::Write::write_all(&mut file, bytes).and_then(|()| file.sync_all()) {
+            let _ = self.remove(&tmp_c);
+            return Err(e);
+        }
+        drop(file);
+        // SAFETY: `tmp_c` and `name_c` are in the same directory `dir_fd`.
+        if let Err(e) =
+            check(unsafe { libc::renameat(dir_fd, tmp_c.as_ptr(), dir_fd, name_c.as_ptr()) })
+        {
+            let _ = self.remove(&tmp_c);
+            return Err(e);
+        }
+        Ok(())
     }
 
     #[cfg(target_os = "macos")]

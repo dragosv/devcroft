@@ -10,6 +10,7 @@ pub mod credential_cmd;
 pub mod embedded;
 pub mod extract;
 pub mod fetch;
+pub mod home_config;
 pub mod recipe;
 pub mod run;
 pub mod selection;
@@ -31,6 +32,7 @@ pub use credential_cmd::{
 };
 pub use extract::{ExtractLimits, extract_artifact};
 pub use fetch::{FetchLimits, download_verified};
+pub use home_config::merge_json_in_sandbox_home;
 pub use recipe::{
     ArchiveFormat, ArtifactDecl, AuthBrokerDecl, AuthModeDecl, AuthStateDecl, CpuArch,
     EntrypointsDecl, Layout, LinuxLibc, LoadedRecipe, OsVersion, RecipeSource, RequiresDecl,

@@ -31,7 +31,9 @@ pub use protocol::{
     ExitStatus, Frame, PtySize, QueryResult, SessionSignal, SessionSummary, SpawnRequest,
 };
 pub use registry::{Registry, SessionInfo};
-pub use session::{EnvOverlay, LocalSessionBackend, SessionBackend, set_activation_env};
+pub use session::{
+    EnvOverlay, LocalSessionBackend, SessionBackend, set_activation_env, set_protected_env_vars,
+};
 
 use std::io;
 use std::os::unix::net::UnixListener;
