@@ -136,7 +136,7 @@ jobs:
           # Regression guard for exactly the gap that shipped once before:
           # a file the shipped NOTICE/README-crate.md promise, silently
           # missing from Cargo.toml's include allowlist.
-          for f in README-crate.md LICENSE-APACHE NOTICE THIRD-PARTY-LICENSES.md; do
+          for f in README-crate.md LICENSE-APACHE NOTICE THIRD-PARTY-LICENSES.md agents/qualification-record.toml agents/recipes/goose/1.62.0.toml agents/recipes/opencode/2.5.1.toml; do
             grep -qx "$f" /tmp/pkg-list.txt || { echo "missing from package: $f"; exit 1; }
           done
 
@@ -151,6 +151,9 @@ jobs:
             echo "package pulled in a repo-internal directory"
             exit 1
           fi
+
+      - name: verify agent qualification record and docs sync
+        run: cargo test --locked --test agent_qualification_record
 
   openspec:
     name: openspec validate

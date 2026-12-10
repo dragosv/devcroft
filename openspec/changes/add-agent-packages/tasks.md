@@ -21,7 +21,7 @@
 - [x] 0.4 Add the broker’s upstream override and test CA under `test-support` only, next to the existing seam in `src/proxy/server.rs`. Prove both directions:
   - a build without the feature, given every input the hook reads, still connects only to the declared host with the normal trust store;
   - a build with it delivers the synthetic key, never the placeholder, to `fake-llm`.
-- [ ] 0.5 Define the versioned qualification record: rows per artifact digest, devcroft version, backend and its version, platform, launch path and auth mode, and declared versus observed results (`pass`, `fail`, `drift`, `skipped`, `unknown`). Make `agent list`, `doctor`, the CI release gate and `docs/agents.md` read it. Prove that a skipped or unknown mandatory probe leaves a row unqualified.
+- [x] 0.5 Define the versioned qualification record: rows per artifact digest, devcroft version, backend and its version, platform, launch path and auth mode, and declared versus observed results (`pass`, `fail`, `drift`, `skipped`, `unknown`). Make `agent list`, `doctor`, the CI release gate and `docs/agents.md` read it. Prove that a skipped or unknown mandatory probe leaves a row unqualified.
 
 ## 1. Qualify one native candidate
 

@@ -433,6 +433,23 @@ fn prepare_agent_before_lock(
 
     let resolved_recipe = &rec.resolved_recipe;
 
+    // Embedded recipes are gated by `agents/qualification-record.toml` (`add-agent-packages` 0.5):
+    // refuse an unqualified or unmeasured `(recipe, version, platform, launch, auth_mode)` at
+    // layer `config` before tearing down an existing keeper or downloading artifacts.
+    if rec.source == crate::agent_package::recipe::RecipeSource::Embedded.display_label() {
+        let record = crate::agent_qualification::QualificationRecord::embedded()
+            .map_err(|e| UpError::Config(format!("reading qualification record: {e}")))?;
+        record
+            .check_qualified(
+                &rec.recipe,
+                &rec.resolved_version,
+                &resolved_recipe.platform,
+                crate::agent_qualification::LaunchPath::AgentRun,
+                &rec.auth_mode,
+            )
+            .map_err(UpError::Config)?;
+    }
+
     // Platform & manifest requirements checked before teardown & provider resolution.
     if resolved_recipe.requires.loopback_any
         && manifest.network.loopback != crate::config::NetworkLoopback::Any

@@ -855,7 +855,7 @@ min_os = "{os_ver}"
         recipes: vec![
             parse_recipe(
                 &make_recipe("1.0.1", "/dep.tar.gz", &dep_sha),
-                RecipeSource::Embedded,
+                RecipeSource::User(xdg_config.join("devcroft/agents/fixture-iso.toml")),
             )
             .unwrap(),
         ],

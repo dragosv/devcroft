@@ -675,7 +675,7 @@ fn failed_agent_preparation_before_teardown_keeps_running_sandbox() {
                 host.linux_libc,
                 &os_ver,
             ),
-            RecipeSource::Embedded,
+            RecipeSource::User(good_recipe_path.clone()),
         )
         .unwrap();
         Catalog {
@@ -726,7 +726,7 @@ fn failed_agent_preparation_before_teardown_keeps_running_sandbox() {
                     host.linux_libc,
                     &os_ver,
                 ),
-                RecipeSource::Embedded,
+                RecipeSource::User(good_recipe_path.clone()),
             )
             .unwrap(),
         ],
@@ -876,7 +876,7 @@ fn failed_agent_preparation_before_teardown_keeps_running_sandbox() {
                     host.linux_libc,
                     &os_ver,
                 ),
-                RecipeSource::Embedded,
+                RecipeSource::User(good_recipe_path.clone()),
             )
             .unwrap(),
         ],

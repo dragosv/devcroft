@@ -177,3 +177,151 @@ fn doctor_reports_agent_qualification_status() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn check_qualified_accepts_passing_row_and_refuses_skip_unknown_fail_drift_or_missing() {
+    let mut record = QualificationRecord {
+        schema_version: SCHEMA_VERSION,
+        rows: vec![sample_row(passing_mandatory_probes())],
+    };
+    assert!(
+        record
+            .check_qualified(
+                "opencode",
+                "1.0.0",
+                "macos-arm64",
+                LaunchPath::AgentRun,
+                "api-key",
+            )
+            .is_ok()
+    );
+
+    let missing_err = record
+        .check_qualified(
+            "opencode",
+            "1.0.0",
+            "linux-aarch64",
+            LaunchPath::AgentRun,
+            "api-key",
+        )
+        .unwrap_err();
+    assert!(
+        missing_err.contains("no qualification record row exists"),
+        "{missing_err}"
+    );
+
+    for bad_status in [
+        ProbeStatus::Skipped,
+        ProbeStatus::Unknown,
+        ProbeStatus::Fail,
+        ProbeStatus::Drift,
+    ] {
+        let mut probes = passing_mandatory_probes();
+        probes.get_mut("osc7501-transport").unwrap().status = bad_status;
+        if bad_status == ProbeStatus::Drift {
+            probes.get_mut("osc7501-transport").unwrap().observed = "different".to_owned();
+        }
+        record.rows[0].probes = probes;
+        let err = record
+            .check_qualified(
+                "opencode",
+                "1.0.0",
+                "macos-arm64",
+                LaunchPath::AgentRun,
+                "api-key",
+            )
+            .unwrap_err();
+        assert!(
+            err.contains("unqualified")
+                && err.contains("osc7501-transport")
+                && err.contains(&bad_status.to_string()),
+            "{err}"
+        );
+    }
+}
+
+#[test]
+fn up_refuses_unqualified_embedded_recipes_and_agent_list_names_reasons() {
+    let pid = std::process::id();
+    let root = std::path::PathBuf::from(format!("/tmp/dc-qual-gate-{pid}"));
+    let _ = std::fs::remove_dir_all(&root);
+    let home = root.join("home");
+    let xdg_cfg = root.join("xdg");
+    let project = root.join("proj");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&xdg_cfg).unwrap();
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(
+        project.join("devcroft.toml"),
+        "[sandbox]\nname = \"qual-gate\"\n\n[env]\nprovider = \"nix\"\n\n[network]\ndefault = \"deny\"\n",
+    )
+    .unwrap();
+
+    let exe = env!("CARGO_BIN_EXE_devcroft");
+    let list_out = std::process::Command::new(exe)
+        .args(["agent", "list"])
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &xdg_cfg)
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(
+        list_out.status.success(),
+        "agent list stderr: {}",
+        String::from_utf8_lossy(&list_out.stderr)
+    );
+    let list_stdout = String::from_utf8_lossy(&list_out.stdout);
+    let platform = QualificationRecord::current_platform();
+    if platform == "macos-arm64" {
+        assert!(
+            list_stdout.contains("unqualified on macos-arm64")
+                && list_stdout.contains("osc7501-transport"),
+            "{list_stdout}"
+        );
+    }
+
+    for recipe in ["goose", "opencode"] {
+        let up_out = std::process::Command::new(exe)
+            .args(["up", "--agent", recipe])
+            .env("HOME", &home)
+            .env("XDG_CONFIG_HOME", &xdg_cfg)
+            .env("OPENAI_API_KEY", "sk-dummy-test")
+            .current_dir(&project)
+            .output()
+            .unwrap();
+        assert_eq!(
+            up_out.status.code(),
+            Some(2),
+            "expected config refusal (exit 2) for unqualified `{recipe}`, got {:?}\nstdout:\n{}\nstderr:\n{}",
+            up_out.status.code(),
+            String::from_utf8_lossy(&up_out.stdout),
+            String::from_utf8_lossy(&up_out.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&up_out.stderr);
+        assert!(stderr.contains("config:"), "missing config layer: {stderr}");
+        if platform == "macos-arm64" {
+            let expected_probe = if recipe == "goose" {
+                "osc7501-transport"
+            } else {
+                "sandbox-exec"
+            };
+            assert!(
+                stderr.contains("unqualified") && stderr.contains(expected_probe),
+                "expected probe {expected_probe} in refusal: {stderr}"
+            );
+        } else {
+            assert!(
+                stderr.contains("no qualification record row exists"),
+                "expected missing row refusal: {stderr}"
+            );
+        }
+        assert!(
+            !home
+                .join(".local/share/devcroft-artifacts/agents/objects")
+                .exists(),
+            "unqualified refusal must happen before any download"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
+}

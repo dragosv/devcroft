@@ -326,6 +326,65 @@ impl QualificationRecord {
         Ok(())
     }
 
+    /// Validates that a specific `(recipe, version, platform, launch_path, auth_mode)`
+    /// combination has at least one matching row in this record and that at least
+    /// one matching row passes all mandatory probes.
+    ///
+    /// Used by `up` to refuse unqualified embedded recipes at layer `config`
+    /// before tearing down an existing sandbox or downloading artifacts
+    /// (`add-agent-packages` 0.5).
+    pub fn check_qualified(
+        &self,
+        recipe: &str,
+        version: &str,
+        platform: &str,
+        launch_path: LaunchPath,
+        auth_mode: &str,
+    ) -> Result<(), String> {
+        let matching: Vec<&QualificationRow> = self
+            .rows
+            .iter()
+            .filter(|row| {
+                row.recipe == recipe
+                    && row.recipe_version == version
+                    && row.platform == platform
+                    && row.launch_path == launch_path
+                    && row.auth_mode == auth_mode
+            })
+            .collect();
+
+        if matching.is_empty() {
+            return Err(format!(
+                "embedded recipe `{recipe}` {version} is not qualified on {platform} (launch `{launch_path}`, auth `{auth_mode}`): no qualification record row exists"
+            ));
+        }
+
+        if matching
+            .iter()
+            .any(|row| matches!(row.evaluate(), RowVerdict::Qualified))
+        {
+            return Ok(());
+        }
+
+        let reasons: Vec<String> = matching
+            .iter()
+            .filter_map(|row| match row.evaluate() {
+                RowVerdict::Qualified => None,
+                RowVerdict::Unqualified { reasons } => Some(
+                    reasons
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join("; "),
+                ),
+            })
+            .collect();
+        let joined = reasons.join(" | ");
+        Err(format!(
+            "embedded recipe `{recipe}` {version} is unqualified on {platform} (launch `{launch_path}`, auth `{auth_mode}`): {joined}"
+        ))
+    }
+
     /// Validates the record for CI/release gating, returning all human-readable
     /// violations if any row fails structural checks.
     pub fn validate_for_release(&self) -> Result<(), Vec<String>> {
