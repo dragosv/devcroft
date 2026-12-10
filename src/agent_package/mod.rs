@@ -4,11 +4,14 @@
 //! task group 2).
 
 pub mod abi;
+pub mod auth_state;
 pub mod catalog;
+pub mod credential_cmd;
 pub mod embedded;
 pub mod extract;
 pub mod fetch;
 pub mod recipe;
+pub mod selection;
 pub mod store;
 #[cfg(test)]
 mod tests;
@@ -16,13 +19,24 @@ mod tests;
 use std::fmt;
 
 pub use abi::{HostPlatform, check_host_compatibility, verify_object_headers};
+pub use auth_state::{FoundAuthState, enforce_or_drop_auth_state, inspect_auth_state};
 pub use catalog::{Catalog, user_recipes_dir};
+pub use credential_cmd::{
+    CredentialCmdOptions, CredentialStatus, DEFAULT_CREDENTIAL_CMD_TIMEOUT,
+    inspect_credential_status, resolve_api_key_for_up,
+};
 pub use extract::{ExtractLimits, extract_artifact};
 pub use fetch::{FetchLimits, download_verified};
 pub use recipe::{
     ArchiveFormat, ArtifactDecl, AuthBrokerDecl, AuthModeDecl, AuthStateDecl, CpuArch,
     EntrypointsDecl, Layout, LinuxLibc, LoadedRecipe, OsVersion, RecipeSource, RequiresDecl,
     ResolvedRecipe, parse_recipe,
+};
+pub use selection::{
+    AGENT_PROTOCOL_VERSION, AgentCliFlags, AgentStaleness, AuthModeTransition, RemedyTarget,
+    SelectionContext, SelectionOutcome, UpgradeDiff, check_agent_staleness,
+    format_retained_state_line, format_up_remedy, resolve_selection, retained_mode1_state_paths,
+    select_auth_mode, update_mode1_recipes,
 };
 pub use store::{
     AgentStore, InstalledPin, MaterializedAgent, install, list_store_state, materialize,

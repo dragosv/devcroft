@@ -479,6 +479,8 @@ mod tests {
                     runtime_generation: None,
                     runtime_object_id: None,
                     agent_object_id: None,
+                    agent_state: Default::default(),
+                    mode1_recipes: Default::default(),
                     runtime_host_libraries: Vec::new(),
                     local_temp: None,
                     macos_sdk_grant: None,

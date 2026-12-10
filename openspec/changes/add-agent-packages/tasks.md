@@ -47,7 +47,7 @@
   - install concurrent with `rm`, and `rm` concurrent with `up`;
   - two sandboxes sharing an object;
   - two different objects with the same recipe name and version.
-- [ ] 2.4 Implement:
+- [x] 2.4 Implement:
   - user selection, deterministic `auth` mode precedence and flags;
   - `--agent-upgrade`, with recreation running the recorded resolved recipe and the upgrade printing its changes before applying them;
   - `--agent-from-config` refusing an absent `[agent]`;
@@ -57,8 +57,8 @@
   - `cd <project_root> && up [--name <n>]` remedy formatting.
 
   Test legacy, stopped and named sandboxes, opt-out across recreation, recreation after an upgrade of devcroft (no change without `--agent-upgrade`), switching recipe and version, and restart after the recorded recipe disappears from the release.
-- [ ] 2.4b Implement the `[auth.<mode>]` schema (`platforms`, per-platform `paths` and `json_keys`) for embedded and user recipes, the same-recipe mode transition refusal and `--drop-auth-state`.
-- [ ] 2.5 Implement the user-only credential command used by `up` when the host key variable is unset or empty (`""`). Prove it runs once during `up`’s preflight, before any keeper stops, with `stdin` closed off a TTY and the user’s home as its directory, and never in dry runs, `status`, `doctor` or `agent acp`. Prove it fails at layer `config` on non-zero exit, timeout or empty output, and that the value stays out of the sandbox, logs and metadata.
+- [x] 2.4b Implement the `[auth.<mode>]` schema (`platforms`, per-platform `paths` and `json_keys`) for embedded and user recipes, the same-recipe mode transition refusal and `--drop-auth-state`.
+- [x] 2.5 Implement the user-only credential command used by `up` when the host key variable is unset or empty (`""`). Prove it runs once during `up`’s preflight, before any keeper stops, with `stdin` closed off a TTY and the user’s home as its directory, and never in dry runs, `status`, `doctor` or `agent acp`. Prove it fails at layer `config` on non-zero exit, timeout or empty output, and that the value stays out of the sandbox, logs and metadata.
 - [ ] 2.6 Insert recipe checks and downloads at the boundary from `validate-before-recreate`, and confirm failed preparation leaves the previous sandbox available. Before provider resolution, check brokers, the proxy decision and recipe hosts against the manifest’s network policy plus the recipe’s hosts, and check the agent’s executable against its own grants. Verify that `policy --render`, `why` and compilation use one final policy, with origin labels, baseline denials and an unchanged provider fingerprint and capture.
 
 ## 3. Run a task in the terminal

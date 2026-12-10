@@ -1880,6 +1880,7 @@ fn cli_doctor() -> i32 {
     doctor_backend_capabilities();
     println!();
     doctor_agent_qualifications();
+    doctor_agent_credential();
 
     println!();
     if ok {
@@ -2031,7 +2032,48 @@ fn doctor_agent_qualifications() {
     }
 }
 
-/// Checks the provider **this project actually declares**, not every
+/// Read-only prerequisite report for `[agent]` / `[agent.credentials.<recipe>]`
+/// (never executes the credential command or downloads any object).
+fn doctor_agent_credential() {
+    let Ok(user_config) = devcroft::config::load_user_config() else {
+        return;
+    };
+    let Some(sel) = user_config.agent.as_ref() else {
+        return;
+    };
+    let Ok(catalog) = devcroft::agent_package::Catalog::load() else {
+        return;
+    };
+    let Ok(loaded) = catalog.find(&sel.name, sel.version.as_deref()) else {
+        println!(
+            "  [WARN] agent recipe `{}`: not found in embedded or user recipes",
+            sel.name
+        );
+        return;
+    };
+    let platform = devcroft::agent_qualification::QualificationRecord::current_platform();
+    let mode = sel.auth.as_deref().unwrap_or(&loaded.default_auth);
+    let Ok(resolved) = loaded.resolve(platform, Some(mode)) else {
+        println!(
+            "  [WARN] agent recipe `{}` ({}) unsupported for platform `{platform}` / auth `{mode}`",
+            sel.name, loaded.version
+        );
+        return;
+    };
+    if let Some(broker) = &resolved.auth.broker {
+        let host_val = std::env::var(&broker.env).ok();
+        let st = devcroft::agent_package::inspect_credential_status(
+            &broker.env,
+            &user_config,
+            &resolved.name,
+            host_val.as_deref(),
+        );
+        println!(
+            "  [INFO] agent credential ({} / {}): {}",
+            resolved.name, broker.env, st
+        );
+    }
+}
 /// provider devcroft can drive.
 ///
 /// This used to fail `doctor` whenever `flox` was absent, unconditionally
@@ -2797,6 +2839,42 @@ fn take_tools_flag(args: &[String]) -> Result<(Option<std::path::PathBuf>, Vec<S
     Ok((tools, rest))
 }
 
+fn take_agent_flags(
+    args: &[String],
+) -> Result<(devcroft::agent_package::AgentCliFlags, Vec<String>), String> {
+    let mut flags = devcroft::agent_package::AgentCliFlags::default();
+    let mut rest = Vec::new();
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        if a == "--agent" {
+            let Some(v) = it.next() else {
+                return Err("--agent requires a recipe name".to_string());
+            };
+            flags.agent = Some(v.clone());
+        } else if let Some(v) = a.strip_prefix("--agent=") {
+            flags.agent = Some(v.to_string());
+        } else if a == "--agent-auth" {
+            let Some(v) = it.next() else {
+                return Err("--agent-auth requires a mode name".to_string());
+            };
+            flags.agent_auth = Some(v.clone());
+        } else if let Some(v) = a.strip_prefix("--agent-auth=") {
+            flags.agent_auth = Some(v.to_string());
+        } else if a == "--no-agent" {
+            flags.no_agent = true;
+        } else if a == "--agent-from-config" {
+            flags.agent_from_config = true;
+        } else if a == "--agent-upgrade" {
+            flags.agent_upgrade = true;
+        } else if a == "--drop-auth-state" {
+            flags.drop_auth_state = true;
+        } else {
+            rest.push(a.clone());
+        }
+    }
+    Ok((flags, rest))
+}
+
 /// The user configuration and the tooling layer it asks for now: `--tools`,
 /// else its `[tools]`. A configuration error is layer `config` (exit 2); a
 /// layer that cannot be used is layer `provider` (exit 3).
@@ -2877,7 +2955,9 @@ fn print_tools_layer(
 
 fn cli_up(args: &[String]) -> i32 {
     const USAGE: &str = "devcroft up: usage: devcroft up [name] [--name <n>] [--tools <dir>] \
-                         [--recreate] [--yes] [--skip-hooks]";
+                         [--recreate] [--yes] [--skip-hooks] [--agent <recipe>] \
+                         [--agent-auth <mode>] [--no-agent] [--agent-from-config] \
+                         [--agent-upgrade] [--drop-auth-state]";
     let (name_override, args) = match take_name_override(args) {
         Ok(v) => v,
         Err(msg) => {
@@ -2889,6 +2969,13 @@ fn cli_up(args: &[String]) -> i32 {
         Ok(v) => v,
         Err(msg) => {
             eprintln!("devcroft up: {msg}");
+            return 2;
+        }
+    };
+    let (agent_flags, args) = match take_agent_flags(&args) {
+        Ok(v) => v,
+        Err(msg) => {
+            eprintln!("devcroft up: config: {msg}");
             return 2;
         }
     };
@@ -2939,14 +3026,20 @@ fn cli_up(args: &[String]) -> i32 {
     print_manifest_warnings(&cwd);
     print_degraded_capabilities(&manifest);
 
-    if recreate && !yes && !stdout_is_tty() {
-        eprintln!("devcroft up: --recreate is destructive; pass --yes to run non-interactively");
+    if (recreate || agent_flags.drop_auth_state) && !yes && !stdout_is_tty() {
+        eprintln!(
+            "devcroft up: --recreate/--drop-auth-state is destructive; pass --yes to run non-interactively"
+        );
         return 2;
     }
     let (user_config, tools) = match select_tools_layer(tools_flag.as_deref(), "up") {
         Ok(v) => v,
         Err(code) => return code,
     };
+    if let Err(e) = agent_flags.validate(recreate, user_config.agent.as_ref()) {
+        eprintln!("devcroft up: {e}");
+        return e.exit_code();
+    }
 
     println!(
         "devcroft: bringing up sandbox '{}'...",
@@ -3049,11 +3142,52 @@ fn cli_rm(args: &[String]) -> i32 {
 /// degraded-capability detection), so — like `up`/`policy`/`why` — it
 /// requires an actual discoverable project root, not just a name.
 fn cli_status(args: &[String]) -> i32 {
-    const USAGE: &str = "devcroft status: usage: devcroft status [name]";
-    if args.len() > 1 {
+    const USAGE: &str = "devcroft status: usage: devcroft status [name | --sandbox <name>]";
+    let mut positional: Option<String> = None;
+    let mut sandbox_flag: Option<String> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--sandbox" => {
+                let Some(val) = args.get(i + 1) else {
+                    eprintln!("{USAGE}");
+                    return 2;
+                };
+                if sandbox_flag.is_some() {
+                    eprintln!("{USAGE}");
+                    return 2;
+                }
+                sandbox_flag = Some(val.clone());
+                i += 2;
+            }
+            arg if arg.starts_with("--sandbox=") => {
+                if sandbox_flag.is_some() {
+                    eprintln!("{USAGE}");
+                    return 2;
+                }
+                sandbox_flag = Some(arg["--sandbox=".len()..].to_string());
+                i += 1;
+            }
+            flag if flag.starts_with('-') => {
+                eprintln!("{USAGE}");
+                return 2;
+            }
+            pos => {
+                if positional.is_some() {
+                    eprintln!("{USAGE}");
+                    return 2;
+                }
+                positional = Some(pos.to_string());
+                i += 1;
+            }
+        }
+    }
+    if positional.is_some() && sandbox_flag.is_some() {
         eprintln!("{USAGE}");
         return 2;
     }
+    let selected_name = positional.or(sandbox_flag);
+
     let cwd = match std::env::current_dir() {
         Ok(dir) => dir,
         Err(e) => {
@@ -3061,8 +3195,8 @@ fn cli_status(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let (manifest, project_root) =
-        match resolve_manifest_strict_with_root(args.first().map(String::as_str), &cwd, "status") {
+    let (manifest, project_root, manifest_sandbox_name) =
+        match resolve_status_target(selected_name.as_deref(), &cwd) {
             Ok(v) => v,
             Err(code) => return code,
         };
@@ -3073,6 +3207,7 @@ fn cli_status(args: &[String]) -> i32 {
             if matches!(s.keeper, devcroft::lifecycle::KeeperStatus::Healthy { .. }) {
                 print_legacy_filesystem_notice(&manifest.sandbox.name, &project_root);
             }
+            print_agent_status(&manifest, &cwd, &project_root, &manifest_sandbox_name);
             print_tools_status(&manifest);
             print_pins(&manifest, &cwd, "", ": pin: ");
             0
@@ -3082,6 +3217,99 @@ fn cli_status(args: &[String]) -> i32 {
             match e {
                 devcroft::lifecycle::StatusError::State(_) => 1,
                 devcroft::lifecycle::StatusError::Keeper(_) => 5,
+            }
+        }
+    }
+}
+
+fn resolve_status_target(
+    selected_name: Option<&str>,
+    cwd: &std::path::Path,
+) -> Result<(devcroft::config::Manifest, std::path::PathBuf, String), i32> {
+    if let Some(name) = selected_name
+        && let Ok(paths) = devcroft::lifecycle::StatePaths::new(name)
+        && let Ok(Some(meta)) = devcroft::lifecycle::read_meta(&paths.meta)
+    {
+        let root = std::path::PathBuf::from(&meta.project_root);
+        let manifest_path = root.join(devcroft::config::MANIFEST_FILE_NAME);
+        if let Ok(text) = std::fs::read_to_string(&manifest_path)
+            && let Ok((parsed, _)) = devcroft::config::parse(&text)
+        {
+            let manifest_name = parsed.sandbox.name.clone();
+            let manifest = devcroft::config::Manifest {
+                sandbox: devcroft::config::Sandbox {
+                    name: name.to_string(),
+                },
+                ..parsed
+            };
+            return Ok((manifest, root, manifest_name));
+        }
+    }
+    let (manifest, root) = resolve_manifest_strict_with_root(selected_name, cwd, "status")?;
+    let manifest_name = manifest.sandbox.name.clone();
+    Ok((manifest, root, manifest_name))
+}
+
+fn print_agent_status(
+    manifest: &devcroft::config::Manifest,
+    cwd: &std::path::Path,
+    project_root: &std::path::Path,
+    manifest_sandbox_name: &str,
+) {
+    let Ok(paths) = devcroft::lifecycle::StatePaths::new(&manifest.sandbox.name) else {
+        return;
+    };
+    let Ok(Some(meta)) = devcroft::lifecycle::read_meta(&paths.meta) else {
+        return;
+    };
+    match &meta.agent_state {
+        devcroft::lifecycle::AgentMetaState::Unset => {}
+        devcroft::lifecycle::AgentMetaState::Disabled => {
+            println!("agent: disabled (--no-agent)");
+        }
+        devcroft::lifecycle::AgentMetaState::Selected(rec) => {
+            println!(
+                "agent: {} {} ({}, selected={}, auth={}, tier=artifact)",
+                rec.recipe,
+                rec.resolved_version,
+                rec.source,
+                rec.selection_provenance,
+                rec.auth_mode
+            );
+            let Ok(catalog) = devcroft::agent_package::Catalog::load() else {
+                return;
+            };
+            let user_agent = devcroft::config::load_user_config()
+                .ok()
+                .and_then(|u| u.agent);
+            let target = devcroft::agent_package::RemedyTarget {
+                cwd,
+                project_root,
+                sandbox_name: &manifest.sandbox.name,
+                manifest_sandbox_name,
+            };
+            let st = devcroft::agent_package::check_agent_staleness(
+                rec,
+                &catalog,
+                user_agent.as_ref(),
+                &target,
+            );
+            if st.stale {
+                println!(
+                    "agent: stale — recipe changed; run `{}`",
+                    st.upgrade_command
+                );
+            } else if st.recipe_removed {
+                println!(
+                    "agent: recorded recipe {} ({}) is no longer shipped in this catalog",
+                    rec.recipe, rec.resolved_version
+                );
+            }
+            if st.default_differs {
+                println!(
+                    "agent: global [agent] default differs; run `{}` to adopt",
+                    st.adopt_default_command
+                );
             }
         }
     }

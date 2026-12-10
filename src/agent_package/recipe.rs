@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::AgentPackageError;
@@ -44,7 +44,7 @@ const LAUNCH_FORBIDDEN_EXACT: &[&str] = &["PATH", "HOME"];
 const LAUNCH_FORBIDDEN_PREFIXES: &[&str] = &["XDG_", "LD_", "DYLD_"];
 
 /// Where a recipe originated.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum RecipeSource {
     /// Compiled into the devcroft binary from `agents/recipes/`.
     Embedded,
@@ -71,7 +71,7 @@ impl RecipeSource {
 }
 
 /// Supported CPU architecture for a recipe artifact.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum CpuArch {
     Aarch64,
     X86_64,
@@ -103,7 +103,7 @@ impl fmt::Display for CpuArch {
 }
 
 /// Linux C library ABI declared by a Linux artifact.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum LinuxLibc {
     Gnu,
     Musl,
@@ -138,7 +138,7 @@ impl fmt::Display for LinuxLibc {
 }
 
 /// Numeric `major.minor[.patch]` OS or glibc version.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct OsVersion {
     pub major: u32,
     pub minor: u32,
@@ -173,7 +173,7 @@ impl fmt::Display for OsVersion {
 }
 
 /// Supported archive container formats for `layout = "archive"`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ArchiveFormat {
     TarGz,
     Zip,
@@ -205,7 +205,7 @@ impl fmt::Display for ArchiveFormat {
 }
 
 /// Installation layout implemented without executing downloaded files.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Layout {
     SingleBinary,
     Archive(ArchiveFormat),
@@ -230,7 +230,7 @@ impl Layout {
 }
 
 /// One downloadable artifact pinned for a recipe platform.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct ArtifactDecl {
     pub url: String,
     /// Normalized lowercase `"sha256:<64-hex>"`.
@@ -252,14 +252,14 @@ impl ArtifactDecl {
 }
 
 /// Recipe entrypoints executed inside the sandbox by absolute path.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EntrypointsDecl {
     pub interactive: Vec<String>,
     pub acp: Option<Vec<String>>,
 }
 
 /// Sandbox runtime requirements, either global or merged for one platform.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct RequiresDecl {
     pub runtime_env: Vec<String>,
     pub procfs: bool,
@@ -268,7 +268,7 @@ pub struct RequiresDecl {
 }
 
 /// Broker declaration inside `[auth.<mode>.broker]`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthBrokerDecl {
     pub host: String,
     pub header: String,
@@ -278,14 +278,14 @@ pub struct AuthBrokerDecl {
 }
 
 /// Platform-scoped authentication state kept under sandbox `HOME`.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct AuthStateDecl {
     pub paths: Vec<String>,
     pub json_keys: Vec<String>,
 }
 
 /// One supported authentication mode of a recipe.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AuthModeDecl {
     /// When `None`, this mode applies to every platform the recipe ships.
     pub platforms: Option<Vec<String>>,
@@ -325,7 +325,7 @@ pub struct LoadedRecipe {
 }
 
 /// A recipe resolved for one concrete target platform and authentication mode.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedRecipe {
     pub source: RecipeSource,
     pub name: String,

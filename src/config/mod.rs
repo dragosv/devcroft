@@ -6,8 +6,8 @@ mod validate;
 pub use discovery::{MANIFEST_FILE_NAME, discover};
 pub use slug::{is_valid_name, slugify};
 pub use user::{
-    BrokerDecl, ToolsDecl, USER_CONFIG_FILE, UserConfig, load_user_config, parse_user_config,
-    user_config_path,
+    AgentSelectionConfig, BrokerDecl, ToolsDecl, USER_CONFIG_FILE, UserConfig, load_user_config,
+    parse_user_config, user_config_path,
 };
 
 use serde::Deserialize;
@@ -399,6 +399,9 @@ pub enum ConfigError {
     /// (`add-agent-workload` design.md Decision 1), and the message says
     /// where it goes instead.
     ToolsInManifest,
+    /// An `[agent]` or `[agent.credentials.<recipe>]` section in `devcroft.toml`.
+    /// Agent selection and credential commands belong strictly in user config.
+    AgentInManifest,
     /// An error in the user configuration file, which is named, since it is
     /// not the file a reader of the project would look in.
     InUserConfig {
@@ -470,6 +473,12 @@ impl fmt::Display for ConfigError {
                 "`[tools]` does not belong in {MANIFEST_FILE_NAME}: a tooling layer is the \
                  user's, not the project's; put it in ~/.config/{USER_CONFIG_FILE} \
                  (`$XDG_CONFIG_HOME/{USER_CONFIG_FILE}`), or pass `devcroft up --tools <dir>`"
+            ),
+            ConfigError::AgentInManifest => write!(
+                f,
+                "`[agent]` does not belong in {MANIFEST_FILE_NAME}: agent selection and \
+                 credential commands belong in ~/.config/{USER_CONFIG_FILE} \
+                 (`$XDG_CONFIG_HOME/{USER_CONFIG_FILE}`)"
             ),
             ConfigError::InUserConfig { file, error } => write!(f, "{file}: {error}"),
         }
@@ -548,6 +557,9 @@ pub fn parse(text: &str) -> Result<(Manifest, Vec<Warning>), ConfigError> {
         .map_err(|e| ConfigError::Parse(e.to_string()))?;
     if table.contains_key("tools") {
         return Err(ConfigError::ToolsInManifest);
+    }
+    if table.contains_key("agent") {
+        return Err(ConfigError::AgentInManifest);
     }
     if table.contains_key("filesystem") {
         return Err(ConfigError::RemovedFilesystemSection);
@@ -1242,6 +1254,18 @@ mod tests {
             msg.contains(USER_CONFIG_FILE) && msg.contains("--tools"),
             "{msg}"
         );
+    }
+
+    #[test]
+    fn an_agent_section_or_credential_command_in_the_manifest_is_refused_and_redirected() {
+        for manifest in [
+            "[sandbox]\nname = \"myproj\"\n[agent]\nname = \"goose\"\n",
+            "[sandbox]\nname = \"myproj\"\n[agent.credentials.goose]\ncommand = [\"echo\", \"k\"]\n",
+        ] {
+            let err = parse(manifest).unwrap_err();
+            assert!(matches!(err, ConfigError::AgentInManifest), "{err:?}");
+            assert!(err.to_string().contains(USER_CONFIG_FILE), "{err}");
+        }
     }
 
     /// Nor a credential request: it follows the layer to the user's

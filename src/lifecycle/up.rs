@@ -714,6 +714,14 @@ fn up_locked(
             agent_object_id: previous_meta
                 .as_ref()
                 .and_then(|m| m.agent_object_id.clone()),
+            agent_state: previous_meta
+                .as_ref()
+                .map(|m| m.agent_state.clone())
+                .unwrap_or_default(),
+            mode1_recipes: previous_meta
+                .as_ref()
+                .map(|m| m.mode1_recipes.clone())
+                .unwrap_or_default(),
             allocations: previous_meta.map(|m| m.allocations).unwrap_or_default(),
             // Recomputed by `up_process` once isolation is decided.
             service_ports: Vec::new(),

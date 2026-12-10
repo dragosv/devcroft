@@ -326,6 +326,9 @@ pub(crate) fn recorded_artifact_objects() -> io::Result<std::collections::BTreeS
             out.extend(meta.pixi_object_id);
             out.extend(meta.runtime_object_id);
             out.extend(meta.agent_object_id);
+            if let AgentMetaState::Selected(rec) = meta.agent_state {
+                out.insert(rec.object_id);
+            }
         }
     }
     Ok(out)
@@ -530,6 +533,13 @@ pub struct Meta {
     /// `~/.local/share/devcroft-artifacts/agents/` (`add-agent-packages`).
     #[serde(default)]
     pub agent_object_id: Option<String>,
+    /// Selected/disabled/unset agent package state recorded for this sandbox.
+    #[serde(default)]
+    pub agent_state: AgentMetaState,
+    /// Shared-mode (Mode 1) agent provenance: every recipe ever run in this
+    /// sandbox's HOME mapped to its relative `state_paths`, retained until `rm`.
+    #[serde(default)]
+    pub mode1_recipes: std::collections::BTreeMap<String, Vec<String>>,
     /// Minimal host loader/libc paths required by [`Self::runtime_object_id`].
     #[serde(default)]
     pub runtime_host_libraries: Vec<String>,
@@ -543,6 +553,35 @@ pub struct Meta {
     /// now; read so the first `up` after can say it is gone.
     #[serde(default)]
     pub host_shell_grants: Vec<String>,
+}
+
+/// Persisted agent selection state in [`Meta`].
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum AgentMetaState {
+    /// Legacy sandbox or sandbox created before any `[agent]` existed.
+    #[default]
+    Unset,
+    /// User explicitly opted out with `--no-agent`.
+    Disabled,
+    /// Resolved recipe snapshot recorded on disk for stable recreation.
+    Selected(Box<RecordedAgent>),
+}
+
+/// Snapshot of a resolved agent recorded inside [`Meta::agent_state`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordedAgent {
+    pub recipe: String,
+    #[serde(default)]
+    pub requested_version: Option<String>,
+    pub resolved_version: String,
+    pub auth_mode: String,
+    pub source: String,
+    pub selection_provenance: String,
+    pub protocol_version: u32,
+    pub object_id: String,
+    pub recipe_digest: String,
+    pub resolved_recipe: crate::agent_package::ResolvedRecipe,
 }
 
 /// One `up`'s tooling layer, as [`Meta::tools`] records it.
@@ -1083,6 +1122,8 @@ mod tests {
             runtime_generation: None,
             runtime_object_id: None,
             agent_object_id: None,
+            agent_state: AgentMetaState::default(),
+            mode1_recipes: Default::default(),
             runtime_host_libraries: Vec::new(),
             local_temp: None,
             macos_sdk_grant: None,
@@ -1127,6 +1168,8 @@ mod tests {
             runtime_generation: None,
             runtime_object_id: None,
             agent_object_id: None,
+            agent_state: AgentMetaState::default(),
+            mode1_recipes: Default::default(),
             runtime_host_libraries: Vec::new(),
             local_temp: None,
             macos_sdk_grant: None,

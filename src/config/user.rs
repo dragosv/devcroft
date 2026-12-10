@@ -17,6 +17,7 @@
 //! and until something delivers it, `credentials.file` is an unknown key, not
 //! a silent one.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
@@ -42,6 +43,19 @@ pub struct UserConfig {
     /// the sandbox holds a placeholder and never the value
     /// (`add-agent-workload` design.md Decision 6).
     pub brokers: Vec<BrokerDecl>,
+    /// `[agent]`: default agent recipe selection (`add-agent-packages`).
+    pub agent: Option<AgentSelectionConfig>,
+    /// `[agent.credentials.<recipe>] command = [...]`: host-only credential helper.
+    pub agent_credentials: BTreeMap<String, Vec<String>>,
+}
+
+/// `[agent]` table in the user configuration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentSelectionConfig {
+    pub name: String,
+    pub version: Option<String>,
+    pub auth: Option<String>,
+    pub strip_runtime_env: Vec<String>,
 }
 
 /// One brokered credential. The real value is read from the user's shell
@@ -82,6 +96,22 @@ pub struct ToolsDecl {
 struct RawUserConfig {
     tools: Option<RawTools>,
     credentials: RawCredentials,
+    agent: RawAgent,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RawAgent {
+    name: Option<String>,
+    version: Option<String>,
+    auth: Option<String>,
+    strip_runtime_env: Vec<String>,
+    credentials: BTreeMap<String, RawAgentCredentials>,
+}
+
+#[derive(Deserialize)]
+struct RawAgentCredentials {
+    command: Vec<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -109,6 +139,16 @@ struct RawTools {
 const SECTIONS: &[(&str, &[&str])] = &[
     ("tools", &["provider", "path"]),
     ("credentials", &["env", "broker"]),
+    (
+        "agent",
+        &[
+            "name",
+            "version",
+            "auth",
+            "strip_runtime_env",
+            "credentials",
+        ],
+    ),
 ];
 
 /// The keys of one `[[credentials.broker]]` entry.
@@ -194,11 +234,93 @@ pub fn parse_user_config(text: &str, home: &Path) -> Result<UserConfig, ConfigEr
         }
     }
     let brokers = parse_brokers(raw.credentials.broker, &credentials)?;
+    let (agent, agent_credentials) = parse_agent(raw.agent)?;
     Ok(UserConfig {
         tools,
         credentials,
         brokers,
+        agent,
+        agent_credentials,
     })
+}
+
+type ParsedAgentSection = (Option<AgentSelectionConfig>, BTreeMap<String, Vec<String>>);
+
+fn parse_agent(raw: RawAgent) -> Result<ParsedAgentSection, ConfigError> {
+    let mut creds = BTreeMap::new();
+    for (recipe, raw_cred) in raw.credentials {
+        if !crate::agent_package::recipe::is_valid_recipe_name(&recipe) {
+            return Err(ConfigError::Parse(format!(
+                "agent.credentials.{recipe}: invalid recipe name `{recipe}`"
+            )));
+        }
+        if raw_cred.command.is_empty()
+            || raw_cred.command[0].is_empty()
+            || raw_cred.command.iter().any(|arg| arg.contains('\0'))
+        {
+            return Err(ConfigError::Parse(format!(
+                "agent.credentials.{recipe}.command: must be a non-empty argument vector"
+            )));
+        }
+        creds.insert(recipe, raw_cred.command);
+    }
+
+    let has_other_fields =
+        raw.version.is_some() || raw.auth.is_some() || !raw.strip_runtime_env.is_empty();
+    let agent = match raw.name {
+        None if !has_other_fields => None,
+        None => {
+            return Err(ConfigError::Parse(
+                "agent: `name` is required when setting `version`, `auth`, or `strip_runtime_env`"
+                    .to_string(),
+            ));
+        }
+        Some(name) => {
+            if !crate::agent_package::recipe::is_valid_recipe_name(&name) {
+                return Err(ConfigError::Parse(format!(
+                    "agent.name: {name:?} must be one lowercase component matching `[a-z0-9][a-z0-9-]*`"
+                )));
+            }
+            if let Some(ref v) = raw.version
+                && (v.is_empty()
+                    || v.contains('/')
+                    || v.contains('\\')
+                    || v.contains("..")
+                    || v.contains('\0')
+                    || v.chars().any(char::is_whitespace))
+            {
+                return Err(ConfigError::Parse(format!(
+                    "agent.version: invalid version {v:?}"
+                )));
+            }
+            if let Some(ref a) = raw.auth
+                && (a.is_empty() || a.contains('\0') || a.chars().any(char::is_whitespace))
+            {
+                return Err(ConfigError::Parse(format!(
+                    "agent.auth: invalid auth mode {a:?}"
+                )));
+            }
+            let mut strip = Vec::new();
+            for var in raw.strip_runtime_env {
+                if !super::is_env_var_name(&var) {
+                    return Err(ConfigError::Parse(format!(
+                        "agent.strip_runtime_env: {var:?} is not a valid environment variable name"
+                    )));
+                }
+                if !strip.contains(&var) {
+                    strip.push(var);
+                }
+            }
+            Some(AgentSelectionConfig {
+                name,
+                version: raw.version,
+                auth: raw.auth,
+                strip_runtime_env: strip,
+            })
+        }
+    };
+
+    Ok((agent, creds))
 }
 
 /// Shape checks for `[[credentials.broker]]`. What needs the project (the
@@ -348,6 +470,22 @@ fn check_unknown_keys(table: &toml::Table) -> Result<(), ConfigError> {
                                 path: format!("{key}.broker[{i}].{field}"),
                                 suggestion: closest(field, BROKER_FIELDS),
                             });
+                        }
+                    }
+                }
+            }
+            if key == "agent"
+                && let Some(creds) = sub.get("credentials").and_then(|v| v.as_table())
+            {
+                for (recipe, entry) in creds {
+                    if let Some(entry_tbl) = entry.as_table() {
+                        for field in entry_tbl.keys() {
+                            if field != "command" {
+                                return Err(ConfigError::UnknownKey {
+                                    path: format!("agent.credentials.{recipe}.{field}"),
+                                    suggestion: Some("command".to_string()),
+                                });
+                            }
                         }
                     }
                 }
@@ -545,5 +683,69 @@ mod tests {
             text.contains("/x/config.toml") && text.contains("`tool`"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn agent_and_credential_commands_parse_and_reject_typos() {
+        let cfg = parse(
+            r#"[agent]
+name = "goose"
+version = "1.62.0"
+auth = "api-key"
+strip_runtime_env = ["NODE_OPTIONS", "NODE_OPTIONS"]
+
+[agent.credentials.goose]
+command = ["/usr/bin/security", "find-generic-password"]
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            cfg.agent,
+            Some(AgentSelectionConfig {
+                name: "goose".into(),
+                version: Some("1.62.0".into()),
+                auth: Some("api-key".into()),
+                strip_runtime_env: vec!["NODE_OPTIONS".into()],
+            })
+        );
+        assert_eq!(
+            cfg.agent_credentials.get("goose").unwrap(),
+            &vec![
+                "/usr/bin/security".to_string(),
+                "find-generic-password".to_string()
+            ]
+        );
+
+        // Credential command alone without [agent] name is valid.
+        let creds_only = parse(
+            r#"[agent.credentials.goose]
+command = ["pass", "openai"]
+"#,
+        )
+        .unwrap();
+        assert_eq!(creds_only.agent, None);
+        assert!(creds_only.agent_credentials.contains_key("goose"));
+
+        // Typo `[agent] nmae = ...` names key with suggestion.
+        let err = parse("[agent]\nnmae = \"fixture-agent\"\n").unwrap_err();
+        assert!(
+            matches!(&err, ConfigError::UnknownKey { path, suggestion }
+                if path == "agent.nmae" && suggestion.as_deref() == Some("name")),
+            "{err:?}"
+        );
+
+        // Typo inside credential table names key.
+        let err = parse("[agent.credentials.goose]\ncomman = [\"echo\"]\n").unwrap_err();
+        assert!(
+            matches!(&err, ConfigError::UnknownKey { path, suggestion }
+                if path == "agent.credentials.goose.comman" && suggestion.as_deref() == Some("command")),
+            "{err:?}"
+        );
+
+        // Setting version without name fails.
+        assert!(parse("[agent]\nversion = \"1.0.0\"\n").is_err());
+
+        // Empty credential command fails.
+        assert!(parse("[agent.credentials.goose]\ncommand = []\n").is_err());
     }
 }
