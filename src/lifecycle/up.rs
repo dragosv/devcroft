@@ -40,6 +40,18 @@ pub enum UpOutcome {
     Recreated,
 }
 
+#[derive(Debug, Clone)]
+pub struct UpAgentOptions<'a> {
+    pub flags: &'a crate::agent_package::AgentCliFlags,
+    pub user_config: &'a crate::config::UserConfig,
+    pub catalog: &'a crate::agent_package::Catalog,
+    pub cwd: &'a Path,
+    pub manifest_sandbox_name: &'a str,
+    pub materialize_opts: crate::agent_package::store::MaterializeOptions,
+    pub store: Option<&'a crate::agent_package::AgentStore>,
+    pub credential_opts: Option<&'a crate::agent_package::CredentialCmdOptions>,
+}
+
 #[derive(Debug, Default, Clone, Copy)]
 pub struct UpOptions<'a> {
     pub recreate: bool,
@@ -63,6 +75,9 @@ pub struct UpOptions<'a> {
     /// the sandbox gets a placeholder and an endpoint, the proxy the value,
     /// read from this shell (`add-agent-workload` 4b).
     pub brokers: &'a [crate::config::BrokerDecl],
+    /// Selected agent recipe configuration & host-side resolution options
+    /// (`add-agent-packages` Task 2.6).
+    pub agent: Option<&'a UpAgentOptions<'a>>,
 }
 
 #[derive(Debug)]
@@ -217,6 +232,38 @@ pub fn up_with_provider(
     policy::check_project_root_against_baseline_denials(project_root)
         .map_err(|e| UpError::Config(e.to_string()))?;
     let paths = StatePaths::new(&manifest.sandbox.name)?;
+    let previous_meta = state::read_meta(&paths.meta)?;
+    if let Some(meta) = &previous_meta
+        && meta.project_root != project_root.to_string_lossy()
+    {
+        return Err(UpError::Config(format!(
+            "sandbox '{name}' already exists for a different project root\n  \
+             recorded: {recorded}\n   current: {current}\n\
+             two worktrees of one repository share a committed `devcroft.toml`, \
+             and so share a sandbox name; give this one its own with \
+             `devcroft up --name <other>`",
+            name = manifest.sandbox.name,
+            recorded = meta.project_root,
+            current = project_root.display(),
+        )));
+    }
+
+    // Before acquiring the sandbox lifecycle lock (so a stalled or failing
+    // download never holds `down`/`rm` and never tears down an existing healthy
+    // keeper), resolve selection and prepare the agent object unless this is an
+    // unchanged healthy `AlreadyUp`.
+    let prepared_agent = match opts.agent {
+        Some(agent_opts) => Some(prepare_agent_before_lock(
+            manifest,
+            project_root,
+            opts,
+            agent_opts,
+            &paths,
+            previous_meta.as_ref(),
+        )?),
+        None => None,
+    };
+
     // Held for the whole of `up` — see `acquire_lifecycle_lock`'s doc for
     // the concurrent-`up` race this closes.
     let lock = state::acquire_lifecycle_lock(&paths.lifecycle_lock)?;
@@ -234,7 +281,14 @@ pub fn up_with_provider(
     let runtime_lease =
         crate::provider::artifacts::lease(crate::provider::artifacts::RUNTIME_STORE)
             .map_err(UpError::Provider)?;
-    let outcome = up_locked(manifest, project_root, opts, provider, &paths);
+    let outcome = up_locked(
+        manifest,
+        project_root,
+        opts,
+        provider,
+        &paths,
+        prepared_agent.as_ref(),
+    );
     // A recreation that failed after its teardown leaves the sandbox down,
     // with the previous `Meta` still recorded. Say so instead of implying
     // nothing changed; no rollback is claimed (`validate-before-recreate`).
@@ -251,6 +305,9 @@ pub fn up_with_provider(
             manifest.sandbox.name
         );
     }
+    let sweep_default_agent_store =
+        prepared_agent.is_some() && opts.agent.and_then(|a| a.store).is_none();
+    drop(prepared_agent);
     drop(runtime_lease);
     drop(artifact_lease);
     if let Some(name) = store_provider {
@@ -258,6 +315,10 @@ pub fn up_with_provider(
     }
     crate::provider::artifacts::sweep(crate::provider::artifacts::RUNTIME_STORE)
         .map_err(UpError::Provider)?;
+    if sweep_default_agent_store {
+        crate::provider::artifacts::sweep(crate::provider::artifacts::AGENT_STORE)
+            .map_err(UpError::Provider)?;
+    }
     // An `up` that failed before creating the sandbox's directory (a
     // provider resolution failure leaves it uncreated on purpose) has no
     // state for the lock to guard, and would otherwise leave
@@ -278,7 +339,320 @@ pub fn up_with_provider(
 /// one is a committed literal, the other the user's secret, and which wins
 /// is not something either reader should have to guess (the same rule
 /// `config::parse` applies within one manifest).
-fn preflight(manifest: &Manifest, opts: &UpOptions) -> Result<(), UpError> {
+fn map_agent_pkg_err(e: crate::agent_package::AgentPackageError) -> UpError {
+    match e {
+        crate::agent_package::AgentPackageError::Config(m) => UpError::Config(m),
+        crate::agent_package::AgentPackageError::Provider(m) => {
+            UpError::Provider(ProviderError::ResolutionFailed(m))
+        }
+        crate::agent_package::AgentPackageError::Backend(m) => UpError::Backend(m),
+    }
+}
+
+struct PreparedAgent {
+    next_state: state::AgentMetaState,
+    materialized: Option<crate::agent_package::MaterializedAgent>,
+    effective_brokers: Vec<crate::config::BrokerDecl>,
+    resolved_broker_values: std::collections::BTreeMap<String, zeroize::Zeroizing<String>>,
+    active_hosts: Vec<String>,
+    runtime_env_to_strip: Vec<String>,
+    removed_cred_vars: Vec<String>,
+}
+
+fn prepare_agent_before_lock(
+    manifest: &Manifest,
+    project_root: &Path,
+    opts: &UpOptions,
+    agent_opts: &UpAgentOptions,
+    paths: &StatePaths,
+    previous_meta: Option<&state::Meta>,
+) -> Result<PreparedAgent, UpError> {
+    let host_platform = match &agent_opts.materialize_opts.host {
+        Some(h) => h.clone(),
+        None => crate::agent_package::HostPlatform::current().map_err(map_agent_pkg_err)?,
+    };
+    let sel_outcome =
+        crate::agent_package::resolve_selection(&crate::agent_package::SelectionContext {
+            existing_meta: previous_meta,
+            recreate: opts.recreate,
+            flags: agent_opts.flags,
+            user_agent: agent_opts.user_config.agent.as_ref(),
+            catalog: agent_opts.catalog,
+            platform: &host_platform.platform_id,
+            cwd: agent_opts.cwd,
+            project_root,
+            sandbox_name: &manifest.sandbox.name,
+            manifest_sandbox_name: agent_opts.manifest_sandbox_name,
+        })
+        .map_err(map_agent_pkg_err)?;
+
+    if let Some(ref diff) = sel_outcome.upgrade_diff {
+        println!("{}", diff.format_summary());
+    }
+
+    // An unchanged, already healthy sandbox avoids redundant materialization or
+    // credential command execution on plain `up`.
+    if !opts.recreate && matches!(state::health(paths), Ok(Health::Healthy(_))) {
+        let active_hosts = match &sel_outcome.next_state {
+            state::AgentMetaState::Selected(rec) => rec.resolved_recipe.hosts.clone(),
+            _ => Vec::new(),
+        };
+        return Ok(PreparedAgent {
+            next_state: sel_outcome.next_state,
+            materialized: None,
+            effective_brokers: opts.brokers.to_vec(),
+            resolved_broker_values: Default::default(),
+            active_hosts,
+            runtime_env_to_strip: Vec::new(),
+            removed_cred_vars: Vec::new(),
+        });
+    }
+
+    let state::AgentMetaState::Selected(ref rec) = sel_outcome.next_state else {
+        let mut effective_brokers = opts.brokers.to_vec();
+        effective_brokers.shrink_to_fit();
+        check_brokers_with_policy(
+            &policy::compile(manifest),
+            manifest,
+            &effective_brokers,
+            &Default::default(),
+        )?;
+        return Ok(PreparedAgent {
+            next_state: sel_outcome.next_state,
+            materialized: None,
+            effective_brokers,
+            resolved_broker_values: Default::default(),
+            active_hosts: Vec::new(),
+            runtime_env_to_strip: Vec::new(),
+            removed_cred_vars: Vec::new(),
+        });
+    };
+
+    let resolved_recipe = &rec.resolved_recipe;
+
+    // Platform & manifest requirements checked before teardown & provider resolution.
+    if resolved_recipe.requires.loopback_any
+        && manifest.network.loopback != crate::config::NetworkLoopback::Any
+    {
+        return Err(UpError::Config(format!(
+            "agent `{}` requires `network.loopback = \"any\"` in devcroft.toml",
+            rec.recipe
+        )));
+    }
+    #[cfg(target_os = "linux")]
+    if resolved_recipe.requires.procfs {
+        let exe = keeper_exe()?;
+        if !matches!(crate::fleet::mount::probe_pid_namespace(&exe), Ok(true)) {
+            return Err(UpError::Backend(format!(
+                "agent `{}` requires private `procfs` (`procfs = true`), which this host cannot provide",
+                rec.recipe
+            )));
+        }
+    }
+    for var in &resolved_recipe.reserved_env {
+        if manifest.env.vars.contains_key(var) || manifest.env.forward.contains(var) {
+            return Err(UpError::Config(format!(
+                "`{var}` is in `reserved_env` for agent `{}` and cannot be set or forwarded by devcroft.toml",
+                rec.recipe
+            )));
+        }
+    }
+    let user_strip: &[String] = agent_opts
+        .user_config
+        .agent
+        .as_ref()
+        .map(|a| a.strip_runtime_env.as_slice())
+        .unwrap_or(&[]);
+    let mut runtime_env_to_strip = Vec::new();
+    for var in &resolved_recipe.requires.runtime_env {
+        if manifest.env.vars.contains_key(var) || manifest.env.forward.contains(var) {
+            if user_strip.contains(var) {
+                println!(
+                    "devcroft: stripped runtime_env variable `{var}` for agent `{}` (commands the agent starts will not see it either)",
+                    rec.recipe
+                );
+                runtime_env_to_strip.push(var.clone());
+            } else {
+                return Err(UpError::Config(format!(
+                    "project environment sets `{var}`, which conflicts with agent `{}` `requires.runtime_env`; add `{var}` to `[agent] strip_runtime_env` to strip it",
+                    rec.recipe
+                )));
+            }
+        }
+    }
+
+    // Check auth prerequisites, brokers, and recipe hosts against manifest + recipe hosts.
+    let origin_name = policy::leak_origin_name(&rec.recipe);
+    let pre_policy =
+        policy::compile(manifest).with_agent_hosts(origin_name, &resolved_recipe.hosts);
+
+    let mut effective_brokers = opts.brokers.to_vec();
+    let mut resolved_broker_values: std::collections::BTreeMap<String, zeroize::Zeroizing<String>> =
+        Default::default();
+    let mut removed_cred_vars = Vec::new();
+
+    if rec.auth_mode == "api-key" {
+        if !pre_policy.network_block {
+            return Err(UpError::Config(format!(
+                "agent `{}` under auth mode `api-key` requires `network.default = \"deny\"` (pass `--no-agent` to opt out)",
+                rec.recipe
+            )));
+        }
+        if let Some(rb) = &resolved_recipe.auth.broker {
+            for var_name in [&rb.env, &rb.endpoint_env] {
+                if manifest.env.vars.contains_key(var_name)
+                    || manifest.env.forward.contains(var_name)
+                    || opts.credentials.contains(var_name)
+                {
+                    return Err(UpError::Config(format!(
+                        "agent `{}` broker variable `{var_name}` conflicts with manifest `[env]` or user `[credentials] env`",
+                        rec.recipe
+                    )));
+                }
+            }
+            removed_cred_vars.push(rb.env.clone());
+
+            let mut matched_identical = false;
+            for ub in opts.brokers {
+                let host_collides = ub.host.eq_ignore_ascii_case(&rb.host)
+                    || resolved_recipe
+                        .hosts
+                        .iter()
+                        .any(|h| h.eq_ignore_ascii_case(&ub.host));
+                let var_collides = ub.env == rb.env
+                    || ub.endpoint_env == rb.endpoint_env
+                    || ub.env == rb.endpoint_env
+                    || ub.endpoint_env == rb.env;
+                if host_collides || var_collides {
+                    if ub.host.eq_ignore_ascii_case(&rb.host)
+                        && ub.header == rb.header
+                        && ub.env == rb.env
+                        && ub.endpoint_env == rb.endpoint_env
+                        && ub.placeholder == rb.placeholder
+                    {
+                        println!(
+                            "devcroft: user `[[credentials.broker]]` entry for `{}` matches agent `{}` and will be used once",
+                            ub.host, rec.recipe
+                        );
+                        matched_identical = true;
+                    } else {
+                        return Err(UpError::Config(format!(
+                            "user `[[credentials.broker]]` ({}, header={}, env={}, endpoint_env={}) conflicts with agent `{}` broker ({}, header={}, env={}, endpoint_env={})",
+                            ub.host,
+                            ub.header,
+                            ub.env,
+                            ub.endpoint_env,
+                            rec.recipe,
+                            rb.host,
+                            rb.header,
+                            rb.env,
+                            rb.endpoint_env
+                        )));
+                    }
+                }
+            }
+            if !matched_identical {
+                effective_brokers.push(crate::config::BrokerDecl {
+                    host: rb.host.clone(),
+                    header: rb.header.clone(),
+                    env: rb.env.clone(),
+                    endpoint_env: rb.endpoint_env.clone(),
+                    placeholder: rb.placeholder.clone(),
+                });
+            }
+
+            let cred_opts = match agent_opts.credential_opts {
+                Some(o) => o.clone(),
+                None => crate::agent_package::CredentialCmdOptions::from_host(),
+            };
+            let host_val = std::env::var(&rb.env).ok();
+            let secret = crate::agent_package::resolve_api_key_for_up(
+                &rec.recipe,
+                &rb.env,
+                host_val,
+                agent_opts.user_config,
+                &cred_opts,
+            )
+            .map_err(map_agent_pkg_err)?;
+            resolved_broker_values.insert(rb.env.clone(), secret);
+        }
+    }
+
+    check_brokers_with_policy(
+        &pre_policy,
+        manifest,
+        &effective_brokers,
+        &resolved_broker_values,
+    )?;
+
+    // Check refused auth transition before download; only drop auth state after
+    // materialization and executable-grant verification succeed so a failed
+    // preparation never wipes the existing sandbox's auth state.
+    if !agent_opts.flags.drop_auth_state
+        && let Some(tr) = &sel_outcome.auth_transition
+    {
+        let sandbox_home =
+            crate::services::artifact_dir(project_root, &manifest.sandbox.name).join("home");
+        crate::agent_package::enforce_or_drop_auth_state(
+            &sandbox_home,
+            &tr.recipe,
+            &tr.old_mode,
+            &tr.new_mode,
+            tr.old_state.as_ref(),
+            false,
+        )
+        .map_err(map_agent_pkg_err)?;
+    }
+
+    // Materialize under object lock + store lease (before sandbox lifecycle lock),
+    // then verify agent binary dependencies against the agent's own grants + baseline.
+    let owned_default_store;
+    let store = match agent_opts.store {
+        Some(s) => s,
+        None => {
+            owned_default_store =
+                crate::agent_package::AgentStore::open_default().map_err(map_agent_pkg_err)?;
+            &owned_default_store
+        }
+    };
+    let mat = store
+        .materialize(resolved_recipe.clone(), &agent_opts.materialize_opts)
+        .map_err(map_agent_pkg_err)?;
+    crate::agent_package::verify_agent_executable_grants(&mat.content_dir, resolved_recipe)
+        .map_err(map_agent_pkg_err)?;
+    if agent_opts.flags.drop_auth_state
+        && let Some(tr) = &sel_outcome.auth_transition
+    {
+        let sandbox_home =
+            crate::services::artifact_dir(project_root, &manifest.sandbox.name).join("home");
+        crate::agent_package::enforce_or_drop_auth_state(
+            &sandbox_home,
+            &tr.recipe,
+            &tr.old_mode,
+            &tr.new_mode,
+            tr.old_state.as_ref(),
+            true,
+        )
+        .map_err(map_agent_pkg_err)?;
+    }
+
+    let active_hosts = resolved_recipe.hosts.clone();
+    Ok(PreparedAgent {
+        next_state: sel_outcome.next_state,
+        materialized: Some(mat),
+        effective_brokers,
+        resolved_broker_values,
+        active_hosts,
+        runtime_env_to_strip,
+        removed_cred_vars,
+    })
+}
+
+fn preflight(
+    manifest: &Manifest,
+    opts: &UpOptions,
+    prepared: Option<&PreparedAgent>,
+) -> Result<(), UpError> {
     for name in opts.credentials {
         if manifest.env.vars.contains_key(name) {
             return Err(UpError::Config(format!(
@@ -294,7 +668,23 @@ fn preflight(manifest: &Manifest, opts: &UpOptions) -> Result<(), UpError> {
             )));
         }
     }
-    check_brokers(manifest, opts.brokers)
+    match prepared {
+        Some(p) => {
+            let compiled = if let state::AgentMetaState::Selected(ref rec) = p.next_state {
+                policy::compile(manifest)
+                    .with_agent_hosts(policy::leak_origin_name(&rec.recipe), &p.active_hosts)
+            } else {
+                policy::compile(manifest)
+            };
+            check_brokers_with_policy(
+                &compiled,
+                manifest,
+                &p.effective_brokers,
+                &p.resolved_broker_values,
+            )
+        }
+        None => check_brokers(manifest, opts.brokers),
+    }
 }
 
 /// `up_with_provider`'s body, run with the lifecycle lock held.
@@ -304,6 +694,7 @@ fn up_locked(
     opts: &UpOptions,
     provider: &dyn crate::provider::ProviderEntry,
     paths: &StatePaths,
+    prepared: Option<&PreparedAgent>,
 ) -> Result<UpOutcome, UpError> {
     // `add-own-userland` D2: the project's pin is checked before anything
     // else, since a mismatch means this binary carries a different runtime
@@ -385,7 +776,7 @@ fn up_locked(
     let outcome = if opts.recreate {
         // Before anything stops: a check that fails here leaves the running
         // keeper, proxy and sessions as they were (`validate-before-recreate`).
-        preflight(manifest, opts)?;
+        preflight(manifest, opts, prepared)?;
         // `terminate_and_wait` reads and identity-verifies each pidfile
         // itself (`is_same_process` — a resurrected unrelated process
         // must never be signaled on the strength of a bare pid number
@@ -415,9 +806,21 @@ fn up_locked(
         UpOutcome::Recreated
     } else {
         match state::health(paths)? {
-            Health::Healthy(_) => return Ok(UpOutcome::AlreadyUp),
+            Health::Healthy(_) => {
+                if let Some(p) = prepared
+                    && let state::AgentMetaState::Selected(ref rec) = p.next_state
+                    && !p.active_hosts.is_empty()
+                {
+                    println!(
+                        "devcroft: agent `{}` egress host(s): {}",
+                        rec.recipe,
+                        p.active_hosts.join(", ")
+                    );
+                }
+                return Ok(UpOutcome::AlreadyUp);
+            }
             Health::Stale(_) => {
-                preflight(manifest, opts)?;
+                preflight(manifest, opts, prepared)?;
                 // The proxy outlives a crashed keeper — it is a separate
                 // process with its own pidfile — and `clear_runtime_state`
                 // only *forgets* it (its own comment says the kill happens
@@ -433,7 +836,7 @@ fn up_locked(
                 UpOutcome::Recovered
             }
             Health::None => {
-                preflight(manifest, opts)?;
+                preflight(manifest, opts, prepared)?;
                 UpOutcome::Started
             }
         }
@@ -634,7 +1037,25 @@ fn up_locked(
     }
     trust_store.rewrite(&mut resolution.env);
 
-    let proxy = if policy::compile(manifest).wants_egress_proxy() {
+    let effective_brokers: &[crate::config::BrokerDecl] = prepared
+        .map(|p| p.effective_brokers.as_slice())
+        .unwrap_or(opts.brokers);
+    let mut effective_allow = manifest.network.allow.clone();
+    if let Some(p) = prepared {
+        for h in &p.active_hosts {
+            if !effective_allow.iter().any(|a| a.eq_ignore_ascii_case(h)) {
+                effective_allow.push(h.clone());
+            }
+        }
+    }
+    let pre_proxy_policy = match prepared.map(|p| &p.next_state) {
+        Some(state::AgentMetaState::Selected(rec)) => policy::compile(manifest).with_agent_hosts(
+            policy::leak_origin_name(&rec.recipe),
+            &rec.resolved_recipe.hosts,
+        ),
+        _ => policy::compile(manifest),
+    };
+    let proxy = if pre_proxy_policy.wants_egress_proxy() {
         // The bundle as the host sees it: `rewrite` points the variable at
         // a canonical host path, and the proxy runs on the host.
         let tls_ca = resolution
@@ -642,10 +1063,15 @@ fn up_locked(
             .get("SSL_CERT_FILE")
             .filter(|p| Path::new(p).is_file())
             .cloned();
+        let empty_vals = Default::default();
+        let broker_vals = prepared
+            .map(|p| &p.resolved_broker_values)
+            .unwrap_or(&empty_vals);
         Some(ensure_egress_proxy(
             paths,
-            &manifest.network.allow,
-            opts.brokers,
+            &effective_allow,
+            effective_brokers,
+            broker_vals,
             tls_ca,
         )?)
     } else {
@@ -658,6 +1084,32 @@ fn up_locked(
         stop_orphaned_egress_proxy(paths)?;
         None
     };
+
+    if let Some(p) = prepared {
+        if let state::AgentMetaState::Selected(ref rec) = p.next_state
+            && !p.active_hosts.is_empty()
+        {
+            println!(
+                "devcroft: agent `{}` added egress host(s): {}",
+                rec.recipe,
+                p.active_hosts.join(", ")
+            );
+        }
+        let active_recipe = match &p.next_state {
+            state::AgentMetaState::Selected(rec) => Some(rec.recipe.as_str()),
+            _ => None,
+        };
+        let prev_mode1 = previous_meta
+            .as_ref()
+            .map(|m| m.mode1_recipes.clone())
+            .unwrap_or_default();
+        let next_mode1 = crate::agent_package::update_mode1_recipes(&prev_mode1, &p.next_state);
+        let retained =
+            crate::agent_package::retained_mode1_state_paths(&next_mode1, active_recipe, &home);
+        if let Some(line) = crate::agent_package::format_retained_state_line(&retained) {
+            println!("{line}");
+        }
+    }
 
     let post_create_pending = previous_meta
         .as_ref()
@@ -710,25 +1162,39 @@ fn up_locked(
             own_procfs: false,
             proxy_port: proxy.as_ref().map(|(port, _)| *port),
             proxy_token: proxy.as_ref().map(|(_, token)| token.clone()),
-            // Carried forward, not rebuilt: `up_process` reclaims them.
-            agent_object_id: previous_meta
-                .as_ref()
-                .and_then(|m| m.agent_object_id.clone()),
-            agent_state: previous_meta
-                .as_ref()
-                .map(|m| m.agent_state.clone())
-                .unwrap_or_default(),
-            mode1_recipes: previous_meta
-                .as_ref()
-                .map(|m| m.mode1_recipes.clone())
-                .unwrap_or_default(),
+            // Carried forward when `agent` options are absent; explicit opt-out clears it.
+            agent_object_id: match prepared {
+                Some(p) => match &p.next_state {
+                    state::AgentMetaState::Selected(rec) => Some(rec.object_id.clone()),
+                    _ => None,
+                },
+                None => previous_meta
+                    .as_ref()
+                    .and_then(|m| m.agent_object_id.clone()),
+            },
+            agent_state: prepared.map(|p| p.next_state.clone()).unwrap_or_else(|| {
+                previous_meta
+                    .as_ref()
+                    .map(|m| m.agent_state.clone())
+                    .unwrap_or_default()
+            }),
+            mode1_recipes: {
+                let prev = previous_meta
+                    .as_ref()
+                    .map(|m| m.mode1_recipes.clone())
+                    .unwrap_or_default();
+                match prepared {
+                    Some(p) => crate::agent_package::update_mode1_recipes(&prev, &p.next_state),
+                    None => prev,
+                }
+            },
             allocations: previous_meta.map(|m| m.allocations).unwrap_or_default(),
             // Recomputed by `up_process` once isolation is decided.
             service_ports: Vec::new(),
             policy_digest: None,
             tools: tools.as_ref().map(|(_, record)| record.clone()),
             credentials: opts.credentials.to_vec(),
-            brokers: opts.brokers.to_vec(),
+            brokers: effective_brokers.to_vec(),
             // Computed by `up_process` once the view is decided.
             base_runtime: None,
             runtime_generation: Some(crate::runtime::GENERATION),
@@ -758,6 +1224,7 @@ fn up_locked(
         macos_sdk_grant.as_deref(),
         &exe,
         &runtime_plan,
+        prepared,
     )
 }
 
@@ -827,6 +1294,7 @@ fn ensure_egress_proxy(
     paths: &StatePaths,
     allow: &[String],
     brokers: &[crate::config::BrokerDecl],
+    resolved_broker_values: &std::collections::BTreeMap<String, zeroize::Zeroizing<String>>,
     tls_ca: Option<String>,
 ) -> Result<(u16, String), UpError> {
     // `is_same_process`, not `is_process_alive`: a resurrected unrelated
@@ -846,19 +1314,25 @@ fn ensure_egress_proxy(
         return Ok((port, token));
     }
     stop_orphaned_egress_proxy(paths).map_err(UpError::State)?;
-    // Values are read here, from this shell (checked present by
-    // `check_brokers`), and go to the proxy's stdin and nowhere else.
+    // Values come from resolved `[agent.credentials]` or the host shell,
+    // and go to the proxy's stdin and nowhere else.
     let routes: Vec<crate::proxy::BrokerRoute> = brokers
         .iter()
         .enumerate()
-        .map(|(i, b)| crate::proxy::BrokerRoute {
-            prefix: crate::proxy::broker_prefix(i),
-            host: b.host.clone(),
-            header: b.header.clone(),
-            env: b.env.clone(),
-            placeholder: b.placeholder.clone(),
-            tls_ca: tls_ca.clone(),
-            value: std::env::var(&b.env).unwrap_or_default(),
+        .map(|(i, b)| {
+            let value = resolved_broker_values
+                .get(&b.env)
+                .map(|z| z.to_string())
+                .unwrap_or_else(|| std::env::var(&b.env).unwrap_or_default());
+            crate::proxy::BrokerRoute {
+                prefix: crate::proxy::broker_prefix(i),
+                host: b.host.clone(),
+                header: b.header.clone(),
+                env: b.env.clone(),
+                placeholder: b.placeholder.clone(),
+                tls_ca: tls_ca.clone(),
+                value,
+            }
         })
         .collect();
     let exe = keeper_exe()?;
@@ -881,6 +1355,18 @@ fn check_brokers(
         return Ok(());
     }
     let compiled = policy::compile(manifest);
+    check_brokers_with_policy(&compiled, manifest, brokers, &Default::default())
+}
+
+fn check_brokers_with_policy(
+    compiled: &policy::CompiledPolicy,
+    manifest: &Manifest,
+    brokers: &[crate::config::BrokerDecl],
+    resolved_broker_values: &std::collections::BTreeMap<String, zeroize::Zeroizing<String>>,
+) -> Result<(), UpError> {
+    if brokers.is_empty() {
+        return Ok(());
+    }
     for b in brokers {
         let key = format!("credentials.broker (`{}`)", b.env);
         if !compiled.network_block {
@@ -891,7 +1377,7 @@ fn check_brokers(
                 b.host
             )));
         }
-        if !policy::why_host(&compiled, &b.host).allowed {
+        if !policy::why_host(compiled, &b.host).allowed {
             return Err(UpError::Config(format!(
                 "{key}: `{}` is not in this project's `network.allow`; brokering grants no \
                  egress of its own, so add the host there",
@@ -907,7 +1393,7 @@ fn check_brokers(
                 )));
             }
         }
-        if std::env::var_os(&b.env).is_none() {
+        if !resolved_broker_values.contains_key(&b.env) && std::env::var_os(&b.env).is_none() {
             return Err(UpError::Config(format!(
                 "{key}: `{}` is not set in this shell, and the proxy reads the real value from \
                  it; set it, or remove the entry from your user configuration",
@@ -969,6 +1455,7 @@ fn up_process(
     macos_sdk_grant: Option<&str>,
     exe: &Path,
     runtime_plan: &crate::runtime::RuntimePlan,
+    prepared: Option<&PreparedAgent>,
 ) -> Result<UpOutcome, UpError> {
     // The keeper binary itself must be readable+executable inside the
     // boundary it's about to apply to itself — no baseline group can know
@@ -996,8 +1483,29 @@ fn up_process(
     // the caller (`up`), before this function ever ran — see its own
     // module-level comment for why the proxy has to exist independently
     // of anything computed here.
+    let effective_brokers: &[crate::config::BrokerDecl] = prepared
+        .map(|p| p.effective_brokers.as_slice())
+        .unwrap_or(opts.brokers);
+    let sandbox_home_for_policy =
+        crate::services::artifact_dir(project_root, &manifest.sandbox.name).join("home");
+    std::fs::create_dir_all(&sandbox_home_for_policy).map_err(UpError::State)?;
+    let compiled = match prepared {
+        Some(p) => match &p.next_state {
+            state::AgentMetaState::Selected(rec) => compiled.with_agent(
+                policy::leak_origin_name(&rec.recipe),
+                p.materialized.as_ref().map(|m| m.content_dir.as_path()),
+                &sandbox_home_for_policy,
+                &rec.resolved_recipe.hosts,
+                &rec.resolved_recipe.launch_env,
+            ),
+            _ => compiled,
+        },
+        None => compiled,
+    };
     let compiled = match proxy {
-        Some((port, _)) => compiled.with_proxy_port(port).with_brokers(opts.brokers),
+        Some((port, _)) => compiled
+            .with_proxy_port(port)
+            .with_brokers(effective_brokers),
         None => compiled,
     };
     // The service supervisor binds its own control socket *inside* the
@@ -1696,6 +2204,12 @@ fn up_process(
     for a in &allocations {
         env.insert(a.var.clone(), a.port.to_string());
     }
+    for var in prepared
+        .map(|p| p.runtime_env_to_strip.as_slice())
+        .unwrap_or(&[])
+    {
+        env.remove(var);
+    }
     if let Some((port, token)) = &proxy {
         // Userinfo in the proxy URL, not a bespoke header or env var:
         // every standard HTTP client already turns `user@host` in a
@@ -1719,7 +2233,17 @@ fn up_process(
         // under the variable the real value was read from, and the
         // proxy's route for its host. Last, so neither the provider, the
         // manifest nor a delivered credential can put the value back.
-        for (i, b) in opts.brokers.iter().enumerate() {
+        for var in prepared
+            .map(|p| p.removed_cred_vars.as_slice())
+            .unwrap_or(&[])
+        {
+            if resolution.env.contains_key(var) {
+                println!(
+                    "devcroft: removed credential variable `{var}` from sandbox environment (brokered)"
+                );
+            }
+        }
+        for (i, b) in effective_brokers.iter().enumerate() {
             let prefix = crate::proxy::broker_prefix(i);
             env.insert(
                 b.endpoint_env.clone(),

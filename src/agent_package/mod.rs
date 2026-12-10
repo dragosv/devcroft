@@ -18,7 +18,9 @@ mod tests;
 
 use std::fmt;
 
-pub use abi::{HostPlatform, check_host_compatibility, verify_object_headers};
+pub use abi::{
+    HostPlatform, check_host_compatibility, verify_agent_executable_grants, verify_object_headers,
+};
 pub use auth_state::{FoundAuthState, enforce_or_drop_auth_state, inspect_auth_state};
 pub use catalog::{Catalog, user_recipes_dir};
 pub use credential_cmd::{

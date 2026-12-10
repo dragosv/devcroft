@@ -49,7 +49,7 @@ pub struct MaterializedAgent {
 
 /// Controls limits, platform override, and test TLS trust anchors when
 /// materializing or installing an agent package.
-#[derive(Clone, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct MaterializeOptions {
     pub fetch_limits: FetchLimits,
     pub extract_limits: ExtractLimits,

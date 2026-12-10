@@ -257,7 +257,17 @@ fn lexical(path: &std::path::Path) -> std::path::PathBuf {
 }
 
 fn matching<'a>(rules: &'a [AnnotatedValue], path: &str) -> Option<&'a AnnotatedValue> {
-    rules.iter().find(|r| is_within(path, &r.value))
+    let mut best: Option<(&'a AnnotatedValue, usize)> = None;
+    for r in rules {
+        if !is_within(path, &r.value) {
+            continue;
+        }
+        let depth = std::path::Path::new(&r.value).components().count();
+        if best.is_none_or(|(_, best_depth)| depth > best_depth) {
+            best = Some((r, depth));
+        }
+    }
+    best.map(|(r, _)| r)
 }
 
 /// `why --host` in both contexts (`sandbox-provisioning`): the runtime's

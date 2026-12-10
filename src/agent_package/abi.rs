@@ -289,6 +289,97 @@ pub fn verify_object_headers(
     Ok(())
 }
 
+/// Verifies before teardown that every executable and native library in
+/// `content_root` depends only on libraries inside `content_root` itself or
+/// devcroft's fixed baseline system grants (never a project provider's closure
+/// or host-only prefix). Fails at layer `config` naming the binary and path.
+pub fn verify_agent_executable_grants(
+    content_root: &Path,
+    recipe: &ResolvedRecipe,
+) -> Result<(), AgentPackageError> {
+    let mut files = Vec::new();
+    collect_regular_files(content_root, &mut files)?;
+    files.sort();
+
+    let object_basenames: std::collections::BTreeSet<String> = files
+        .iter()
+        .filter_map(|p| p.file_name().and_then(|n| n.to_str()).map(str::to_string))
+        .collect();
+
+    for path in &files {
+        let rel = path.strip_prefix(content_root).unwrap_or(path);
+        let rel_str = rel.to_string_lossy();
+        let deps = crate::provider::artifacts::header_dependencies(&recipe.name, path)
+            .map_err(|e| AgentPackageError::Config(format!("{rel_str}: {e}")))?;
+        for needed in deps {
+            if is_permitted_agent_dependency(&needed, content_root, &object_basenames) {
+                continue;
+            }
+            return Err(AgentPackageError::Config(format!(
+                "recipe `{}` ({}) executable `{rel_str}` depends on `{needed}`, outside the agent's own grants and baseline",
+                recipe.name, recipe.version
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn is_permitted_agent_dependency(
+    needed: &str,
+    content_root: &Path,
+    object_basenames: &std::collections::BTreeSet<String>,
+) -> bool {
+    let dep_path = Path::new(needed);
+    if dep_path.starts_with(content_root) {
+        return true;
+    }
+    if let Some(base) = dep_path.file_name().and_then(|s| s.to_str())
+        && (needed.starts_with("@rpath/")
+            || needed.starts_with("@loader_path/")
+            || needed.starts_with("@executable_path/")
+            || !needed.starts_with('/'))
+        && object_basenames.contains(base)
+    {
+        return true;
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if needed.starts_with("/usr/lib/") || needed.starts_with("/System/Library/") {
+            return true;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        const LINUX_BASELINE_LIBS: &[&str] = &[
+            "ld-linux-aarch64.so.1",
+            "ld-linux-x86-64.so.2",
+            "ld-musl-aarch64.so.1",
+            "ld-musl-x86_64.so.1",
+            "libc.so.6",
+            "libm.so.6",
+            "libdl.so.2",
+            "libpthread.so.0",
+            "libstdc++.so.6",
+            "libgcc_s.so.1",
+            "librt.so.1",
+            "libresolv.so.2",
+        ];
+        if let Some(base) = dep_path.file_name().and_then(|s| s.to_str())
+            && LINUX_BASELINE_LIBS.contains(&base)
+            && (!needed.starts_with('/')
+                || needed.starts_with("/lib/")
+                || needed.starts_with("/lib64/")
+                || needed.starts_with("/usr/lib/"))
+        {
+            return true;
+        }
+    }
+
+    false
+}
+
 fn collect_regular_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), AgentPackageError> {
     let entries = std::fs::read_dir(dir)
         .map_err(|e| AgentPackageError::Provider(format!("{}: {e}", dir.display())))?;

@@ -188,6 +188,10 @@ pub enum Origin {
     /// (`[[credentials.broker]]`, `add-agent-workload` 4b.6). From the
     /// user's configuration, never the manifest, and never the value.
     CredentialBroker,
+    /// Rules added for the selected agent package (`add-agent-packages`):
+    /// its read-only object, sandbox `HOME`, active API hosts, and
+    /// agent-only `[launch.env]` names.
+    Agent(&'static str),
     /// devcroft's own runtime, read-only, at the generation the sandbox
     /// started with (`add-own-userland`): the directory of links to the
     /// runtime's utilities. Never from a manifest or a provider.
@@ -240,10 +244,12 @@ impl<'de> serde::Deserialize<'de> for Origin {
                 t.strip_prefix("manifest:"),
                 t.strip_prefix("provider:"),
                 t.strip_prefix("tools:"),
+                t.strip_prefix("agent:"),
             ) {
-                (Some(key), _, _) => Ok(Origin::Manifest(leak(key))),
-                (_, Some(name), _) => Ok(Origin::Provider(leak(name))),
-                (_, _, Some(name)) => Ok(Origin::Tools(leak(name))),
+                (Some(key), _, _, _) => Ok(Origin::Manifest(leak(key))),
+                (_, Some(name), _, _) => Ok(Origin::Provider(leak(name))),
+                (_, _, Some(name), _) => Ok(Origin::Tools(leak(name))),
+                (_, _, _, Some(name)) if !name.is_empty() => Ok(Origin::Agent(leak(name))),
                 _ => match (
                     t.strip_prefix("runtime:gen-").map(str::parse),
                     t.strip_prefix("materialization:"),
@@ -284,6 +290,7 @@ impl std::fmt::Display for Origin {
             Origin::Identity => write!(f, "identity"),
             Origin::Tools(provider) => write!(f, "tools:{provider}"),
             Origin::CredentialBroker => write!(f, "credential:broker"),
+            Origin::Agent(recipe) => write!(f, "agent:{recipe}"),
             Origin::HostMacosSdk => write!(f, "host:macos-sdk"),
             Origin::Runtime(generation) => write!(f, "runtime:gen-{generation}"),
             Origin::Materialization {
@@ -304,6 +311,22 @@ impl Origin {
     pub fn is_executable(&self) -> bool {
         !matches!(self, Origin::HostMacosSdk)
     }
+}
+
+/// Returns an interned `'static` string slice for dynamic origin tags (e.g.
+/// `Origin::Agent(leak_origin_name(&recipe))`) without leaking on repeated calls.
+pub fn leak_origin_name(name: &str) -> &'static str {
+    use std::collections::HashSet;
+    use std::sync::{Mutex, OnceLock};
+    static INTERNED: OnceLock<Mutex<HashSet<&'static str>>> = OnceLock::new();
+    let set = INTERNED.get_or_init(|| Mutex::new(HashSet::new()));
+    let mut guard = set.lock().expect("origin intern mutex");
+    if let Some(&existing) = guard.get(name) {
+        return existing;
+    }
+    let leaked: &'static str = Box::leak(name.to_owned().into_boxed_str());
+    guard.insert(leaked);
+    leaked
 }
 
 /// A single compiled value (path or domain) paired with the rule that
@@ -426,6 +449,10 @@ pub struct CompiledPolicy {
     /// as it did before brokering existed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub credentials_broker: Vec<AnnotatedValue>,
+    /// Agent `[launch.env]` variable names delivered exclusively to agent
+    /// processes (`add-agent-packages`, origin `agent:<recipe>`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_launch_env: Vec<AnnotatedValue>,
     /// macOS services this context may not look up (`mach-lookup`), so a
     /// process that links a keychain store cannot reach the keychain
     /// (`add-confined-materialization` C2). Only the materialization
@@ -552,6 +579,7 @@ pub fn compile(manifest: &Manifest) -> CompiledPolicy {
         filesystem_write_deny: Vec::new(),
         filesystem_write_except: Vec::new(),
         credentials_broker: Vec::new(),
+        agent_launch_env: Vec::new(),
         mach_lookup_deny: Vec::new(),
         mach_lookup_allow: Vec::new(),
         signal_mode: SIGNAL_MODE,
@@ -954,6 +982,7 @@ impl CompiledPolicy {
             network_proxy_port: None,
             unix_socket_bind: Vec::new(),
             credentials_broker: Vec::new(),
+            agent_launch_env: Vec::new(),
             mach_lookup_deny: grants
                 .keychain
                 .services()
@@ -1109,6 +1138,56 @@ impl CompiledPolicy {
                 Origin::CredentialBroker,
             )
         }));
+        self
+    }
+
+    /// Appends active recipe API hosts to `network_allow_domain` with origin
+    /// `agent:<recipe>`.
+    pub fn with_agent_hosts(mut self, recipe: &'static str, hosts: &[String]) -> Self {
+        let origin = Origin::Agent(recipe);
+        for host in hosts {
+            let lower = host.to_ascii_lowercase();
+            if !self
+                .network_allow_domain
+                .iter()
+                .any(|d| d.value.eq_ignore_ascii_case(&lower) && d.origin == origin)
+            {
+                self.network_allow_domain
+                    .push(AnnotatedValue::new(lower, origin.clone()));
+            }
+        }
+        self
+    }
+
+    /// Composes all rules for the selected agent package with origin `agent:<recipe>`:
+    /// its read-only immutable object (when materialized), sandbox `HOME` read-write
+    /// grant, active API hosts, and agent-only `[launch.env]` names.
+    pub fn with_agent(
+        mut self,
+        recipe: &'static str,
+        object_content_dir: Option<&std::path::Path>,
+        sandbox_home: &std::path::Path,
+        hosts: &[String],
+        launch_env: &std::collections::BTreeMap<String, String>,
+    ) -> Self {
+        let origin = Origin::Agent(recipe);
+        if let Some(dir) = object_content_dir {
+            self.filesystem_read.push(AnnotatedValue::new(
+                dir.to_string_lossy().into_owned(),
+                origin.clone(),
+            ));
+        }
+        self.filesystem_allow.push(AnnotatedValue::new(
+            sandbox_home.to_string_lossy().into_owned(),
+            origin.clone(),
+        ));
+        self = self.with_agent_hosts(recipe, hosts);
+        for key in launch_env.keys() {
+            self.agent_launch_env.push(AnnotatedValue::new(
+                format!("{key} (agent only)"),
+                origin.clone(),
+            ));
+        }
         self
     }
 

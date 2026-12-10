@@ -129,6 +129,9 @@ pub fn render(compiled: &CompiledPolicy) -> String {
     if !compiled.credentials_broker.is_empty() {
         render_section(&mut out, "credentials.broker", &compiled.credentials_broker);
     }
+    if !compiled.agent_launch_env.is_empty() {
+        render_section(&mut out, "agent.launch_env", &compiled.agent_launch_env);
+    }
     // Rendered unconditionally, on both platforms, because the policy
     // invariant is that nothing reaches the backend that `--render` cannot
     // show — and the Linux/macOS split here is about which platform *acts*

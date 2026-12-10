@@ -3012,6 +3012,7 @@ fn cli_up(args: &[String]) -> i32 {
     // state dir, `status`/`ps`/`logs` and SSH host naming alike, so
     // overriding it here makes the override consistent by construction
     // rather than by remembering to pass it on (task 1.5).
+    let manifest_sandbox_name = manifest.sandbox.name.clone();
     let manifest = match name_override {
         Some(name) => devcroft::config::Manifest {
             sandbox: devcroft::config::Sandbox { name },
@@ -3040,6 +3041,34 @@ fn cli_up(args: &[String]) -> i32 {
         eprintln!("devcroft up: {e}");
         return e.exit_code();
     }
+    let existing_agent_active = devcroft::lifecycle::StatePaths::new(&manifest.sandbox.name)
+        .ok()
+        .and_then(|p| devcroft::lifecycle::read_meta(&p.meta).ok().flatten())
+        .is_some_and(|m| m.agent_state != devcroft::lifecycle::AgentMetaState::Unset);
+    let catalog =
+        if user_config.agent.is_some() || agent_flags.has_selector() || existing_agent_active {
+            match devcroft::agent_package::Catalog::load() {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    eprintln!("devcroft up: {e}");
+                    return e.exit_code();
+                }
+            }
+        } else {
+            None
+        };
+    let agent_opts = catalog
+        .as_ref()
+        .map(|catalog| devcroft::lifecycle::UpAgentOptions {
+            flags: &agent_flags,
+            user_config: &user_config,
+            catalog,
+            cwd: &cwd,
+            manifest_sandbox_name: &manifest_sandbox_name,
+            materialize_opts: Default::default(),
+            store: None,
+            credential_opts: None,
+        });
 
     println!(
         "devcroft: bringing up sandbox '{}'...",
@@ -3054,6 +3083,7 @@ fn cli_up(args: &[String]) -> i32 {
             tools: tools.as_ref(),
             credentials: &user_config.credentials,
             brokers: &user_config.brokers,
+            agent: agent_opts.as_ref(),
         },
     ) {
         Ok(outcome) => {
@@ -4458,7 +4488,7 @@ fn cli_policy(args: &[String]) -> i32 {
             Ok(v) => v,
             Err(code) => return code,
         };
-    let (compiled, fidelity) = compile_with_provider_grants(&manifest);
+    let (compiled, fidelity) = compile_with_provider_grants(&manifest, &project_root);
     // Said, never implied: a rendering missing what `up` added is not the
     // policy, and printing it as one is the bug this exists to prevent. It is
     // still printed, since most of it is right, but the exit status says it
@@ -4588,6 +4618,7 @@ fn render_provisioning_of(
 /// resolved to none.
 fn compile_with_provider_grants(
     manifest: &devcroft::config::Manifest,
+    project_root: &std::path::Path,
 ) -> (devcroft::policy::CompiledPolicy, Fidelity) {
     let compiled = devcroft::policy::compile(manifest);
     // Inside this sandbox, the state dir is absent (the mount view never
@@ -4616,8 +4647,15 @@ fn compile_with_provider_grants(
     let meta = match devcroft::lifecycle::read_meta(&paths.meta) {
         Ok(Some(meta)) => meta,
         // The common case, and its output stays exactly as it was: no
-        // sandbox, so the manifest is the whole policy.
-        Ok(None) => return (compiled, Fidelity::NoSandbox),
+        // sandbox, so the manifest is the whole policy. When the user config
+        // selects `[agent]`, fold that read-only prediction without fetching or
+        // invoking credential commands.
+        Ok(None) => {
+            return (
+                fold_selected_agent_no_meta(compiled, manifest, project_root),
+                Fidelity::NoSandbox,
+            );
+        }
         Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
             return (
                 compiled,
@@ -4739,6 +4777,27 @@ fn compile_with_provider_grants(
         Some(port) => compiled.with_proxy_port(port).with_brokers(&meta.brokers),
         None => compiled,
     };
+    let compiled = match &meta.agent_state {
+        devcroft::lifecycle::AgentMetaState::Selected(rec) => {
+            let agent_content_dir = devcroft::agent_package::AgentStore::open_default()
+                .ok()
+                .map(|store| store.root().join(&rec.object_id).join("content"))
+                .filter(|p| p.is_dir());
+            let sandbox_home = devcroft::services::artifact_dir(
+                std::path::Path::new(&meta.project_root),
+                &manifest.sandbox.name,
+            )
+            .join("home");
+            compiled.with_agent(
+                devcroft::policy::leak_origin_name(&rec.recipe),
+                agent_content_dir.as_deref(),
+                &sandbox_home,
+                &rec.resolved_recipe.hosts,
+                &rec.resolved_recipe.launch_env,
+            )
+        }
+        _ => compiled,
+    };
     // Service ports from the provider's declarations, recorded by `up` for
     // exactly this: the backend got them, so `--render` shows them.
     let compiled = compiled.with_service_ports(meta.service_ports.iter().copied());
@@ -4785,6 +4844,63 @@ fn compile_with_provider_grants(
         Fidelity::RebuiltStopped
     };
     (compiled, fidelity)
+}
+
+/// Folds the user-configured `[agent]` into an unstarted sandbox's policy on a
+/// strictly read-only basis (never downloads artifacts or invokes credential
+/// commands).
+fn fold_selected_agent_no_meta(
+    mut compiled: devcroft::policy::CompiledPolicy,
+    manifest: &devcroft::config::Manifest,
+    project_root: &std::path::Path,
+) -> devcroft::policy::CompiledPolicy {
+    let Ok(uc) = devcroft::config::load_user_config() else {
+        return compiled;
+    };
+    let Some(ref sel) = uc.agent else {
+        return compiled;
+    };
+    let Ok(host) = devcroft::agent_package::HostPlatform::current() else {
+        return compiled;
+    };
+    let Ok(catalog) = devcroft::agent_package::Catalog::load() else {
+        return compiled;
+    };
+    let Ok(loaded) = catalog.find(&sel.name, sel.version.as_deref()) else {
+        return compiled;
+    };
+    let auth_mode = devcroft::agent_package::select_auth_mode(loaded, None, false, None, Some(sel));
+    let Ok(resolved) = loaded.resolve(&host.platform_id, Some(&auth_mode)) else {
+        return compiled;
+    };
+    let sandbox_home =
+        devcroft::services::artifact_dir(project_root, &manifest.sandbox.name).join("home");
+    compiled = compiled.with_agent(
+        devcroft::policy::leak_origin_name(&resolved.name),
+        None,
+        &sandbox_home,
+        &resolved.hosts,
+        &resolved.launch_env,
+    );
+    if resolved.auth_mode == "api-key"
+        && let Some(ref rb) = resolved.auth.broker
+    {
+        let mut brokers = uc.brokers.clone();
+        if !brokers
+            .iter()
+            .any(|b| b.host.eq_ignore_ascii_case(&rb.host) || b.env == rb.env)
+        {
+            brokers.push(devcroft::config::BrokerDecl {
+                host: rb.host.clone(),
+                header: rb.header.clone(),
+                env: rb.env.clone(),
+                endpoint_env: rb.endpoint_env.clone(),
+                placeholder: rb.placeholder.clone(),
+            });
+        }
+        compiled = compiled.with_brokers(&brokers);
+    }
+    compiled
 }
 
 /// Whether a policy `why` or `policy --render` reconstructed is the whole of
@@ -5353,7 +5469,7 @@ fn cli_why(args: &[String]) -> i32 {
             Ok(v) => v,
             Err(code) => return code,
         };
-    let (compiled, fidelity) = compile_with_provider_grants(&manifest);
+    let (compiled, fidelity) = compile_with_provider_grants(&manifest, &project_root);
     // An inverted verdict is worse than none: an agent acts on it. So an
     // incomplete policy gives no bare ALLOWED/DENIED, only why it cannot.
     if let Some(why) = fidelity.incomplete() {

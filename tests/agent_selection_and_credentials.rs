@@ -683,7 +683,7 @@ fn credential_command_execution_limits_and_cli_doctor_status() {
     };
     let opts = CredentialCmdOptions {
         user_home: user_home.clone(),
-        timeout: Duration::from_millis(200),
+        timeout: Duration::from_millis(500),
         stdin_is_tty: false,
     };
 

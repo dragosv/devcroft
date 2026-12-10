@@ -124,6 +124,7 @@ only `manifest:<key>`. devcroft writes the others:
 | `identity` | The `/etc/passwd`, `/etc/group` and `/etc/hosts` devcroft writes into the view (`fleet::mount::Identity`); the view's `/bin` and `/usr/bin` links need no rule, because their targets have one |
 | `runtime:gen-N` | devcroft's own utility directory (`add-own-userland`) |
 | `credential:broker` | A host the egress proxy injects a brokered credential for (`[[credentials.broker]]` in the user configuration) |
+| `agent:<recipe>` | The selected agent package's read-only object, sandbox `HOME` read-write grant, active API hosts, and agent-only `[launch.env]` entries (`add-agent-packages`) |
 | `materialization:<provider>` | In the materialization context only: the staging directory, staged inputs, a host named by the lock, and the denied macOS keychain services (`add-confined-materialization`) |
 | `materialization:<provider>:<backend>` | In the materialization context only: a host that backend is measured to need beyond the lock |
 

@@ -42,7 +42,8 @@ pub use status::{
 pub use terminate::{GRACE_PERIOD, TerminateError, down, rm};
 pub(crate) use up::is_keeper_internal;
 pub use up::{
-    ACTIVATION_FD_ENV, ACTIVATION_OVERLAY_ENV, KeeperEnv, UpError, UpOptions, UpOutcome, up,
+    ACTIVATION_FD_ENV, ACTIVATION_OVERLAY_ENV, KeeperEnv, UpAgentOptions, UpError, UpOptions,
+    UpOutcome, up,
 };
 // `pub(crate)`, not part of the public surface: `crate::proxy::spawn` and
 // the fleet need the same fd inheritance `spawn_keeper` uses for the

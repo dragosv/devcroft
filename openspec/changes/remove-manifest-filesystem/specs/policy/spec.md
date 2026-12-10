@@ -158,7 +158,7 @@ This requirement supersedes the "unless explicitly allowed" condition in
 ### Requirement: Every path-bearing grant has an origin devcroft owns
 Every filesystem rule in a newly compiled session policy SHALL have one of
 these origins: `workspace`, `baseline`, `runtime:gen-N`, `provider:<name>`,
-`trust-store`, `identity`, `pid-namespace`, `fleet:clone`,
+`trust-store`, `identity`, `pid-namespace`, `fleet:clone`, `agent:<recipe>`,
 `manifest:ssh.forward_agent`, or, until `remove-tooling-layer` lands,
 `tools:<provider>`. Every filesystem rule in a confined materialization policy
 SHALL have one of `baseline`, `runtime:gen-N`, `provider:<name>`,

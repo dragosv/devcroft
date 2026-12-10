@@ -110,6 +110,7 @@ CompiledPolicy {
     network_proxy_port: None,
     unix_socket_bind: [],
     credentials_broker: [],
+    agent_launch_env: [],
     mach_lookup_deny: [],
     mach_lookup_allow: [],
     signal_mode: "isolated",
