@@ -1,6 +1,6 @@
 mod discovery;
 mod slug;
-mod user;
+pub(crate) mod user;
 mod validate;
 
 pub use discovery::{MANIFEST_FILE_NAME, discover};
@@ -536,7 +536,7 @@ pub fn parse_sandbox_name(text: &str) -> Result<String, ConfigError> {
 /// preview/dry-run path).
 /// `[A-Za-z_][A-Za-z0-9_]*`: a name a shell can expand, which is what an
 /// allocated port's variable has to be for a service command to read it.
-fn is_env_var_name(name: &str) -> bool {
+pub(crate) fn is_env_var_name(name: &str) -> bool {
     let mut chars = name.chars();
     matches!(chars.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')

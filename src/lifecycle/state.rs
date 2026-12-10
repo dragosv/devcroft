@@ -325,6 +325,7 @@ pub(crate) fn recorded_artifact_objects() -> io::Result<std::collections::BTreeS
             out.extend(meta.mise_object_id);
             out.extend(meta.pixi_object_id);
             out.extend(meta.runtime_object_id);
+            out.extend(meta.agent_object_id);
         }
     }
     Ok(out)
@@ -525,6 +526,10 @@ pub struct Meta {
     /// `~/.local/share/devcroft-artifacts/runtime/` (`pin-runtime-artifact-binary`).
     #[serde(default)]
     pub runtime_object_id: Option<String>,
+    /// Content-addressed agent recipe object ID under
+    /// `~/.local/share/devcroft-artifacts/agents/` (`add-agent-packages`).
+    #[serde(default)]
+    pub agent_object_id: Option<String>,
     /// Minimal host loader/libc paths required by [`Self::runtime_object_id`].
     #[serde(default)]
     pub runtime_host_libraries: Vec<String>,
@@ -1077,6 +1082,7 @@ mod tests {
             host_shell_grants: Vec::new(),
             runtime_generation: None,
             runtime_object_id: None,
+            agent_object_id: None,
             runtime_host_libraries: Vec::new(),
             local_temp: None,
             macos_sdk_grant: None,
@@ -1120,6 +1126,7 @@ mod tests {
             host_shell_grants: Vec::new(),
             runtime_generation: None,
             runtime_object_id: None,
+            agent_object_id: None,
             runtime_host_libraries: Vec::new(),
             local_temp: None,
             macos_sdk_grant: None,

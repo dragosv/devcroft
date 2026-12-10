@@ -21,8 +21,11 @@ pub(crate) const ARTIFACTS_DIR: &str = ".local/share/devcroft-artifacts";
 /// Store name for immutable embedded runtime objects (`pin-runtime-artifact-binary`).
 pub(crate) const RUNTIME_STORE: &str = "runtime";
 
+/// Store name for immutable agent recipe objects (`add-agent-packages`).
+pub(crate) const AGENT_STORE: &str = "agents";
+
 /// Providers and stores whose objects live in the store and are swept by `rm`.
-pub(crate) const STORE_PROVIDERS: &[&str] = &["mise", "pixi", RUNTIME_STORE];
+pub(crate) const STORE_PROVIDERS: &[&str] = &["mise", "pixi", RUNTIME_STORE, AGENT_STORE];
 
 fn fail(provider: &str, message: impl std::fmt::Display) -> ProviderError {
     ProviderError::ResolutionFailed(format!("{provider}: {message}"))
@@ -127,7 +130,7 @@ pub(crate) fn object_id(provider: &str, grants: &[String]) -> Option<String> {
     })
 }
 
-/// Remove every object of `provider` that no recorded `Meta` names.
+/// Remove every object of `provider` that no recorded `Meta` (or explicit agent pin) names.
 pub(crate) fn sweep(provider: &str) -> Result<(), ProviderError> {
     let store = root(provider)?;
     if !store.exists() {
@@ -136,6 +139,11 @@ pub(crate) fn sweep(provider: &str) -> Result<(), ProviderError> {
     let _lock = lock(&store.join(".store.lock"), true)?;
     let references = crate::lifecycle::recorded_artifact_objects()
         .map_err(|e| fail(provider, format!("reading object references: {e}")))?;
+    if provider == AGENT_STORE {
+        return crate::agent_package::AgentStore::open_at(store)
+            .sweep_locked(&references)
+            .map_err(|e| fail(provider, e));
+    }
     sweep_unreferenced(provider, &store, &references)
 }
 

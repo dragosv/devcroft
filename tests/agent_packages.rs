@@ -1,0 +1,691 @@
+//! Integration tests for `add-agent-packages` tasks 2.1–2.3:
+//! bounded HTTPS fetch (stalls, redirects, checksum mismatches), safe archive
+//! extraction, explicit install pins, store leases, concurrency with sweeps,
+//! and host/wrong-side CLI behaviour — all deterministic without network skips.
+
+use std::collections::BTreeSet;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::{Arc, mpsc};
+use std::thread;
+use std::time::Duration;
+
+use rustls::RootCertStore;
+use rustls::pki_types::PrivateKeyDer;
+use sha2::{Digest, Sha256};
+
+use devcroft::agent_package::abi::HostPlatform;
+use devcroft::agent_package::catalog::Catalog;
+use devcroft::agent_package::extract::ExtractLimits;
+use devcroft::agent_package::fetch::FetchLimits;
+use devcroft::agent_package::recipe::{CpuArch, LinuxLibc, RecipeSource, parse_recipe};
+use devcroft::agent_package::store::{AgentStore, MaterializeOptions};
+
+fn scratch(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "devcroft-agent-pkg-it-{tag}-{}-{:x}",
+        std::process::id(),
+        rand::random::<u64>()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+struct TlsFixture {
+    roots: Arc<RootCertStore>,
+    config: Arc<rustls::ServerConfig>,
+}
+
+fn tls_fixture() -> TlsFixture {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let ca_key = rcgen::KeyPair::generate().unwrap();
+    let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+    ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    let ca = ca_params.self_signed(&ca_key).unwrap();
+    let ca_issuer = rcgen::Issuer::new(ca_params, ca_key);
+
+    let leaf_key = rcgen::KeyPair::generate().unwrap();
+    let leaf =
+        rcgen::CertificateParams::new(vec!["127.0.0.1".to_string(), "localhost".to_string()])
+            .unwrap()
+            .signed_by(&leaf_key, &ca_issuer)
+            .unwrap();
+
+    let mut roots = RootCertStore::empty();
+    roots.add(ca.der().clone()).unwrap();
+
+    let mut config = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(
+            vec![leaf.der().clone()],
+            PrivateKeyDer::try_from(leaf_key.serialize_der()).unwrap(),
+        )
+        .unwrap();
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+
+    TlsFixture {
+        roots: Arc::new(roots),
+        config: Arc::new(config),
+    }
+}
+
+enum ServerBehavior {
+    StallAfterHeaders,
+    Redirect(String),
+    Bytes(Vec<u8>),
+    RedirectLoop(usize),
+}
+
+fn spawn_https_server(
+    tls: &TlsFixture,
+    handler: impl Fn(&str) -> ServerBehavior + Send + Sync + 'static,
+) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let config = Arc::clone(&tls.config);
+    let handler = Arc::new(handler);
+
+    thread::spawn(move || {
+        for incoming in listener.incoming() {
+            let Ok(mut tcp) = incoming else { break };
+            let cfg = Arc::clone(&config);
+            let h = Arc::clone(&handler);
+            thread::spawn(move || {
+                let Ok(mut conn) = rustls::ServerConnection::new(cfg) else {
+                    return;
+                };
+                let mut stream = rustls::Stream::new(&mut conn, &mut tcp);
+                let mut req_buf = [0u8; 4096];
+                let Ok(n) = stream.read(&mut req_buf) else {
+                    return;
+                };
+                let req_str = String::from_utf8_lossy(&req_buf[..n]);
+                let path = req_str
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split_whitespace().nth(1))
+                    .unwrap_or("/");
+                match h(path) {
+                    ServerBehavior::StallAfterHeaders => {
+                        let _ = stream.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 4096\r\nConnection: close\r\n\r\n",
+                        );
+                        let _ = stream.flush();
+                        // Hold connection open past short test stall timeout.
+                        thread::sleep(Duration::from_secs(3));
+                    }
+                    ServerBehavior::Redirect(loc) => {
+                        let resp = format!(
+                            "HTTP/1.1 302 Found\r\nLocation: {loc}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.flush();
+                    }
+                    ServerBehavior::RedirectLoop(step) => {
+                        let next = format!("/hop-{}", step + 1);
+                        let resp = format!(
+                            "HTTP/1.1 302 Found\r\nLocation: {next}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                        let _ = stream.write_all(resp.as_bytes());
+                        let _ = stream.flush();
+                    }
+                    ServerBehavior::Bytes(body) => {
+                        let hdr = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = stream.write_all(hdr.as_bytes());
+                        let _ = stream.write_all(&body);
+                        let _ = stream.flush();
+                    }
+                }
+            });
+        }
+    });
+
+    port
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    let mut h = Sha256::new();
+    h.update(bytes);
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn host_compatible_executable_bytes(host: &HostPlatform) -> Vec<u8> {
+    if host.linux_libc.is_none() {
+        let cputype = match host.arch {
+            CpuArch::Aarch64 => object::macho::CPU_TYPE_ARM64,
+            CpuArch::X86_64 => object::macho::CPU_TYPE_X86_64,
+        };
+        let minos = (13u32 << 16) | 0;
+        let cmdsize = 24u32;
+        let mut b = Vec::with_capacity(32 + cmdsize as usize);
+        b.extend_from_slice(&0xFEED_FACFu32.to_le_bytes());
+        b.extend_from_slice(&cputype.to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b.extend_from_slice(&2u32.to_le_bytes());
+        b.extend_from_slice(&1u32.to_le_bytes());
+        b.extend_from_slice(&cmdsize.to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b.extend_from_slice(&object::macho::LC_BUILD_VERSION.to_le_bytes());
+        b.extend_from_slice(&cmdsize.to_le_bytes());
+        b.extend_from_slice(&1u32.to_le_bytes());
+        b.extend_from_slice(&minos.to_le_bytes());
+        b.extend_from_slice(&minos.to_le_bytes());
+        b.extend_from_slice(&0u32.to_le_bytes());
+        b
+    } else {
+        let e_machine = match host.arch {
+            CpuArch::Aarch64 => object::elf::EM_AARCH64,
+            CpuArch::X86_64 => object::elf::EM_X86_64,
+        };
+        let mut out = vec![0u8; 64];
+        out[0..4].copy_from_slice(b"\x7fELF");
+        out[4] = 2;
+        out[5] = 1;
+        out[6] = 1;
+        out[16..18].copy_from_slice(&2u16.to_le_bytes());
+        out[18..20].copy_from_slice(&e_machine.to_le_bytes());
+        out[20..24].copy_from_slice(&1u32.to_le_bytes());
+        out[52..54].copy_from_slice(&64u16.to_le_bytes());
+        out
+    }
+}
+
+fn build_single_tar_gz(name: &[u8], body: &[u8]) -> Vec<u8> {
+    let mut tar = Vec::new();
+    let mut hdr = [0u8; 512];
+    hdr[..name.len()].copy_from_slice(name);
+    hdr[100..108].copy_from_slice(b"0000755\0");
+    hdr[108..116].copy_from_slice(b"0000000\0");
+    hdr[116..124].copy_from_slice(b"0000000\0");
+    let sz = format!("{:011o}\0", body.len());
+    hdr[124..136].copy_from_slice(sz.as_bytes());
+    hdr[136..148].copy_from_slice(b"00000000000\0");
+    hdr[148..156].fill(b' ');
+    hdr[156] = b'0';
+    hdr[257..263].copy_from_slice(b"ustar\0");
+    hdr[263..265].copy_from_slice(b"00");
+    let sum: u32 = hdr.iter().map(|&b| u32::from(b)).sum();
+    let csum = format!("{sum:06o}\0 ");
+    hdr[148..156].copy_from_slice(csum.as_bytes());
+    tar.extend_from_slice(&hdr);
+    if !body.is_empty() {
+        tar.extend_from_slice(body);
+        let pad = (512 - (body.len() % 512)) % 512;
+        tar.extend(std::iter::repeat_n(0u8, pad));
+    }
+    tar.extend_from_slice(&[0u8; 1024]);
+
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    enc.write_all(&tar).unwrap();
+    enc.finish().unwrap()
+}
+
+fn recipe_toml_for_host(
+    name: &str,
+    version: &str,
+    url: &str,
+    sha256: &str,
+    host: &HostPlatform,
+) -> String {
+    let libc_line = match host.linux_libc {
+        Some(LinuxLibc::Gnu) => "libc = \"gnu\"\n",
+        Some(LinuxLibc::Musl) => "libc = \"musl\"\n",
+        Some(LinuxLibc::Static) => "libc = \"static\"\n",
+        None => "",
+    };
+    let min_os = if host.linux_libc.is_none() {
+        "13.0"
+    } else {
+        "0.0"
+    };
+    format!(
+        r#"schema_version = 1
+name = "{name}"
+version = "{version}"
+acp = false
+state_paths = [".config/{name}"]
+hosts = ["api.example.com"]
+default_auth = "api-key"
+
+[components]
+{name} = "{version}"
+
+[entrypoints]
+interactive = ["bin/agent"]
+
+[auth.api-key.broker]
+host = "api.example.com"
+header = "authorization"
+env = "TEST_KEY"
+endpoint_env = "TEST_ENDPOINT"
+
+[[platforms.{plat}.artifacts]]
+url = "{url}"
+sha256 = "sha256:{sha256}"
+layout = "archive"
+archive_format = "tar.gz"
+arch = "{arch}"
+min_os = "{min_os}"
+{libc_line}
+"#,
+        plat = host.platform_id,
+        arch = host.arch.as_str(),
+    )
+}
+
+#[test]
+fn stalled_https_server_fails_cleans_staging_and_leaves_store_unlocked() {
+    let dir = scratch("stall");
+    let store = AgentStore::open_at(dir.join("store"));
+    let tls = tls_fixture();
+    let port = spawn_https_server(&tls, |_| ServerBehavior::StallAfterHeaders);
+    let host = HostPlatform::current().unwrap();
+
+    let toml = recipe_toml_for_host(
+        "stall-agent",
+        "1.0.0",
+        &format!("https://127.0.0.1:{port}/stall.tar.gz"),
+        &"a".repeat(64),
+        &host,
+    );
+    let loaded = parse_recipe(&toml, RecipeSource::Embedded).unwrap();
+    let resolved = loaded.resolve(&host.platform_id, None).unwrap();
+
+    let opts = MaterializeOptions {
+        fetch_limits: FetchLimits {
+            stall_timeout: Duration::from_millis(250),
+            total_timeout: Duration::from_secs(5),
+            ..FetchLimits::default()
+        },
+        custom_roots: Some(tls.roots),
+        host: Some(host),
+        ..MaterializeOptions::default()
+    };
+
+    let err = store.materialize(resolved, &opts).err().unwrap();
+    assert_eq!(err.layer(), "provider", "{err}");
+    assert!(err.to_string().contains("stall timeout"), "{err}");
+
+    let entries = store.list_entries().unwrap();
+    assert!(
+        entries.is_empty(),
+        "nothing should be published: {entries:?}"
+    );
+    let staging = dir.join("store/.staging");
+    if staging.exists() {
+        assert_eq!(std::fs::read_dir(&staging).unwrap().count(), 0);
+    }
+    // Exclusive sweep succeeds immediately after failure (no held locks).
+    store.sweep(&BTreeSet::new()).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn off_https_redirect_and_redirect_limit_fail_without_publishing() {
+    let dir = scratch("redirects");
+    let store = AgentStore::open_at(dir.join("store"));
+    let tls = tls_fixture();
+    let port = spawn_https_server(&tls, |path| {
+        if path == "/off-https" {
+            ServerBehavior::Redirect("http://127.0.0.1:9/evil".to_string())
+        } else if let Some(n) = path.strip_prefix("/hop-") {
+            let step: usize = n.parse().unwrap_or(0);
+            ServerBehavior::RedirectLoop(step)
+        } else {
+            ServerBehavior::RedirectLoop(0)
+        }
+    });
+    let host = HostPlatform::current().unwrap();
+
+    for (tag, path, needle) in [
+        ("off-https", "/off-https", "non-HTTPS"),
+        ("limit", "/hop-0", "redirect limit"),
+    ] {
+        let toml = recipe_toml_for_host(
+            &format!("redir-{tag}"),
+            "1.0.0",
+            &format!("https://127.0.0.1:{port}{path}"),
+            &"b".repeat(64),
+            &host,
+        );
+        let resolved = parse_recipe(&toml, RecipeSource::Embedded)
+            .unwrap()
+            .resolve(&host.platform_id, None)
+            .unwrap();
+        let opts = MaterializeOptions {
+            fetch_limits: FetchLimits {
+                max_redirects: 2,
+                ..FetchLimits::default()
+            },
+            custom_roots: Some(Arc::clone(&tls.roots)),
+            host: Some(host.clone()),
+            ..MaterializeOptions::default()
+        };
+        let err = store.materialize(resolved, &opts).err().unwrap();
+        assert_eq!(err.layer(), "provider", "{tag}: {err}");
+        assert!(err.to_string().contains(needle), "{tag}: {err}");
+        assert!(store.list_entries().unwrap().is_empty());
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn checksum_mismatch_unsafe_entry_and_bomb_over_https_publish_nothing() {
+    let dir = scratch("bad-payloads");
+    let store = AgentStore::open_at(dir.join("store"));
+    let tls = tls_fixture();
+    let host = HostPlatform::current().unwrap();
+
+    let exe = host_compatible_executable_bytes(&host);
+    let good_tar = build_single_tar_gz(b"bin/agent", &exe);
+    let escape_tar = build_single_tar_gz(b"../escape", &exe);
+    let escape_sha = sha256_hex(&escape_tar);
+    let bomb_tar = build_single_tar_gz(b"bin/agent", &vec![0u8; 256 * 1024]);
+    let bomb_sha = sha256_hex(&bomb_tar);
+
+    let port = spawn_https_server(&tls, move |path| match path {
+        "/mismatch.tar.gz" => ServerBehavior::Bytes(good_tar.clone()),
+        "/escape.tar.gz" => ServerBehavior::Bytes(escape_tar.clone()),
+        "/bomb.tar.gz" => ServerBehavior::Bytes(bomb_tar.clone()),
+        _ => ServerBehavior::Bytes(Vec::new()),
+    });
+
+    for (label, path, sha, needle) in [
+        (
+            "mismatch",
+            "/mismatch.tar.gz",
+            "c".repeat(64),
+            "checksum mismatch",
+        ),
+        ("escape", "/escape.tar.gz", escape_sha, "unsafe"),
+        ("bomb", "/bomb.tar.gz", bomb_sha, "ratio"),
+    ] {
+        let toml = recipe_toml_for_host(
+            &format!("bad-{label}"),
+            "1.0.0",
+            &format!("https://127.0.0.1:{port}{path}"),
+            &sha,
+            &host,
+        );
+        let resolved = parse_recipe(&toml, RecipeSource::Embedded)
+            .unwrap()
+            .resolve(&host.platform_id, None)
+            .unwrap();
+        let opts = MaterializeOptions {
+            extract_limits: ExtractLimits {
+                max_entry_ratio: 50,
+                max_total_ratio: 50,
+                ratio_grace_bytes: 32 * 1024,
+                ..ExtractLimits::default()
+            },
+            custom_roots: Some(Arc::clone(&tls.roots)),
+            host: Some(host.clone()),
+            ..MaterializeOptions::default()
+        };
+        let err = store.materialize(resolved, &opts).err().unwrap();
+        assert_eq!(err.layer(), "provider", "{label}: {err}");
+        assert!(err.to_string().contains(needle), "{label}: {err}");
+        assert!(store.list_entries().unwrap().is_empty());
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn explicit_install_pins_shared_objects_same_version_coexistence_and_concurrency() {
+    let dir = scratch("store-lifecycle");
+    let store = AgentStore::open_at(dir.join("store"));
+    let tls = tls_fixture();
+    let host = HostPlatform::current().unwrap();
+
+    let exe_a = host_compatible_executable_bytes(&host);
+    let tar_a = build_single_tar_gz(b"bin/agent", &exe_a);
+    let sha_a = sha256_hex(&tar_a);
+
+    let mut exe_b = exe_a.clone();
+    exe_b.extend_from_slice(b"variant-b");
+    let tar_b = build_single_tar_gz(b"bin/agent", &exe_b);
+    let sha_b = sha256_hex(&tar_b);
+
+    let port = spawn_https_server(&tls, move |path| match path {
+        "/a.tar.gz" => ServerBehavior::Bytes(tar_a.clone()),
+        "/b.tar.gz" => ServerBehavior::Bytes(tar_b.clone()),
+        _ => ServerBehavior::Bytes(Vec::new()),
+    });
+
+    let recipe_a_toml = recipe_toml_for_host(
+        "agent-shared",
+        "1.0.0",
+        &format!("https://127.0.0.1:{port}/a.tar.gz"),
+        &sha_a,
+        &host,
+    );
+    let recipe_b_toml = recipe_toml_for_host(
+        "agent-shared",
+        "1.0.0",
+        &format!("https://127.0.0.1:{port}/b.tar.gz"),
+        &sha_b,
+        &host,
+    );
+
+    let opts = MaterializeOptions {
+        custom_roots: Some(Arc::clone(&tls.roots)),
+        host: Some(host.clone()),
+        ..MaterializeOptions::default()
+    };
+
+    // 1. Two sandboxes sharing one materialized (unpinned) object.
+    let res_a = parse_recipe(&recipe_a_toml, RecipeSource::Embedded)
+        .unwrap()
+        .resolve(&host.platform_id, None)
+        .unwrap();
+    let mat_a = store.materialize(res_a.clone(), &opts).unwrap();
+    let obj_id_a = mat_a.object_id.clone();
+    // Read-only permissions enforced inside published content dir.
+    let mode = std::fs::metadata(mat_a.content_dir.join("bin/agent"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o222, 0);
+    // Test that the shared lease blocks sweep until released (simulating `up` recording Meta).
+    let (tx, rx) = mpsc::channel();
+    let sweep_store = store.clone();
+    let keep_ref = obj_id_a.clone();
+    let sweeper = thread::spawn(move || {
+        sweep_store.sweep(&BTreeSet::from([keep_ref])).unwrap();
+        tx.send(()).unwrap();
+    });
+    assert!(
+        rx.recv_timeout(Duration::from_millis(120)).is_err(),
+        "sweep must wait for materialize lease"
+    );
+    drop(mat_a);
+    rx.recv_timeout(Duration::from_secs(5))
+        .expect("sweep completes once lease is released");
+    sweeper.join().unwrap();
+    assert!(store.root().join(&obj_id_a).is_dir());
+
+    // Dropping down from two sandboxes to one keeps the shared object; zero sweeps it.
+    store.sweep(&BTreeSet::from([obj_id_a.clone()])).unwrap();
+    assert!(store.root().join(&obj_id_a).is_dir());
+    store.sweep(&BTreeSet::new()).unwrap();
+    assert!(!store.root().join(&obj_id_a).exists());
+
+    // 2. Two different objects with the same recipe name + version coexist when installed.
+    let cat1 = Catalog {
+        recipes: vec![parse_recipe(&recipe_a_toml, RecipeSource::Embedded).unwrap()],
+    };
+    let cat2 = Catalog {
+        recipes: vec![
+            parse_recipe(
+                &recipe_b_toml,
+                RecipeSource::User("/tmp/user-dupe.toml".into()),
+            )
+            .unwrap(),
+        ],
+    };
+    let pin1 = store
+        .install(&cat1, "agent-shared", None, None, &opts)
+        .unwrap();
+    let pin2 = store
+        .install(&cat2, "agent-shared", None, None, &opts)
+        .unwrap();
+    assert_ne!(pin1.object_id, pin2.object_id);
+    assert!(store.root().join(&pin1.object_id).is_dir());
+    assert!(store.root().join(&pin2.object_id).is_dir());
+
+    // Unrelated sweep leaves both pinned objects intact.
+    store.sweep(&BTreeSet::new()).unwrap();
+    assert_eq!(store.pinned_object_ids().unwrap().len(), 2);
+
+    // 3. Uninstall removes pins and sweeps unreferenced objects.
+    let removed = store
+        .uninstall("agent-shared", Some("1.0.0"), &BTreeSet::new())
+        .unwrap();
+    assert_eq!(removed.len(), 2);
+    assert!(store.list_entries().unwrap().is_empty());
+
+    // 4. Concurrent install + sweep race leaves a valid pinned object.
+    let mut handles = Vec::new();
+    for i in 0..4 {
+        let s = store.clone();
+        let c = if i % 2 == 0 {
+            cat1.clone()
+        } else {
+            cat2.clone()
+        };
+        let o = opts.clone();
+        handles.push(thread::spawn(move || {
+            let _ = s.install(&c, "agent-shared", None, None, &o).unwrap();
+        }));
+    }
+    let s_sweep = store.clone();
+    let sweeper = thread::spawn(move || {
+        for _ in 0..5 {
+            s_sweep.sweep(&BTreeSet::new()).unwrap();
+        }
+    });
+    for h in handles {
+        h.join().unwrap();
+    }
+    sweeper.join().unwrap();
+    let pins = store.list_pins().unwrap();
+    assert!(!pins.is_empty());
+    for pin in pins {
+        assert!(
+            store
+                .root()
+                .join(&pin.object_id)
+                .join("complete.sha256")
+                .is_file(),
+            "pin {} references missing object",
+            pin.object_id
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn cli_agent_list_help_and_wrong_side_enforcement() {
+    let bin = env!("CARGO_BIN_EXE_devcroft");
+    let dir = scratch("cli-agent");
+    let host_home = dir.join("host-home");
+    let xdg_dir = dir.join("xdg");
+    let user_agents = xdg_dir.join("devcroft/agents");
+    std::fs::create_dir_all(&host_home).unwrap();
+    std::fs::create_dir_all(&user_agents).unwrap();
+
+    let host = HostPlatform::current().unwrap();
+    let user_toml = recipe_toml_for_host(
+        "user-custom",
+        "0.1.0",
+        "https://example.invalid/u.tar.gz",
+        &"d".repeat(64),
+        &host,
+    );
+    std::fs::write(user_agents.join("user-custom.toml"), user_toml).unwrap();
+
+    // 1. `--help` lists host agent commands.
+    let help = Command::new(bin)
+        .arg("--help")
+        .env("HOME", &host_home)
+        .output()
+        .unwrap();
+    assert!(help.status.success());
+    let help_out = String::from_utf8_lossy(&help.stdout);
+    for needle in [
+        "agents (host)",
+        "agent list",
+        "agent install",
+        "agent uninstall",
+        "agent run",
+        "--agent-upgrade",
+    ] {
+        assert!(
+            help_out.contains(needle),
+            "help missing `{needle}`:\n{help_out}"
+        );
+    }
+
+    // 2. `agent list` runs outside any sandbox and lists embedded + XDG user recipes.
+    let list = Command::new(bin)
+        .args(["agent", "list"])
+        .env("HOME", &host_home)
+        .env("XDG_CONFIG_HOME", &xdg_dir)
+        .output()
+        .unwrap();
+    assert!(
+        list.status.success(),
+        "stderr={}",
+        String::from_utf8_lossy(&list.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&list.stdout);
+    assert!(stdout.contains("goose 1.62.0 [embedded]"), "{stdout}");
+    assert!(stdout.contains("opencode 2.5.1 [embedded]"), "{stdout}");
+    assert!(stdout.contains("user-custom 0.1.0 [user ("), "{stdout}");
+
+    // 3. Wrong-side: host command inside simulated sandbox HOME fails at config (exit 2).
+    let sb_home = dir.join("proj/.devcroft/default/home");
+    std::fs::create_dir_all(&sb_home).unwrap();
+    for args in [
+        vec!["agent", "list"],
+        vec!["agent", "install", "goose"],
+        vec!["agent", "uninstall", "goose"],
+        vec!["agent", "run", "goose"],
+    ] {
+        let out = Command::new(bin)
+            .args(&args)
+            .env("HOME", &sb_home)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(2), "{args:?}");
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            err.contains("config:") && err.contains("cannot run inside a sandbox"),
+            "{args:?}: {err}"
+        );
+    }
+
+    // 4. Wrong-side: in-sandbox command on host fails at config (exit 2).
+    let host_only = Command::new(bin)
+        .args(["agent", "progress", "hi"])
+        .env("HOME", &host_home)
+        .output()
+        .unwrap();
+    assert_eq!(host_only.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&host_only.stderr);
+    assert!(
+        err.contains("config:") && err.contains("not inside a devcroft sandbox"),
+        "{err}"
+    );
+
+    let _ = std::fs::remove_dir_all(dir);
+}

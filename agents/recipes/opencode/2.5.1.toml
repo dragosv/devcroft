@@ -1,0 +1,43 @@
+# Generated from agents/seed.toml by scripts/gen-agent-recipes.py; do not edit by hand.
+# upstream=anomalyco/opencode tag=v2.5.1 revision=2026-12-release-pin
+schema_version = 1
+name = "opencode"
+version = "2.5.1"
+acp = true
+state_paths = [".config/opencode", ".local/share/opencode", ".local/state/opencode"]
+reserved_env = []
+hosts = ["api.openai.com"]
+default_auth = "api-key"
+
+[components]
+opencode = "2.5.1"
+
+[entrypoints]
+interactive = ["opencode"]
+
+[requires.linux-aarch64]
+procfs = true
+
+[auth.api-key.broker]
+host = "api.openai.com"
+header = "authorization"
+env = "OPENAI_API_KEY"
+endpoint_env = "OPENAI_BASE_URL"
+placeholder = "sk-devcroft-{}"
+
+[[platforms.linux-aarch64.artifacts]]
+url = "https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-linux-arm64.tar.gz"
+sha256 = "sha256:6afc1b953127381518082622e338aec53d4f11f4840d99c3123e3b8845f23372"
+layout = "archive"
+archive_format = "tar.gz"
+arch = "aarch64"
+min_os = "2.31"
+libc = "gnu"
+
+[[platforms.macos-arm64.artifacts]]
+url = "https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-darwin-arm64.zip"
+sha256 = "sha256:f24bb17c7176a9064827b5098d953583aed4df89b01432ae99abfe3e6068e5ca"
+layout = "archive"
+archive_format = "zip"
+arch = "aarch64"
+min_os = "13.0"

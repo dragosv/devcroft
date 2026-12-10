@@ -116,7 +116,7 @@ const BROKER_FIELDS: &[&str] = &["host", "header", "env", "endpoint_env", "place
 
 /// Variables devcroft or the proxy sets itself in every sandbox with egress,
 /// which a broker would otherwise silently overwrite or be overwritten by.
-const RESERVED_VARS: &[&str] = &[
+pub(crate) const RESERVED_VARS: &[&str] = &[
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "NO_PROXY",
@@ -305,7 +305,7 @@ fn parse_brokers(
 
 /// A DNS name, lowercase or not: labels of letters, digits and `-`, at
 /// least two of them. Rejects schemes, ports, paths and `*`.
-fn is_bare_host(host: &str) -> bool {
+pub(crate) fn is_bare_host(host: &str) -> bool {
     let labels: Vec<&str> = host.split('.').collect();
     labels.len() >= 2
         && labels.iter().all(|l| {
@@ -318,7 +318,7 @@ fn is_bare_host(host: &str) -> bool {
 }
 
 /// RFC 9110 `token` bytes.
-fn is_header_name_byte(b: u8) -> bool {
+pub(crate) fn is_header_name_byte(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
 }
 

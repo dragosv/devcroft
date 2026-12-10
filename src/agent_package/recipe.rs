@@ -1,0 +1,1316 @@
+//! Agent recipe schema, validation, platform resolution, and canonical
+//! `object_id` / `recipe_digest` computation.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::path::{Component, Path, PathBuf};
+
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
+
+use super::AgentPackageError;
+use crate::config::is_env_var_name;
+use crate::config::user::{RESERVED_VARS, is_bare_host, is_header_name_byte};
+
+/// Supported recipe format version.
+pub const RECIPE_SCHEMA_VERSION: u32 = 1;
+
+/// Supported canonical serialization version for `object_id`.
+pub const OBJECT_ID_SCHEMA_VERSION: u32 = 1;
+
+/// Supported canonical serialization version for `recipe_digest`.
+pub const RECIPE_DIGEST_SCHEMA_VERSION: u32 = 1;
+
+/// Environment variables that search project toolchains/libraries; never
+/// permitted in `requires.runtime_env`.
+const PROJECT_SEARCH_PATH_VARS: &[&str] = &[
+    "PATH",
+    "PYTHONPATH",
+    "GOPATH",
+    "CARGO_HOME",
+    "RUSTUP_HOME",
+    "NODE_PATH",
+    "RUBYLIB",
+    "PERL5LIB",
+    "LD_LIBRARY_PATH",
+    "DYLD_LIBRARY_PATH",
+    "DYLD_FALLBACK_LIBRARY_PATH",
+    "CLASSPATH",
+    "PKG_CONFIG_PATH",
+];
+
+/// Environment variable names and prefixes forbidden in `[launch.env]`.
+const LAUNCH_FORBIDDEN_EXACT: &[&str] = &["PATH", "HOME"];
+const LAUNCH_FORBIDDEN_PREFIXES: &[&str] = &["XDG_", "LD_", "DYLD_"];
+
+/// Where a recipe originated.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RecipeSource {
+    /// Compiled into the devcroft binary from `agents/recipes/`.
+    Embedded,
+    /// Loaded from the user's `agents/` configuration directory.
+    User(PathBuf),
+}
+
+impl RecipeSource {
+    /// Human-readable label included in `agent list` and validation errors.
+    pub fn display_label(&self) -> String {
+        match self {
+            Self::Embedded => "embedded".to_string(),
+            Self::User(path) => format!("user ({})", path.display()),
+        }
+    }
+
+    /// Short tag (`"embedded"` or `"user"`).
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            Self::Embedded => "embedded",
+            Self::User(_) => "user",
+        }
+    }
+}
+
+/// Supported CPU architecture for a recipe artifact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CpuArch {
+    Aarch64,
+    X86_64,
+}
+
+impl CpuArch {
+    /// Canonical string representation.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Aarch64 => "aarch64",
+            Self::X86_64 => "x86_64",
+        }
+    }
+
+    /// Parses `"aarch64"` or `"x86_64"`.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "aarch64" => Some(Self::Aarch64),
+            "x86_64" => Some(Self::X86_64),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for CpuArch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Linux C library ABI declared by a Linux artifact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LinuxLibc {
+    Gnu,
+    Musl,
+    Static,
+}
+
+impl LinuxLibc {
+    /// Canonical string representation.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Gnu => "gnu",
+            Self::Musl => "musl",
+            Self::Static => "static",
+        }
+    }
+
+    /// Parses `"gnu"`, `"musl"`, or `"static"`.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "gnu" => Some(Self::Gnu),
+            "musl" => Some(Self::Musl),
+            "static" => Some(Self::Static),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for LinuxLibc {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Numeric `major.minor[.patch]` OS or glibc version.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct OsVersion {
+    pub major: u32,
+    pub minor: u32,
+    pub patch: u32,
+}
+
+impl OsVersion {
+    /// Parses `X.Y` or `X.Y.Z` into an [`OsVersion`].
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut parts = text.trim().split('.');
+        let major: u32 = parts.next()?.parse().ok()?;
+        let minor: u32 = parts.next()?.parse().ok()?;
+        let patch: u32 = match parts.next() {
+            Some(p) => p.parse().ok()?,
+            None => 0,
+        };
+        if parts.next().is_some() {
+            return None;
+        }
+        Some(Self {
+            major,
+            minor,
+            patch,
+        })
+    }
+}
+
+impl fmt::Display for OsVersion {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
+    }
+}
+
+/// Supported archive container formats for `layout = "archive"`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ArchiveFormat {
+    TarGz,
+    Zip,
+}
+
+impl ArchiveFormat {
+    /// Canonical string representation.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::TarGz => "tar.gz",
+            Self::Zip => "zip",
+        }
+    }
+
+    /// Parses `"tar.gz"` or `"zip"`.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "tar.gz" => Some(Self::TarGz),
+            "zip" => Some(Self::Zip),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for ArchiveFormat {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Installation layout implemented without executing downloaded files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Layout {
+    SingleBinary,
+    Archive(ArchiveFormat),
+}
+
+impl Layout {
+    /// Layout tag (`"single-binary"` or `"archive"`).
+    pub fn layout_str(&self) -> &'static str {
+        match self {
+            Self::SingleBinary => "single-binary",
+            Self::Archive(_) => "archive",
+        }
+    }
+
+    /// Archive format if `Archive`.
+    pub fn archive_format(&self) -> Option<ArchiveFormat> {
+        match self {
+            Self::SingleBinary => None,
+            Self::Archive(fmt) => Some(*fmt),
+        }
+    }
+}
+
+/// One downloadable artifact pinned for a recipe platform.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ArtifactDecl {
+    pub url: String,
+    /// Normalized lowercase `"sha256:<64-hex>"`.
+    pub sha256: String,
+    pub layout: Layout,
+    /// Relative destination inside the object (required for `single-binary`,
+    /// optional extraction subdir for `archive`).
+    pub dest: Option<String>,
+    pub arch: CpuArch,
+    pub min_os: OsVersion,
+    pub libc: Option<LinuxLibc>,
+}
+
+impl ArtifactDecl {
+    /// Raw 64-character lowercase hex digest without the `sha256:` prefix.
+    pub fn sha256_hex(&self) -> &str {
+        self.sha256.strip_prefix("sha256:").unwrap_or(&self.sha256)
+    }
+}
+
+/// Recipe entrypoints executed inside the sandbox by absolute path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntrypointsDecl {
+    pub interactive: Vec<String>,
+    pub acp: Option<Vec<String>>,
+}
+
+/// Sandbox runtime requirements, either global or merged for one platform.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RequiresDecl {
+    pub runtime_env: Vec<String>,
+    pub procfs: bool,
+    pub loopback_any: bool,
+    pub commands: Vec<String>,
+}
+
+/// Broker declaration inside `[auth.<mode>.broker]`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthBrokerDecl {
+    pub host: String,
+    pub header: String,
+    pub env: String,
+    pub endpoint_env: String,
+    pub placeholder: Option<String>,
+}
+
+/// Platform-scoped authentication state kept under sandbox `HOME`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AuthStateDecl {
+    pub paths: Vec<String>,
+    pub json_keys: Vec<String>,
+}
+
+/// One supported authentication mode of a recipe.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AuthModeDecl {
+    /// When `None`, this mode applies to every platform the recipe ships.
+    pub platforms: Option<Vec<String>>,
+    pub broker: Option<AuthBrokerDecl>,
+    pub state: BTreeMap<String, AuthStateDecl>,
+}
+
+impl AuthModeDecl {
+    /// Whether this mode applies to `platform`.
+    pub fn supports_platform(&self, platform: &str) -> bool {
+        match &self.platforms {
+            None => true,
+            Some(list) => list.iter().any(|p| p == platform),
+        }
+    }
+}
+
+/// A parsed and validated agent recipe (multi-platform).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadedRecipe {
+    pub source: RecipeSource,
+    pub schema_version: u32,
+    pub name: String,
+    pub version: String,
+    pub acp: bool,
+    pub state_paths: Vec<String>,
+    pub reserved_env: Vec<String>,
+    pub hosts: Vec<String>,
+    pub default_auth: String,
+    pub components: BTreeMap<String, String>,
+    pub entrypoints: EntrypointsDecl,
+    pub launch_env: BTreeMap<String, String>,
+    pub requires: RequiresDecl,
+    pub requires_by_platform: BTreeMap<String, RequiresDecl>,
+    pub auth: BTreeMap<String, AuthModeDecl>,
+    pub platforms: BTreeMap<String, Vec<ArtifactDecl>>,
+}
+
+/// A recipe resolved for one concrete target platform and authentication mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedRecipe {
+    pub source: RecipeSource,
+    pub name: String,
+    pub version: String,
+    pub platform: String,
+    pub acp: bool,
+    pub components: BTreeMap<String, String>,
+    pub entrypoints: EntrypointsDecl,
+    pub state_paths: Vec<String>,
+    pub reserved_env: Vec<String>,
+    pub launch_env: BTreeMap<String, String>,
+    pub requires: RequiresDecl,
+    pub hosts: Vec<String>,
+    pub auth_mode: String,
+    pub auth: AuthModeDecl,
+    pub artifacts: Vec<ArtifactDecl>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawRecipe {
+    schema_version: u32,
+    name: String,
+    version: String,
+    #[serde(default)]
+    acp: bool,
+    #[serde(default)]
+    state_paths: Vec<String>,
+    #[serde(default)]
+    reserved_env: Vec<String>,
+    #[serde(default)]
+    hosts: Vec<String>,
+    default_auth: String,
+    components: BTreeMap<String, String>,
+    entrypoints: RawEntrypoints,
+    #[serde(default)]
+    launch: RawLaunch,
+    #[serde(default)]
+    requires: toml::Table,
+    auth: BTreeMap<String, RawAuthMode>,
+    platforms: BTreeMap<String, RawPlatform>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawEntrypoints {
+    interactive: Vec<String>,
+    acp: Option<Vec<String>>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawLaunch {
+    #[serde(default)]
+    env: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawRequiresFields {
+    #[serde(default)]
+    runtime_env: Vec<String>,
+    #[serde(default)]
+    procfs: bool,
+    #[serde(default)]
+    loopback_any: bool,
+    #[serde(default)]
+    commands: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAuthMode {
+    platforms: Option<Vec<String>>,
+    broker: Option<RawAuthBroker>,
+    #[serde(default)]
+    state: BTreeMap<String, RawAuthState>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawAuthBroker {
+    host: String,
+    header: String,
+    env: String,
+    endpoint_env: String,
+    placeholder: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawAuthState {
+    #[serde(default)]
+    paths: Vec<String>,
+    #[serde(default)]
+    json_keys: Vec<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawPlatform {
+    artifacts: Vec<RawArtifact>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawArtifact {
+    url: String,
+    sha256: Option<String>,
+    layout: String,
+    archive_format: Option<String>,
+    dest: Option<String>,
+    arch: String,
+    min_os: String,
+    libc: Option<String>,
+}
+
+fn cfg_err(source: &RecipeSource, detail: impl fmt::Display) -> AgentPackageError {
+    AgentPackageError::Config(format!("{}: {detail}", source.display_label()))
+}
+
+/// Validates a recipe name (`^[a-z0-9][a-z0-9-]*$`).
+pub fn is_valid_recipe_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    let Some(first) = bytes.next() else {
+        return false;
+    };
+    (first.is_ascii_lowercase() || first.is_ascii_digit())
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Validates a relative path consisting only of non-empty normal components.
+pub fn is_safe_rel_path(path: &str) -> bool {
+    if path.is_empty() || path.contains('\0') || path.contains('\\') {
+        return false;
+    }
+    let p = Path::new(path);
+    if p.is_absolute() {
+        return false;
+    }
+    let mut count = 0usize;
+    for comp in p.components() {
+        match comp {
+            Component::Normal(_) => count += 1,
+            Component::CurDir
+            | Component::ParentDir
+            | Component::RootDir
+            | Component::Prefix(_) => return false,
+        }
+    }
+    count > 0
+}
+
+/// Parses and strictly validates a recipe TOML string.
+pub fn parse_recipe(text: &str, source: RecipeSource) -> Result<LoadedRecipe, AgentPackageError> {
+    let raw: RawRecipe = toml::from_str(text).map_err(|e| cfg_err(&source, e))?;
+
+    if raw.schema_version != RECIPE_SCHEMA_VERSION {
+        return Err(cfg_err(
+            &source,
+            format!(
+                "unsupported schema_version {} (expected {})",
+                raw.schema_version, RECIPE_SCHEMA_VERSION
+            ),
+        ));
+    }
+    if !is_valid_recipe_name(&raw.name) {
+        return Err(cfg_err(
+            &source,
+            format!(
+                "invalid recipe name {:?}: expected one lowercase component matching `[a-z0-9][a-z0-9-]*`",
+                raw.name
+            ),
+        ));
+    }
+    if raw.version.is_empty()
+        || raw.version.contains('/')
+        || raw.version.contains('\\')
+        || raw.version.contains("..")
+        || raw.version.contains('\0')
+        || raw.version.chars().any(char::is_whitespace)
+    {
+        return Err(cfg_err(
+            &source,
+            format!("invalid recipe version {:?}", raw.version),
+        ));
+    }
+    if raw.components.is_empty() {
+        return Err(cfg_err(
+            &source,
+            "components must declare at least one entry",
+        ));
+    }
+    for (comp, ver) in &raw.components {
+        if comp.is_empty() || ver.is_empty() {
+            return Err(cfg_err(
+                &source,
+                format!("components entry `{comp}` = `{ver}` must be non-empty"),
+            ));
+        }
+    }
+
+    for sp in &raw.state_paths {
+        if !is_safe_rel_path(sp) {
+            return Err(cfg_err(
+                &source,
+                format!(
+                    "state_paths entry {sp:?} must be a relative path under HOME without `.` or `..`"
+                ),
+            ));
+        }
+    }
+
+    validate_entrypoint(&source, "interactive", &raw.entrypoints.interactive)?;
+    if let Some(acp_ep) = &raw.entrypoints.acp {
+        validate_entrypoint(&source, "acp", acp_ep)?;
+    }
+
+    let mut hosts = Vec::with_capacity(raw.hosts.len());
+    for host in &raw.hosts {
+        if !is_bare_host(host) {
+            return Err(cfg_err(
+                &source,
+                format!(
+                    "hosts entry {host:?} must be a bare host name without scheme, port, path, or wildcard"
+                ),
+            ));
+        }
+        let lower = host.to_ascii_lowercase();
+        if !hosts.contains(&lower) {
+            hosts.push(lower);
+        }
+    }
+    hosts.sort();
+
+    for var in &raw.reserved_env {
+        if !is_env_var_name(var) {
+            return Err(cfg_err(
+                &source,
+                format!("reserved_env entry {var:?} is not a valid environment variable name"),
+            ));
+        }
+    }
+
+    let (requires, requires_by_platform) = parse_requires(&source, &raw.requires)?;
+
+    let mut runtime_env_all: BTreeSet<&str> =
+        requires.runtime_env.iter().map(String::as_str).collect();
+    for req in requires_by_platform.values() {
+        for var in &req.runtime_env {
+            runtime_env_all.insert(var.as_str());
+        }
+    }
+
+    if raw.platforms.is_empty() {
+        return Err(cfg_err(
+            &source,
+            "platforms must declare at least one target platform",
+        ));
+    }
+    let mut platforms = BTreeMap::new();
+    for (plat_name, plat) in raw.platforms {
+        if plat_name.is_empty() || plat_name.contains('/') || plat_name.contains('\0') {
+            return Err(cfg_err(
+                &source,
+                format!("invalid platform name {plat_name:?}"),
+            ));
+        }
+        if plat.artifacts.is_empty() {
+            return Err(cfg_err(
+                &source,
+                format!("platforms.{plat_name}.artifacts must not be empty"),
+            ));
+        }
+        let mut parsed_artifacts = Vec::with_capacity(plat.artifacts.len());
+        for art in plat.artifacts {
+            parsed_artifacts.push(parse_artifact(&source, &plat_name, art)?);
+        }
+        parsed_artifacts.sort();
+        platforms.insert(plat_name, parsed_artifacts);
+    }
+
+    if raw.auth.is_empty() {
+        return Err(cfg_err(&source, "auth must declare at least one mode"));
+    }
+    let mut auth = BTreeMap::new();
+    let mut broker_vars: BTreeSet<String> = BTreeSet::new();
+    for (mode, raw_mode) in raw.auth {
+        if mode.is_empty() || mode.chars().any(char::is_whitespace) {
+            return Err(cfg_err(&source, format!("invalid auth mode name {mode:?}")));
+        }
+        if let Some(ref plist) = raw_mode.platforms {
+            if plist.is_empty() {
+                return Err(cfg_err(
+                    &source,
+                    format!("auth.{mode}.platforms must not be empty when specified"),
+                ));
+            }
+            for p in plist {
+                if !platforms.contains_key(p) {
+                    return Err(cfg_err(
+                        &source,
+                        format!("auth.{mode}.platforms references undeclared platform `{p}`"),
+                    ));
+                }
+            }
+        }
+        let broker = match raw_mode.broker {
+            None => None,
+            Some(b) => {
+                if !is_bare_host(&b.host) {
+                    return Err(cfg_err(
+                        &source,
+                        format!(
+                            "auth.{mode}.broker.host {:?} must be a bare host name",
+                            b.host
+                        ),
+                    ));
+                }
+                if b.header.is_empty() || !b.header.bytes().all(is_header_name_byte) {
+                    return Err(cfg_err(
+                        &source,
+                        format!(
+                            "auth.{mode}.broker.header {:?} is not a valid HTTP header name",
+                            b.header
+                        ),
+                    ));
+                }
+                for (field, var) in [("env", &b.env), ("endpoint_env", &b.endpoint_env)] {
+                    if !is_env_var_name(var) {
+                        return Err(cfg_err(
+                            &source,
+                            format!(
+                                "auth.{mode}.broker.{field} {var:?} is not a valid environment variable name"
+                            ),
+                        ));
+                    }
+                    let upper = var.to_ascii_uppercase();
+                    if RESERVED_VARS.contains(&upper.as_str()) || upper.starts_with("DEVCROFT_") {
+                        return Err(cfg_err(
+                            &source,
+                            format!("auth.{mode}.broker.{field} `{var}` is reserved by devcroft"),
+                        ));
+                    }
+                    broker_vars.insert(var.clone());
+                }
+                if b.env == b.endpoint_env {
+                    return Err(cfg_err(
+                        &source,
+                        format!(
+                            "auth.{mode}.broker.endpoint_env `{}` matches broker.env",
+                            b.endpoint_env
+                        ),
+                    ));
+                }
+                if let Some(ref fmt) = b.placeholder {
+                    nono_proxy::token::PhantomTemplate::parse_route(fmt).map_err(|e| {
+                        cfg_err(&source, format!("auth.{mode}.broker.placeholder: {e}"))
+                    })?;
+                }
+                Some(AuthBrokerDecl {
+                    host: b.host.to_ascii_lowercase(),
+                    header: b.header,
+                    env: b.env,
+                    endpoint_env: b.endpoint_env,
+                    placeholder: b.placeholder,
+                })
+            }
+        };
+
+        let mut state = BTreeMap::new();
+        for (st_plat, st) in raw_mode.state {
+            if !platforms.contains_key(&st_plat) {
+                return Err(cfg_err(
+                    &source,
+                    format!(
+                        "auth.{mode}.state.{st_plat} references undeclared platform `{st_plat}`"
+                    ),
+                ));
+            }
+            for p in &st.paths {
+                if !is_safe_rel_path(p) {
+                    return Err(cfg_err(
+                        &source,
+                        format!(
+                            "auth.{mode}.state.{st_plat}.paths entry {p:?} must be a safe relative path"
+                        ),
+                    ));
+                }
+            }
+            for jk in &st.json_keys {
+                validate_json_key(
+                    &source,
+                    &format!("auth.{mode}.state.{st_plat}.json_keys"),
+                    jk,
+                )?;
+            }
+            state.insert(
+                st_plat,
+                AuthStateDecl {
+                    paths: st.paths,
+                    json_keys: st.json_keys,
+                },
+            );
+        }
+
+        auth.insert(
+            mode,
+            AuthModeDecl {
+                platforms: raw_mode.platforms,
+                broker,
+                state,
+            },
+        );
+    }
+
+    let Some(default_decl) = auth.get(&raw.default_auth) else {
+        return Err(cfg_err(
+            &source,
+            format!(
+                "default_auth `{}` is not declared under [auth]",
+                raw.default_auth
+            ),
+        ));
+    };
+    for plat in platforms.keys() {
+        if !default_decl.supports_platform(plat) {
+            return Err(cfg_err(
+                &source,
+                format!(
+                    "default_auth `{}` is not available on shipped platform `{plat}`",
+                    raw.default_auth
+                ),
+            ));
+        }
+    }
+
+    for var in raw.launch.env.keys() {
+        if !is_env_var_name(var) {
+            return Err(cfg_err(
+                &source,
+                format!("launch.env key {var:?} is not a valid environment variable name"),
+            ));
+        }
+        let upper = var.to_ascii_uppercase();
+        if LAUNCH_FORBIDDEN_EXACT.contains(&upper.as_str())
+            || LAUNCH_FORBIDDEN_PREFIXES
+                .iter()
+                .any(|pfx| upper.starts_with(pfx))
+        {
+            return Err(cfg_err(&source, format!("launch.env may not set `{var}`")));
+        }
+        if raw.reserved_env.contains(var) {
+            return Err(cfg_err(
+                &source,
+                format!("launch.env `{var}` collides with reserved_env"),
+            ));
+        }
+        if runtime_env_all.contains(var.as_str()) {
+            return Err(cfg_err(
+                &source,
+                format!("launch.env `{var}` collides with requires.runtime_env"),
+            ));
+        }
+        if broker_vars.contains(var) {
+            return Err(cfg_err(
+                &source,
+                format!("launch.env `{var}` collides with auth broker variable"),
+            ));
+        }
+    }
+
+    Ok(LoadedRecipe {
+        source,
+        schema_version: raw.schema_version,
+        name: raw.name,
+        version: raw.version,
+        acp: raw.acp,
+        state_paths: raw.state_paths,
+        reserved_env: raw.reserved_env,
+        hosts,
+        default_auth: raw.default_auth,
+        components: raw.components,
+        entrypoints: EntrypointsDecl {
+            interactive: raw.entrypoints.interactive,
+            acp: raw.entrypoints.acp,
+        },
+        launch_env: raw.launch.env,
+        requires,
+        requires_by_platform,
+        auth,
+        platforms,
+    })
+}
+
+fn validate_entrypoint(
+    source: &RecipeSource,
+    name: &str,
+    argv: &[String],
+) -> Result<(), AgentPackageError> {
+    if argv.is_empty() {
+        return Err(cfg_err(
+            source,
+            format!("entrypoints.{name} must not be empty"),
+        ));
+    }
+    if !is_safe_rel_path(&argv[0]) {
+        return Err(cfg_err(
+            source,
+            format!(
+                "entrypoints.{name} argv[0] {:?} must be a relative path of normal components inside the object",
+                argv[0]
+            ),
+        ));
+    }
+    for arg in argv {
+        if arg.contains('\0') {
+            return Err(cfg_err(
+                source,
+                format!("entrypoints.{name} contains NUL byte"),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_json_key(
+    source: &RecipeSource,
+    field: &str,
+    spec: &str,
+) -> Result<(), AgentPackageError> {
+    let Some((rel, pointer)) = spec.split_once('#') else {
+        return Err(cfg_err(
+            source,
+            format!("{field} entry {spec:?} must have `<relative-path>#/<json-pointer>` format"),
+        ));
+    };
+    if !is_safe_rel_path(rel) || !pointer.starts_with('/') || pointer.len() <= 1 {
+        return Err(cfg_err(
+            source,
+            format!("{field} entry {spec:?} has an invalid path or JSON pointer"),
+        ));
+    }
+    Ok(())
+}
+
+fn parse_requires(
+    source: &RecipeSource,
+    table: &toml::Table,
+) -> Result<(RequiresDecl, BTreeMap<String, RequiresDecl>), AgentPackageError> {
+    let mut top_table = toml::Table::new();
+    let mut per_platform = BTreeMap::new();
+    for (k, v) in table {
+        if matches!(
+            k.as_str(),
+            "runtime_env" | "procfs" | "loopback_any" | "commands"
+        ) {
+            top_table.insert(k.clone(), v.clone());
+        } else if v.is_table() {
+            let sub: RawRequiresFields = v
+                .clone()
+                .try_into()
+                .map_err(|e| cfg_err(source, format!("requires.{k}: {e}")))?;
+            let decl = validate_requires_fields(source, &format!("requires.{k}"), sub)?;
+            per_platform.insert(k.clone(), decl);
+        } else {
+            return Err(cfg_err(source, format!("unknown field `requires.{k}`")));
+        }
+    }
+    let raw_top: RawRequiresFields = toml::Value::Table(top_table)
+        .try_into()
+        .map_err(|e| cfg_err(source, format!("requires: {e}")))?;
+    let top = validate_requires_fields(source, "requires", raw_top)?;
+    Ok((top, per_platform))
+}
+
+fn validate_requires_fields(
+    source: &RecipeSource,
+    ctx: &str,
+    raw: RawRequiresFields,
+) -> Result<RequiresDecl, AgentPackageError> {
+    for var in &raw.runtime_env {
+        if !is_env_var_name(var) {
+            return Err(cfg_err(
+                source,
+                format!("{ctx}.runtime_env entry {var:?} is not a valid environment variable name"),
+            ));
+        }
+        let upper = var.to_ascii_uppercase();
+        if PROJECT_SEARCH_PATH_VARS.contains(&upper.as_str()) {
+            return Err(cfg_err(
+                source,
+                format!("{ctx}.runtime_env may not name project search path variable `{var}`"),
+            ));
+        }
+    }
+    for cmd in &raw.commands {
+        if cmd.is_empty() || cmd.contains('/') || cmd.contains('\0') {
+            return Err(cfg_err(
+                source,
+                format!("{ctx}.commands entry {cmd:?} must be a bare command name"),
+            ));
+        }
+    }
+    Ok(RequiresDecl {
+        runtime_env: raw.runtime_env,
+        procfs: raw.procfs,
+        loopback_any: raw.loopback_any,
+        commands: raw.commands,
+    })
+}
+
+fn parse_artifact(
+    source: &RecipeSource,
+    platform: &str,
+    raw: RawArtifact,
+) -> Result<ArtifactDecl, AgentPackageError> {
+    if !raw.url.starts_with("https://") || raw.url.len() <= "https://".len() {
+        return Err(cfg_err(
+            source,
+            format!(
+                "platforms.{platform}.artifacts url {:?} must use https://",
+                raw.url
+            ),
+        ));
+    }
+    let raw_sha = raw.sha256.as_deref().ok_or_else(|| {
+        cfg_err(
+            source,
+            format!(
+                "artifact `{}` for platform `{platform}` is missing a sha256 checksum",
+                raw.url
+            ),
+        )
+    })?;
+    let sha256 = normalize_sha256(raw_sha).ok_or_else(|| {
+        cfg_err(
+            source,
+            format!(
+                "artifact `{}` for platform `{platform}` has invalid sha256 checksum {raw_sha:?}",
+                raw.url
+            ),
+        )
+    })?;
+
+    if let Some(ref dest) = raw.dest
+        && !is_safe_rel_path(dest)
+    {
+        return Err(cfg_err(
+            source,
+            format!(
+                "artifact `{}` dest {dest:?} must be a safe relative path",
+                raw.url
+            ),
+        ));
+    }
+
+    let layout = match raw.layout.as_str() {
+        "single-binary" => {
+            if raw.archive_format.is_some() {
+                return Err(cfg_err(
+                    source,
+                    format!(
+                        "single-binary artifact `{}` cannot set archive_format",
+                        raw.url
+                    ),
+                ));
+            }
+            if raw.dest.is_none() {
+                return Err(cfg_err(
+                    source,
+                    format!("single-binary artifact `{}` must set `dest`", raw.url),
+                ));
+            }
+            Layout::SingleBinary
+        }
+        "archive" => {
+            let fmt_str = raw.archive_format.as_deref().ok_or_else(|| {
+                cfg_err(
+                    source,
+                    format!(
+                        "archive artifact `{}` must set `archive_format` (`tar.gz` or `zip`)",
+                        raw.url
+                    ),
+                )
+            })?;
+            let fmt = ArchiveFormat::parse(fmt_str).ok_or_else(|| {
+                cfg_err(
+                    source,
+                    format!(
+                        "archive artifact `{}` has unsupported archive_format {fmt_str:?}",
+                        raw.url
+                    ),
+                )
+            })?;
+            Layout::Archive(fmt)
+        }
+        other => {
+            return Err(cfg_err(
+                source,
+                format!("artifact `{}` has unsupported layout {other:?}", raw.url),
+            ));
+        }
+    };
+
+    let arch = CpuArch::parse(&raw.arch).ok_or_else(|| {
+        cfg_err(
+            source,
+            format!("artifact `{}` has unsupported arch {:?}", raw.url, raw.arch),
+        )
+    })?;
+    let min_os = OsVersion::parse(&raw.min_os).ok_or_else(|| {
+        cfg_err(
+            source,
+            format!("artifact `{}` has invalid min_os {:?}", raw.url, raw.min_os),
+        )
+    })?;
+    let libc = match raw.libc {
+        Some(ref l) => {
+            let parsed = LinuxLibc::parse(l).ok_or_else(|| {
+                cfg_err(
+                    source,
+                    format!("artifact `{}` has unsupported libc {l:?}", raw.url),
+                )
+            })?;
+            if platform.starts_with("macos-") {
+                return Err(cfg_err(
+                    source,
+                    format!("macOS artifact `{}` must not declare `libc`", raw.url),
+                ));
+            }
+            Some(parsed)
+        }
+        None => {
+            if platform.starts_with("linux-") {
+                return Err(cfg_err(
+                    source,
+                    format!(
+                        "Linux artifact `{}` must declare `libc` (`gnu`, `musl`, or `static`)",
+                        raw.url
+                    ),
+                ));
+            }
+            None
+        }
+    };
+
+    Ok(ArtifactDecl {
+        url: raw.url,
+        sha256,
+        layout,
+        dest: raw.dest,
+        arch,
+        min_os,
+        libc,
+    })
+}
+
+fn normalize_sha256(raw: &str) -> Option<String> {
+    let hex = raw.strip_prefix("sha256:").unwrap_or(raw);
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some(format!("sha256:{}", hex.to_ascii_lowercase()))
+}
+
+impl LoadedRecipe {
+    /// Resolves this recipe for `platform` and `auth_mode` (defaulting to `default_auth`).
+    pub fn resolve(
+        &self,
+        platform: &str,
+        auth_mode: Option<&str>,
+    ) -> Result<ResolvedRecipe, AgentPackageError> {
+        let Some(artifacts) = self.platforms.get(platform) else {
+            return Err(AgentPackageError::Config(format!(
+                "recipe `{}` ({}) does not support platform `{platform}` (available: {})",
+                self.name,
+                self.version,
+                self.platforms
+                    .keys()
+                    .cloned()
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        };
+
+        let mode_name = auth_mode.unwrap_or(&self.default_auth);
+        let Some(mode_decl) = self.auth.get(mode_name) else {
+            return Err(AgentPackageError::Config(format!(
+                "recipe `{}` ({}) does not support auth mode `{mode_name}` (available: {})",
+                self.name,
+                self.version,
+                self.auth.keys().cloned().collect::<Vec<_>>().join(", ")
+            )));
+        };
+        if !mode_decl.supports_platform(platform) {
+            return Err(AgentPackageError::Config(format!(
+                "recipe `{}` ({}) auth mode `{mode_name}` is not available on platform `{platform}`",
+                self.name, self.version
+            )));
+        }
+
+        let mut merged_req = self.requires.clone();
+        if let Some(plat_req) = self.requires_by_platform.get(platform) {
+            for var in &plat_req.runtime_env {
+                if !merged_req.runtime_env.contains(var) {
+                    merged_req.runtime_env.push(var.clone());
+                }
+            }
+            merged_req.procfs |= plat_req.procfs;
+            merged_req.loopback_any |= plat_req.loopback_any;
+            for cmd in &plat_req.commands {
+                if !merged_req.commands.contains(cmd) {
+                    merged_req.commands.push(cmd.clone());
+                }
+            }
+        }
+        merged_req.runtime_env.sort();
+        merged_req.commands.sort();
+
+        Ok(ResolvedRecipe {
+            source: self.source.clone(),
+            name: self.name.clone(),
+            version: self.version.clone(),
+            platform: platform.to_string(),
+            acp: self.acp,
+            components: self.components.clone(),
+            entrypoints: self.entrypoints.clone(),
+            state_paths: self.state_paths.clone(),
+            reserved_env: self.reserved_env.clone(),
+            launch_env: self.launch_env.clone(),
+            requires: merged_req,
+            hosts: self.hosts.clone(),
+            auth_mode: mode_name.to_string(),
+            auth: mode_decl.clone(),
+            artifacts: artifacts.clone(),
+        })
+    }
+}
+
+fn feed_u32(h: &mut Sha256, n: u32) {
+    h.update(n.to_be_bytes());
+}
+
+fn feed_str(h: &mut Sha256, s: &str) {
+    feed_u32(h, s.len() as u32);
+    h.update(s.as_bytes());
+}
+
+fn feed_opt_str(h: &mut Sha256, s: Option<&str>) {
+    match s {
+        None => h.update([0]),
+        Some(v) => {
+            h.update([1]);
+            feed_str(h, v);
+        }
+    }
+}
+
+fn feed_str_slice(h: &mut Sha256, items: &[String]) {
+    feed_u32(h, items.len() as u32);
+    for item in items {
+        feed_str(h, item);
+    }
+}
+
+fn feed_artifacts(h: &mut Sha256, artifacts: &[ArtifactDecl]) {
+    let mut sorted = artifacts.to_vec();
+    sorted.sort();
+    feed_u32(h, sorted.len() as u32);
+    for art in &sorted {
+        feed_opt_str(h, art.dest.as_deref());
+        feed_str(h, &art.url);
+        feed_str(h, &art.sha256);
+        feed_str(h, art.layout.layout_str());
+        feed_opt_str(h, art.layout.archive_format().map(|f| f.as_str()));
+        feed_str(h, art.arch.as_str());
+        feed_str(h, &art.min_os.to_string());
+        feed_opt_str(h, art.libc.map(|l| l.as_str()));
+    }
+}
+
+impl ResolvedRecipe {
+    /// Content-addressed 64-hex object ID identifying the installed package bytes
+    /// (independent of policy-only metadata such as `hosts` or `launch.env`).
+    pub fn object_id(&self) -> String {
+        let mut h = Sha256::new();
+        feed_str(&mut h, "devcroft-agent-object-id");
+        feed_u32(&mut h, OBJECT_ID_SCHEMA_VERSION);
+        feed_str(&mut h, &self.name);
+        feed_str(&mut h, &self.version);
+        feed_str(&mut h, &self.platform);
+        feed_artifacts(&mut h, &self.artifacts);
+        h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// Content-addressed 64-hex recipe digest covering artifacts AND authority/policy
+    /// fields (`hosts`, `launch.env`, `reserved_env`, `requires`, `entrypoints`,
+    /// `state_paths`, and resolved `auth` mode).
+    pub fn recipe_digest(&self) -> String {
+        let mut h = Sha256::new();
+        feed_str(&mut h, "devcroft-agent-recipe-digest");
+        feed_u32(&mut h, RECIPE_DIGEST_SCHEMA_VERSION);
+        feed_str(&mut h, &self.name);
+        feed_str(&mut h, &self.version);
+        feed_str(&mut h, &self.platform);
+        h.update([u8::from(self.acp)]);
+
+        // Sorted components (BTreeMap).
+        feed_u32(&mut h, self.components.len() as u32);
+        for (k, v) in &self.components {
+            feed_str(&mut h, k);
+            feed_str(&mut h, v);
+        }
+
+        // Artifacts ordered canonically.
+        feed_artifacts(&mut h, &self.artifacts);
+
+        // Entrypoints preserve exact argv order.
+        feed_str_slice(&mut h, &self.entrypoints.interactive);
+        match &self.entrypoints.acp {
+            None => h.update([0]),
+            Some(ep) => {
+                h.update([1]);
+                feed_str_slice(&mut h, ep);
+            }
+        }
+
+        // state_paths and reserved_env sorted canonically.
+        let mut state_paths = self.state_paths.clone();
+        state_paths.sort();
+        feed_str_slice(&mut h, &state_paths);
+
+        let mut reserved = self.reserved_env.clone();
+        reserved.sort();
+        feed_str_slice(&mut h, &reserved);
+
+        // launch.env (BTreeMap).
+        feed_u32(&mut h, self.launch_env.len() as u32);
+        for (k, v) in &self.launch_env {
+            feed_str(&mut h, k);
+            feed_str(&mut h, v);
+        }
+
+        // requires.
+        let mut req_env = self.requires.runtime_env.clone();
+        req_env.sort();
+        feed_str_slice(&mut h, &req_env);
+        h.update([u8::from(self.requires.procfs)]);
+        h.update([u8::from(self.requires.loopback_any)]);
+        let mut req_cmds = self.requires.commands.clone();
+        req_cmds.sort();
+        feed_str_slice(&mut h, &req_cmds);
+
+        // hosts lowercased and sorted.
+        let mut hosts: Vec<String> = self.hosts.iter().map(|s| s.to_ascii_lowercase()).collect();
+        hosts.sort();
+        hosts.dedup();
+        feed_str_slice(&mut h, &hosts);
+
+        // Active auth mode.
+        feed_str(&mut h, &self.auth_mode);
+        match &self.auth.broker {
+            None => h.update([0]),
+            Some(b) => {
+                h.update([1]);
+                feed_str(&mut h, &b.host.to_ascii_lowercase());
+                feed_str(&mut h, &b.header);
+                feed_str(&mut h, &b.env);
+                feed_str(&mut h, &b.endpoint_env);
+                feed_opt_str(&mut h, b.placeholder.as_deref());
+            }
+        }
+        if let Some(st) = self.auth.state.get(&self.platform) {
+            h.update([1]);
+            let mut st_paths = st.paths.clone();
+            st_paths.sort();
+            feed_str_slice(&mut h, &st_paths);
+            let mut st_keys = st.json_keys.clone();
+            st_keys.sort();
+            feed_str_slice(&mut h, &st_keys);
+        } else {
+            h.update([0]);
+        }
+
+        h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    }
+}

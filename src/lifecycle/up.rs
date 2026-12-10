@@ -711,6 +711,9 @@ fn up_locked(
             proxy_port: proxy.as_ref().map(|(port, _)| *port),
             proxy_token: proxy.as_ref().map(|(_, token)| token.clone()),
             // Carried forward, not rebuilt: `up_process` reclaims them.
+            agent_object_id: previous_meta
+                .as_ref()
+                .and_then(|m| m.agent_object_id.clone()),
             allocations: previous_meta.map(|m| m.allocations).unwrap_or_default(),
             // Recomputed by `up_process` once isolation is decided.
             service_ports: Vec::new(),

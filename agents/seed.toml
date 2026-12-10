@@ -1,0 +1,102 @@
+# Committed seed for embedded devcroft agent recipes (`add-agent-packages` 2.1).
+# Regenerate `agents/recipes/` deterministically with:
+#   python3 scripts/gen-agent-recipes.py
+schema_version = 1
+
+[registries.github_aaif_goose]
+repository = "aaif-goose/goose"
+tag = "v1.62.0"
+revision = "2026-12-release-pin"
+
+[registries.github_anomalyco_opencode]
+repository = "anomalyco/opencode"
+tag = "v2.5.1"
+revision = "2026-12-release-pin"
+
+[[recipes]]
+name = "goose"
+version = "1.62.0"
+registry = "github_aaif_goose"
+acp = true
+state_paths = [".config/goose", ".local/share/goose", ".local/state/goose"]
+reserved_env = []
+hosts = ["api.openai.com"]
+default_auth = "api-key"
+
+[recipes.components]
+goose = "1.62.0"
+
+[recipes.entrypoints]
+interactive = ["goose", "session"]
+acp = ["goose", "acp"]
+
+[recipes.launch.env]
+GOOSE_DISABLE_KEYRING = "true"
+GOOSE_PROVIDER = "openai"
+
+[recipes.auth.api-key.broker]
+host = "api.openai.com"
+header = "authorization"
+env = "OPENAI_API_KEY"
+endpoint_env = "OPENAI_HOST"
+placeholder = "sk-devcroft-{}"
+
+[[recipes.platforms.macos-arm64.artifacts]]
+url = "https://github.com/aaif-goose/goose/releases/download/v1.62.0/goose-aarch64-apple-darwin.tar.gz"
+sha256 = "sha256:cf716ea1590822f5cd8481703d759d14867d7f78a91e23e2afe139b28b9ad79c"
+layout = "archive"
+archive_format = "tar.gz"
+arch = "aarch64"
+min_os = "13.0"
+
+[[recipes.platforms.linux-aarch64.artifacts]]
+url = "https://github.com/aaif-goose/goose/releases/download/v1.62.0/goose-aarch64-unknown-linux-musl.tar.gz"
+sha256 = "sha256:b82209c4400afb6b0ae325e224224e83317e54e8981891dccc877f05152a3582"
+layout = "archive"
+archive_format = "tar.gz"
+arch = "aarch64"
+min_os = "0.0"
+libc = "musl"
+
+[[recipes]]
+name = "opencode"
+version = "2.5.1"
+registry = "github_anomalyco_opencode"
+acp = true
+state_paths = [".config/opencode", ".local/share/opencode", ".local/state/opencode"]
+reserved_env = []
+hosts = ["api.openai.com"]
+default_auth = "api-key"
+
+[recipes.components]
+opencode = "2.5.1"
+
+[recipes.entrypoints]
+interactive = ["opencode"]
+
+[recipes.requires.linux-aarch64]
+procfs = true
+
+[recipes.auth.api-key.broker]
+host = "api.openai.com"
+header = "authorization"
+env = "OPENAI_API_KEY"
+endpoint_env = "OPENAI_BASE_URL"
+placeholder = "sk-devcroft-{}"
+
+[[recipes.platforms.macos-arm64.artifacts]]
+url = "https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-darwin-arm64.zip"
+sha256 = "sha256:f24bb17c7176a9064827b5098d953583aed4df89b01432ae99abfe3e6068e5ca"
+layout = "archive"
+archive_format = "zip"
+arch = "aarch64"
+min_os = "13.0"
+
+[[recipes.platforms.linux-aarch64.artifacts]]
+url = "https://github.com/anomalyco/opencode/releases/download/v2.5.1/opencode-linux-arm64.tar.gz"
+sha256 = "sha256:6afc1b953127381518082622e338aec53d4f11f4840d99c3123e3b8845f23372"
+layout = "archive"
+archive_format = "tar.gz"
+arch = "aarch64"
+min_os = "2.31"
+libc = "gnu"

@@ -227,7 +227,12 @@ sandboxes
       [--agent claude-code]     (also the hook telling the agent when the policy refused it)
   up [name] [--name <n>]      build the environment, apply the policy, start the sandbox
       [--tools <dir>]           (--name gives this project root its own sandbox;
-      [--recreate]               --tools adds your own tooling layer's PATH)
+      [--recreate]               --tools adds your own tooling layer's PATH;
+      [--agent <recipe>]         --agent*/--no-agent choose or upgrade the agent)
+      [--agent-auth <mode>]
+      [--no-agent]
+      [--agent-from-config]
+      [--agent-upgrade]
   down [name]                 stop a sandbox, keeping its state
   rm [name] [--yes]           stop a sandbox and delete its state
 
@@ -271,6 +276,15 @@ inside an agent or sandbox
   agent progress <message>    say what it is doing now
   agent done|failed [message] claim how its task went (shown as the agent's claim)
   agent hook claude-code      the hook `init --agent` wires; reads Claude Code's JSON
+
+agents (host)
+  agent list                  list agent recipes, platforms, auth modes, qualification and pins
+  agent install <recipe>      download, verify and pin an agent package
+      [--version <v>]
+  agent uninstall <recipe>    remove an agent install pin and sweep unreferenced objects
+      [--version <v>]
+  agent run [<recipe>]        run the selected agent inside the project sandbox
+      [--sandbox <name>]
 
 ssh
   ssh [name]                  connect over the sandbox's own SSH server
@@ -4627,9 +4641,35 @@ fn own_sandbox_dir() -> Option<std::path::PathBuf> {
 /// grant; shown by `fleet ls`/`inspect` as reported, never as observed.
 fn cli_agent(args: &[String]) -> i32 {
     use devcroft::fleet::report::{self, Claim, ClaimOutcome, Note};
-    const USAGE: &str = "devcroft agent: usage, inside a sandbox: devcroft agent \
-                         attention <message> | attention --clear | progress <message> \
-                         | done [message] | failed [message] | hook claude-code";
+    const USAGE: &str = "devcroft agent: usage:\n  \
+        on host:         devcroft agent list | install <recipe> [--version <v>] | uninstall <recipe> [--version <v>] | run [<recipe>] [--sandbox <name>]\n  \
+        inside sandbox:  devcroft agent attention <message> | attention --clear | progress <message> | done [message] | failed [message] | hook claude-code";
+    let (verb, rest) = match args.split_first() {
+        Some((v, rest)) => (v.as_str(), rest),
+        None => {
+            eprintln!("{USAGE}");
+            return 2;
+        }
+    };
+    if matches!(verb, "list" | "install" | "uninstall" | "run") {
+        if own_sandbox_dir().is_some() {
+            eprintln!(
+                "devcroft agent: config: `agent {verb}` is a host command and cannot run inside a sandbox"
+            );
+            return 2;
+        }
+        return match verb {
+            "list" => cli_agent_list(rest),
+            "install" => cli_agent_install(rest),
+            "uninstall" => cli_agent_uninstall(rest),
+            "run" => {
+                eprintln!("devcroft agent run: config: `agent run` is not yet wired in this build");
+                2
+            }
+            _ => unreachable!(),
+        };
+    }
+
     let Some(dir) = own_sandbox_dir() else {
         eprintln!(
             "devcroft agent: config: not inside a devcroft sandbox (HOME is not a sandbox's \
@@ -4639,13 +4679,6 @@ fn cli_agent(args: &[String]) -> i32 {
     };
     let task = std::env::var(report::TASK_ENV).ok();
     let now = report::now_unix();
-    let (verb, rest) = match args.split_first() {
-        Some((v, rest)) => (v.as_str(), rest),
-        None => {
-            eprintln!("{USAGE}");
-            return 2;
-        }
-    };
     if verb == "hook" {
         return agent_hook(&dir, rest);
     }
@@ -4676,6 +4709,240 @@ fn cli_agent(args: &[String]) -> i32 {
         Err(e) => {
             eprintln!("devcroft agent: writing {}: {e}", file.display());
             1
+        }
+    }
+}
+
+fn cli_agent_list(args: &[String]) -> i32 {
+    if !args.is_empty() {
+        eprintln!("devcroft agent list: usage: devcroft agent list");
+        return 2;
+    }
+    let catalog = match devcroft::agent_package::Catalog::load() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("devcroft agent list: {e}");
+            return e.exit_code();
+        }
+    };
+    let qual = match devcroft::agent_qualification::QualificationRecord::embedded() {
+        Ok(q) => q,
+        Err(e) => {
+            eprintln!("devcroft agent list: config: reading qualification record: {e}");
+            return 2;
+        }
+    };
+    let host = devcroft::agent_package::HostPlatform::current().ok();
+    let store_entries = match devcroft::agent_package::list_store_state() {
+        Ok(e) => e,
+        Err(e) => {
+            eprintln!("devcroft agent list: {e}");
+            return e.exit_code();
+        }
+    };
+    let pins: Vec<&devcroft::agent_package::InstalledPin> =
+        store_entries.iter().flat_map(|e| e.pins.iter()).collect();
+
+    if catalog.recipes.is_empty() {
+        println!("no agent recipes found");
+        return 0;
+    }
+
+    for r in &catalog.recipes {
+        let platforms: Vec<&str> = r.platforms.keys().map(String::as_str).collect();
+        let auth_modes: Vec<String> = r
+            .auth
+            .keys()
+            .map(|m| {
+                if m == &r.default_auth {
+                    format!("{m} (default)")
+                } else {
+                    m.clone()
+                }
+            })
+            .collect();
+        let acp_label = if r.acp { "yes" } else { "no" };
+
+        let resolved_id = host
+            .as_ref()
+            .and_then(|h| r.resolve(&h.platform_id, None).ok())
+            .map(|res| res.object_id());
+        let src_label = r.source.display_label();
+        let matched_pin = pins.iter().find(|p| {
+            p.recipe == r.name
+                && p.version == r.version
+                && resolved_id
+                    .as_deref()
+                    .map_or_else(|| p.source == src_label, |id| p.object_id == id)
+        });
+        let cached = resolved_id.as_deref().is_some_and(|id| {
+            store_entries
+                .iter()
+                .any(|e| e.object_id == id && e.published)
+        });
+        let install_state = match (matched_pin, cached) {
+            (Some(pin), _) => format!("pinned ({})", &pin.object_id[..12]),
+            (None, true) => "cached (unpinned)".to_string(),
+            (None, false) => "not installed".to_string(),
+        };
+
+        let qual_status = match host.as_ref() {
+            Some(h) => {
+                let matching: Vec<_> = qual
+                    .rows
+                    .iter()
+                    .filter(|row| {
+                        row.recipe == r.name
+                            && row.recipe_version == r.version
+                            && row.platform == h.platform_id
+                    })
+                    .collect();
+                if matching.is_empty() {
+                    format!("unmeasured on {}", h.platform_id)
+                } else if matching.iter().any(|row| {
+                    matches!(
+                        row.evaluate(),
+                        devcroft::agent_qualification::RowVerdict::Qualified
+                    )
+                }) {
+                    format!("qualified on {}", h.platform_id)
+                } else {
+                    let reasons = matching
+                        .iter()
+                        .filter_map(|row| match row.evaluate() {
+                            devcroft::agent_qualification::RowVerdict::Qualified => None,
+                            devcroft::agent_qualification::RowVerdict::Unqualified { reasons } => {
+                                Some(
+                                    reasons
+                                        .iter()
+                                        .map(ToString::to_string)
+                                        .collect::<Vec<_>>()
+                                        .join("; "),
+                                )
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" | ");
+                    format!("unqualified on {} ({reasons})", h.platform_id)
+                }
+            }
+            None => "unknown platform".to_string(),
+        };
+
+        println!(
+            "{} {} [{}]  platforms={}  auth={}  acp={}  install={}  status={}",
+            r.name,
+            r.version,
+            src_label,
+            platforms.join(","),
+            auth_modes.join(","),
+            acp_label,
+            install_state,
+            qual_status
+        );
+    }
+
+    // Also report any pinned objects not matching a loaded catalog entry.
+    for pin in &pins {
+        let in_catalog = catalog.recipes.iter().any(|r| {
+            r.name == pin.recipe
+                && r.version == pin.version
+                && r.source.display_label() == pin.source
+        });
+        if !in_catalog {
+            println!(
+                "{} {} [{}]  install=pinned ({}, uncatalogued)",
+                pin.recipe,
+                pin.version,
+                pin.source,
+                &pin.object_id[..12.min(pin.object_id.len())]
+            );
+        }
+    }
+    0
+}
+
+fn parse_recipe_and_version(args: &[String], usage: &str) -> Result<(String, Option<String>), i32> {
+    let mut recipe: Option<String> = None;
+    let mut version: Option<String> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--version" => {
+                let Some(val) = args.get(i + 1) else {
+                    eprintln!("{usage}");
+                    return Err(2);
+                };
+                if version.is_some() {
+                    eprintln!("{usage}");
+                    return Err(2);
+                }
+                version = Some(val.clone());
+                i += 2;
+            }
+            flag if flag.starts_with('-') => {
+                eprintln!("{usage}");
+                return Err(2);
+            }
+            pos => {
+                if recipe.is_some() {
+                    eprintln!("{usage}");
+                    return Err(2);
+                }
+                recipe = Some(pos.to_string());
+                i += 1;
+            }
+        }
+    }
+    let Some(recipe) = recipe else {
+        eprintln!("{usage}");
+        return Err(2);
+    };
+    Ok((recipe, version))
+}
+
+fn cli_agent_install(args: &[String]) -> i32 {
+    const USAGE: &str =
+        "devcroft agent install: usage: devcroft agent install <recipe> [--version <v>]";
+    let (recipe, version) = match parse_recipe_and_version(args, USAGE) {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    match devcroft::agent_package::install(&recipe, version.as_deref(), None) {
+        Ok(pin) => {
+            println!(
+                "installed {} {} [{}] object={}",
+                pin.recipe, pin.version, pin.source, pin.object_id
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("devcroft agent install: {e}");
+            e.exit_code()
+        }
+    }
+}
+
+fn cli_agent_uninstall(args: &[String]) -> i32 {
+    const USAGE: &str =
+        "devcroft agent uninstall: usage: devcroft agent uninstall <recipe> [--version <v>]";
+    let (recipe, version) = match parse_recipe_and_version(args, USAGE) {
+        Ok(v) => v,
+        Err(code) => return code,
+    };
+    match devcroft::agent_package::uninstall(&recipe, version.as_deref()) {
+        Ok(removed) => {
+            for pin in removed {
+                println!(
+                    "uninstalled {} {} [{}] object={}",
+                    pin.recipe, pin.version, pin.source, pin.object_id
+                );
+            }
+            0
+        }
+        Err(e) => {
+            eprintln!("devcroft agent uninstall: {e}");
+            e.exit_code()
         }
     }
 }

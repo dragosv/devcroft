@@ -45,7 +45,7 @@ categories = ["command-line-utilities", "development-tools"]
 # openspec/changes/ don't resolve from an unpacked crate. The crate ships
 # `README-crate.md` instead: install + quick-start only, same split
 # nono-cli uses between its GitHub README and its crate README.
-include = ["/src/**/*.rs", "/src/runtime/redirect.c", "/src/runtime/redirect_temp.h", "/build.rs", "!/src/bin/spike.rs", "/agents/qualification-record.toml", "/README-crate.md", "/LICENSE-APACHE", "/NOTICE", "/THIRD-PARTY-LICENSES.md"]
+include = ["/src/**/*.rs", "/src/runtime/redirect.c", "/src/runtime/redirect_temp.h", "/build.rs", "!/src/bin/spike.rs", "/agents/qualification-record.toml", "/agents/recipes/**/*.toml", "/README-crate.md", "/LICENSE-APACHE", "/NOTICE", "/THIRD-PARTY-LICENSES.md"]
 
 [features]
 # Off by default, and that is the whole point: `tests/` compiles this crate
@@ -102,6 +102,20 @@ object = { version = "0.37.3", default-features = false, features = ["read", "st
 # already in Cargo.lock.
 pem = "4.0.0"
 x509-parser = "0.18.1"
+# Direct fetcher and extractor dependencies (`add-agent-packages` task 2.2);
+# every crate and feature is already in Cargo.lock through nono-proxy/russh.
+bytes = "1"
+crc32fast = "1"
+flate2 = "1"
+http = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+rustls = "0.23"
+rustls-native-certs = "0.8"
+rustls-pki-types = "1"
+tokio-rustls = "0.26"
+webpki-roots = "1"
 
 # The base runtime (`add-own-userland`): uutils coreutils linked into the
 # `devcroft` binary and dispatched on `argv[0]` (`src/runtime/applets.rs`).
@@ -185,7 +199,6 @@ cc = "1.4"
 # A local TLS upstream for the brokered-credential tests (`proxy::server`).
 # Both are already in the tree through `nono-proxy`, so neither adds a crate.
 rcgen = "0.14"
-rustls = "0.23"
 brush-shell = "0.5.0"
 # `uu_echo`, `uu_pwd` and `uu_sleep` for `examples/test-row-sh.rs` come from
 # `[dependencies]` since `add-own-userland` linked the runtime in.
