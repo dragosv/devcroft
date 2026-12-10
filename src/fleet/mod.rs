@@ -42,3 +42,29 @@ pub mod report;
 pub mod supervisor;
 #[cfg(target_os = "linux")]
 pub mod task;
+
+/// Validates `[agent]` from user configuration (either explicit TOML `text` or
+/// `load_user_agent_only` when `None`), ignoring all other user config sections.
+/// When a recipe is selected, returns the single warning noting that `fleet`
+/// does not run agent recipes yet and naming the fallback (`fleet run`).
+pub fn check_agent_selection_warning_from(
+    text: Option<&str>,
+) -> Result<Option<String>, crate::config::ConfigError> {
+    let agent = match text {
+        Some(raw) => crate::config::parse_user_agent_only(raw)?,
+        None => crate::config::load_user_agent_only()?,
+    };
+    Ok(agent.map(|sel| {
+        format!(
+            "agent recipe `{}` is selected in your user configuration, but fleet does not run agent recipes yet; \
+             fallback: agents start without `{}` and `fleet run` runs the commands it is given",
+            sel.name, sel.name
+        )
+    }))
+}
+
+/// Validates `[agent]` in the user configuration file on disk and returns
+/// any warning for `fleet up`.
+pub fn check_agent_selection_warning() -> Result<Option<String>, crate::config::ConfigError> {
+    check_agent_selection_warning_from(None)
+}

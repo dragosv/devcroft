@@ -63,7 +63,7 @@
 
 ## 3. Run a task in the terminal
 
-- [ ] 3.1 Implement the one target resolver shared with `agent acp` and `status`, including the refusal for a nested Git repository without its own manifest. Implement copyable recreate commands, explicit `<recipe>` propagation on a brand-new sandbox (refusing a missing selection before `up`), automatic materialization on interactive launch from the recorded recipe, and host/in-sandbox command dispatch. Check:
+- [x] 3.1 Implement the one target resolver shared with `agent acp` and `status`, including the refusal for a nested Git repository without its own manifest. Implement copyable recreate commands, explicit `<recipe>` propagation on a brand-new sandbox (refusing a missing selection before `up`), automatic materialization on interactive launch from the recorded recipe, and host/in-sandbox command dispatch. Check:
   - nested projects and nested repositories;
   - fresh projects with no `[agent]` in `config.toml`;
   - multiple named sandboxes;

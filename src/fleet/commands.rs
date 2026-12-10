@@ -295,6 +295,11 @@ pub fn up(provider: &dyn ProviderEntry, req: &UpRequest) -> Result<UpOutcome, Fl
         .get_or_insert(super::cgroup::AGENT_PIDS_DEFAULT);
     crate::policy::check_project_root_against_baseline_denials(req.project_root)
         .map_err(|e| FleetError::Config(e.to_string()))?;
+    if let Some(warning) = crate::fleet::check_agent_selection_warning()
+        .map_err(|e| FleetError::Config(e.to_string()))?
+    {
+        eprintln!("devcroft fleet: warning: {warning}");
+    }
     require_git_repository(req.project_root)?;
     if !req.view {
         refuse_host_root_with_a_daemon()?;

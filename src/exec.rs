@@ -36,6 +36,15 @@ pub struct ShellRequest {
     pub cwd: String,
 }
 
+/// Request to execute an explicit command inside the sandbox on a PTY sized to
+/// the local terminal (`devcroft agent run`).
+pub struct PtyExecRequest {
+    pub cmd: String,
+    pub args: Vec<String>,
+    pub cwd: String,
+    pub env: BTreeMap<String, String>,
+}
+
 #[derive(Debug)]
 pub enum ExecError {
     /// No healthy keeper for this sandbox — `up` hasn't run (or the
@@ -160,6 +169,23 @@ pub fn shell(sandbox_name: &str, req: &ShellRequest) -> Result<i32, ExecError> {
     // `stream_session`, strictly after `SpawnOk`, so interrupting a slow
     // spawn keeps default signal handling and `SpawnErr` renders in cooked
     // mode (`support-osc7501-terminal` 2.1).
+    stream_session(stream, interactive)
+}
+
+/// Runs an explicit executable inside `sandbox_name`'s running keeper attached
+/// to a PTY sized to the local terminal (`agent run`).
+pub fn run_pty(sandbox_name: &str, req: &PtyExecRequest) -> Result<i32, ExecError> {
+    let size = terminal_size().unwrap_or(PtySize { rows: 24, cols: 80 });
+    // SAFETY: querying whether stdin is a terminal via libc isatty(0).
+    let interactive = unsafe { libc::isatty(libc::STDIN_FILENO) } != 0;
+    let spawn_req = SpawnRequest {
+        cmd: req.cmd.clone(),
+        args: req.args.clone(),
+        cwd: req.cwd.clone(),
+        env: req.env.clone(),
+        pty: interactive.then_some(size),
+    };
+    let stream = connect_and_spawn(sandbox_name, &spawn_req)?;
     stream_session(stream, interactive)
 }
 

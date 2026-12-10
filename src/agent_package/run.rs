@@ -1,0 +1,188 @@
+//! Interactive `devcroft agent run` preflight planning, recorded-recipe
+//! re-materialization, and absolute entrypoint resolution (`add-agent-packages`
+//! Task 3.1).
+
+use std::path::{Path, PathBuf};
+
+use crate::config::UserConfig;
+use crate::lifecycle::{AgentMetaState, RecordedAgent};
+
+use super::AgentPackageError;
+use super::abi::HostPlatform;
+use super::catalog::Catalog;
+use super::selection::{AgentCliFlags, format_up_remedy, select_auth_mode};
+use super::store::{AgentStore, MaterializeOptions, MaterializedAgent};
+use super::target::ResolvedTarget;
+
+/// Planned execution strategy for `devcroft agent run`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentRunAction {
+    /// No `Meta` exists yet; start the sandbox via `up` with these flags.
+    StartFresh { up_flags: AgentCliFlags },
+    /// `Meta` records the matching agent and the sandbox is currently stopped; start it.
+    StartStopped,
+    /// Sandbox is already healthy with the matching recorded agent.
+    UseHealthy { recorded: Box<RecordedAgent> },
+}
+
+/// Validates and decides how `devcroft agent run [<recipe>]` proceeds BEFORE
+/// any download, provider resolution, or keeper spawn.
+pub fn plan_agent_run(
+    target: &ResolvedTarget,
+    cli_recipe: Option<&str>,
+    cwd: &Path,
+    user_config: &UserConfig,
+    catalog: &Catalog,
+    host: &HostPlatform,
+    healthy: bool,
+) -> Result<AgentRunAction, AgentPackageError> {
+    match &target.meta {
+        None => {
+            if let Some(recipe) = cli_recipe {
+                let loaded = catalog.find(recipe, None)?;
+                let mode = select_auth_mode(loaded, None, false, None, user_config.agent.as_ref());
+                let resolved = loaded.resolve(&host.platform_id, Some(&mode))?;
+                super::abi::check_host_compatibility(&resolved, host)?;
+                Ok(AgentRunAction::StartFresh {
+                    up_flags: AgentCliFlags {
+                        agent: Some(recipe.to_string()),
+                        ..AgentCliFlags::default()
+                    },
+                })
+            } else if let Some(sel) = &user_config.agent {
+                let loaded = catalog.find(&sel.name, sel.version.as_deref())?;
+                let mode = select_auth_mode(loaded, None, false, None, Some(sel));
+                let resolved = loaded.resolve(&host.platform_id, Some(&mode))?;
+                super::abi::check_host_compatibility(&resolved, host)?;
+                Ok(AgentRunAction::StartFresh {
+                    up_flags: AgentCliFlags::default(),
+                })
+            } else {
+                Err(AgentPackageError::Config(
+                    "no agent recipe selected: pass `devcroft agent run <recipe>` or configure `[agent]` in your user configuration"
+                        .to_string(),
+                ))
+            }
+        }
+        Some(meta) => {
+            let remedy_target = target.remedy_target(cwd);
+            match &meta.agent_state {
+                AgentMetaState::Unset | AgentMetaState::Disabled => {
+                    let chosen = cli_recipe.or(user_config.agent.as_ref().map(|a| a.name.as_str()));
+                    let cmd = if let Some(r) = chosen {
+                        format_up_remedy(
+                            remedy_target.cwd,
+                            remedy_target.project_root,
+                            remedy_target.sandbox_name,
+                            remedy_target.manifest_sandbox_name,
+                            &["--recreate", "--agent", r],
+                        )
+                    } else {
+                        format_up_remedy(
+                            remedy_target.cwd,
+                            remedy_target.project_root,
+                            remedy_target.sandbox_name,
+                            remedy_target.manifest_sandbox_name,
+                            &["--recreate", "--agent", "<recipe>"],
+                        )
+                    };
+                    let why = match &meta.agent_state {
+                        AgentMetaState::Disabled => "is opted out (`--no-agent`)",
+                        _ => "has no recorded agent",
+                    };
+                    Err(AgentPackageError::Config(format!(
+                        "sandbox `{}` {why}; recreate it with:\n  {cmd}",
+                        target.sandbox_name
+                    )))
+                }
+                AgentMetaState::Selected(rec) => {
+                    if let Some(r) = cli_recipe
+                        && r != rec.recipe
+                    {
+                        let cmd = format_up_remedy(
+                            remedy_target.cwd,
+                            remedy_target.project_root,
+                            remedy_target.sandbox_name,
+                            remedy_target.manifest_sandbox_name,
+                            &["--recreate", "--agent", r],
+                        );
+                        return Err(AgentPackageError::Config(format!(
+                            "sandbox `{}` runs recorded agent `{}` (not `{r}`); recreate it to switch agents:\n  {cmd}",
+                            target.sandbox_name, rec.recipe
+                        )));
+                    }
+                    if healthy {
+                        Ok(AgentRunAction::UseHealthy {
+                            recorded: rec.clone(),
+                        })
+                    } else {
+                        Ok(AgentRunAction::StartStopped)
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Ensures the agent object referenced by `recorded` exists under `store`,
+/// printing progress to `stderr` and materializing from `recorded.resolved_recipe`
+/// when missing (even if that recipe no longer appears in the current catalog).
+pub fn ensure_recorded_materialized(
+    store: &AgentStore,
+    recorded: &RecordedAgent,
+    opts: &MaterializeOptions,
+) -> Result<(PathBuf, Option<MaterializedAgent>), AgentPackageError> {
+    let content_dir = store.root().join(&recorded.object_id).join("content");
+    let expected_exe = recorded
+        .resolved_recipe
+        .entrypoints
+        .interactive
+        .first()
+        .map(|rel| content_dir.join(rel));
+    if content_dir.is_dir() && expected_exe.as_ref().is_some_and(|p| p.exists()) {
+        return Ok((content_dir, None));
+    }
+
+    eprintln!(
+        "devcroft: materializing agent `{}` ({})...",
+        recorded.recipe, recorded.resolved_version
+    );
+    let mat = store.materialize(recorded.resolved_recipe.clone(), opts)?;
+    let dir = mat.content_dir.clone();
+    Ok((dir, Some(mat)))
+}
+
+/// Resolves the recorded recipe's interactive `argv` to an absolute executable
+/// path verified to lie inside `content_dir`, appending `extra_args`.
+pub fn resolve_interactive_argv(
+    content_dir: &Path,
+    recorded: &RecordedAgent,
+    extra_args: &[String],
+) -> Result<(String, Vec<String>), AgentPackageError> {
+    let mut parts = recorded.resolved_recipe.entrypoints.interactive.iter();
+    let Some(rel_exe) = parts.next() else {
+        return Err(AgentPackageError::Config(format!(
+            "recorded recipe `{}` has an empty interactive entrypoint",
+            recorded.recipe
+        )));
+    };
+    let canon_content = content_dir.canonicalize().map_err(|e| {
+        AgentPackageError::Provider(format!(
+            "agent object content directory {}: {e}",
+            content_dir.display()
+        ))
+    })?;
+    let exe_path = canon_content.join(rel_exe);
+    let canon_exe = exe_path.canonicalize().map_err(|e| {
+        AgentPackageError::Provider(format!("agent entrypoint {}: {e}", exe_path.display()))
+    })?;
+    if !canon_exe.starts_with(&canon_content) {
+        return Err(AgentPackageError::Config(format!(
+            "agent entrypoint `{rel_exe}` escapes object root `{}`",
+            canon_content.display()
+        )));
+    }
+    let mut args: Vec<String> = parts.cloned().collect();
+    args.extend(extra_args.iter().cloned());
+    Ok((canon_exe.to_string_lossy().into_owned(), args))
+}

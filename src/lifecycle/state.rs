@@ -334,6 +334,41 @@ pub(crate) fn recorded_artifact_objects() -> io::Result<std::collections::BTreeS
     Ok(out)
 }
 
+/// Lists every recorded sandbox `(sandbox_name, Meta)` under devcroft's state
+/// root (`data_dir`), skipping `_fleet` and entries whose directory name is not
+/// a valid sandbox name. Sorted by sandbox name for deterministic resolution.
+pub fn list_recorded_sandboxes() -> io::Result<Vec<(String, Meta)>> {
+    list_recorded_sandboxes_in(&data_dir()?)
+}
+
+/// Lists every recorded sandbox `(sandbox_name, Meta)` under an explicit state
+/// root directory (used by tests and `list_recorded_sandboxes`).
+pub fn list_recorded_sandboxes_in(root: &Path) -> io::Result<Vec<(String, Meta)>> {
+    let entries = match std::fs::read_dir(root) {
+        Ok(e) => e,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if !crate::config::is_valid_name(&name) {
+            continue;
+        }
+        if let Some(meta) = read_meta(&entry.path().join("meta.json"))? {
+            out.push((name, meta));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(out)
+}
+
 pub(super) fn data_dir() -> io::Result<PathBuf> {
     let home = std::env::var("HOME")
         .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "HOME is not set"))?;

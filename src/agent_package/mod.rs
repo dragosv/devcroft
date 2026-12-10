@@ -11,8 +11,10 @@ pub mod embedded;
 pub mod extract;
 pub mod fetch;
 pub mod recipe;
+pub mod run;
 pub mod selection;
 pub mod store;
+pub mod target;
 #[cfg(test)]
 mod tests;
 
@@ -34,6 +36,9 @@ pub use recipe::{
     EntrypointsDecl, Layout, LinuxLibc, LoadedRecipe, OsVersion, RecipeSource, RequiresDecl,
     ResolvedRecipe, parse_recipe,
 };
+pub use run::{
+    AgentRunAction, ensure_recorded_materialized, plan_agent_run, resolve_interactive_argv,
+};
 pub use selection::{
     AGENT_PROTOCOL_VERSION, AgentCliFlags, AgentStaleness, AuthModeTransition, RemedyTarget,
     SelectionContext, SelectionOutcome, UpgradeDiff, check_agent_staleness,
@@ -44,6 +49,7 @@ pub use store::{
     AgentStore, InstalledPin, MaterializedAgent, install, list_store_state, materialize,
     pinned_object_ids, uninstall,
 };
+pub use target::{ResolvedTarget, TargetResolveRequest, find_intervening_git_root, resolve_target};
 
 /// Errors produced while validating recipes, resolving host compatibility,
 /// fetching/extracting artifacts, or managing the agent store.

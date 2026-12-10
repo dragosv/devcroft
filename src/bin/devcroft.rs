@@ -3256,28 +3256,17 @@ fn resolve_status_target(
     selected_name: Option<&str>,
     cwd: &std::path::Path,
 ) -> Result<(devcroft::config::Manifest, std::path::PathBuf, String), i32> {
-    if let Some(name) = selected_name
-        && let Ok(paths) = devcroft::lifecycle::StatePaths::new(name)
-        && let Ok(Some(meta)) = devcroft::lifecycle::read_meta(&paths.meta)
-    {
-        let root = std::path::PathBuf::from(&meta.project_root);
-        let manifest_path = root.join(devcroft::config::MANIFEST_FILE_NAME);
-        if let Ok(text) = std::fs::read_to_string(&manifest_path)
-            && let Ok((parsed, _)) = devcroft::config::parse(&text)
-        {
-            let manifest_name = parsed.sandbox.name.clone();
-            let manifest = devcroft::config::Manifest {
-                sandbox: devcroft::config::Sandbox {
-                    name: name.to_string(),
-                },
-                ..parsed
-            };
-            return Ok((manifest, root, manifest_name));
+    match devcroft::agent_package::resolve_target(&devcroft::agent_package::TargetResolveRequest {
+        sandbox: selected_name,
+        cwd,
+        state_root: None,
+    }) {
+        Ok(t) => Ok((t.manifest, t.project_root, t.manifest_sandbox_name)),
+        Err(e) => {
+            eprintln!("devcroft status: {e}");
+            Err(e.exit_code())
         }
     }
-    let (manifest, root) = resolve_manifest_strict_with_root(selected_name, cwd, "status")?;
-    let manifest_name = manifest.sandbox.name.clone();
-    Ok((manifest, root, manifest_name))
 }
 
 fn print_agent_status(
@@ -5006,12 +4995,14 @@ fn cli_agent(args: &[String]) -> i32 {
             "list" => cli_agent_list(rest),
             "install" => cli_agent_install(rest),
             "uninstall" => cli_agent_uninstall(rest),
-            "run" => {
-                eprintln!("devcroft agent run: config: `agent run` is not yet wired in this build");
-                2
-            }
+            "run" => cli_agent_run(rest),
             _ => unreachable!(),
         };
+    }
+
+    if !matches!(verb, "attention" | "progress" | "done" | "failed" | "hook") {
+        eprintln!("{USAGE}");
+        return 2;
     }
 
     let Some(dir) = own_sandbox_dir() else {
@@ -5053,6 +5044,248 @@ fn cli_agent(args: &[String]) -> i32 {
         Err(e) => {
             eprintln!("devcroft agent: writing {}: {e}", file.display());
             1
+        }
+    }
+}
+
+fn cli_agent_run(args: &[String]) -> i32 {
+    const USAGE: &str = "devcroft agent run: usage: devcroft agent run [<recipe>] [--sandbox <name>] [-- <args>...]";
+    let mut recipe_arg: Option<String> = None;
+    let mut sandbox_flag: Option<String> = None;
+    let mut extra_args: Vec<String> = Vec::new();
+    let mut i = 0usize;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--" {
+            extra_args.extend(args[i + 1..].iter().cloned());
+            break;
+        }
+        if a == "--help" || a == "-h" {
+            println!("{USAGE}");
+            return 0;
+        }
+        if a == "--sandbox" {
+            let Some(val) = args.get(i + 1) else {
+                eprintln!("{USAGE}");
+                return 2;
+            };
+            if sandbox_flag.is_some() {
+                eprintln!("{USAGE}");
+                return 2;
+            }
+            sandbox_flag = Some(val.clone());
+            i += 2;
+            continue;
+        }
+        if let Some(val) = a.strip_prefix("--sandbox=") {
+            if sandbox_flag.is_some() {
+                eprintln!("{USAGE}");
+                return 2;
+            }
+            sandbox_flag = Some(val.to_string());
+            i += 1;
+            continue;
+        }
+        if a.starts_with('-') {
+            eprintln!("{USAGE}");
+            return 2;
+        }
+        if recipe_arg.is_none() {
+            recipe_arg = Some(a.to_string());
+            i += 1;
+        } else {
+            eprintln!("{USAGE}");
+            return 2;
+        }
+    }
+
+    let cwd = match std::env::current_dir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("devcroft agent run: cannot determine current directory: {e}");
+            return 1;
+        }
+    };
+    let target = match devcroft::agent_package::resolve_target(
+        &devcroft::agent_package::TargetResolveRequest {
+            sandbox: sandbox_flag.as_deref(),
+            cwd: &cwd,
+            state_root: None,
+        },
+    ) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("devcroft agent run: {e}");
+            return e.exit_code();
+        }
+    };
+    let user_config = match devcroft::config::load_user_config() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("devcroft agent run: config: {e}");
+            return 2;
+        }
+    };
+    let catalog = match devcroft::agent_package::Catalog::load() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("devcroft agent run: {e}");
+            return e.exit_code();
+        }
+    };
+    let host = match devcroft::agent_package::HostPlatform::current() {
+        Ok(h) => h,
+        Err(e) => {
+            eprintln!("devcroft agent run: {e}");
+            return e.exit_code();
+        }
+    };
+    let paths = match devcroft::lifecycle::StatePaths::new(&target.sandbox_name) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("devcroft agent run: config: {e}");
+            return 2;
+        }
+    };
+    let healthy = matches!(
+        devcroft::lifecycle::health(&paths),
+        Ok(devcroft::lifecycle::Health::Healthy(_))
+    );
+
+    let action = match devcroft::agent_package::plan_agent_run(
+        &target,
+        recipe_arg.as_deref(),
+        &cwd,
+        &user_config,
+        &catalog,
+        &host,
+        healthy,
+    ) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("devcroft agent run: {e}");
+            return e.exit_code();
+        }
+    };
+
+    let recorded = match action {
+        devcroft::agent_package::AgentRunAction::UseHealthy { recorded } => *recorded,
+        devcroft::agent_package::AgentRunAction::StartFresh { .. }
+        | devcroft::agent_package::AgentRunAction::StartStopped => {
+            let up_flags = match action {
+                devcroft::agent_package::AgentRunAction::StartFresh { up_flags } => up_flags,
+                _ => devcroft::agent_package::AgentCliFlags::default(),
+            };
+            let tools = match devcroft::tooling::select(None, &user_config) {
+                Ok(t) => t,
+                Err(e) => {
+                    eprintln!("devcroft agent run: provider: {e}");
+                    return 3;
+                }
+            };
+            let agent_opts = devcroft::lifecycle::UpAgentOptions {
+                flags: &up_flags,
+                user_config: &user_config,
+                catalog: &catalog,
+                cwd: &cwd,
+                manifest_sandbox_name: &target.manifest_sandbox_name,
+                materialize_opts: Default::default(),
+                store: None,
+                credential_opts: None,
+            };
+            if let Err(e) = devcroft::lifecycle::up(
+                &target.manifest,
+                &target.project_root,
+                &devcroft::lifecycle::UpOptions {
+                    recreate: false,
+                    skip_hooks: false,
+                    tools: tools.as_ref(),
+                    credentials: &user_config.credentials,
+                    brokers: &user_config.brokers,
+                    agent: Some(&agent_opts),
+                },
+            ) {
+                eprintln!("devcroft agent run: {e}");
+                return up_error_code(&e);
+            }
+            let meta = match devcroft::lifecycle::read_meta(&paths.meta) {
+                Ok(Some(m)) => m,
+                Ok(None) => {
+                    eprintln!(
+                        "devcroft agent run: sandbox `{}` has no recorded metadata after up",
+                        target.sandbox_name
+                    );
+                    return 1;
+                }
+                Err(e) => {
+                    eprintln!("devcroft agent run: reading meta: {e}");
+                    return 1;
+                }
+            };
+            match meta.agent_state {
+                devcroft::lifecycle::AgentMetaState::Selected(rec) => *rec,
+                _ => {
+                    eprintln!(
+                        "devcroft agent run: config: sandbox `{}` has no active agent after startup",
+                        target.sandbox_name
+                    );
+                    return 2;
+                }
+            }
+        }
+    };
+
+    let store = match devcroft::agent_package::AgentStore::open_default() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("devcroft agent run: {e}");
+            return e.exit_code();
+        }
+    };
+    let (content_dir, _lease) = match devcroft::agent_package::ensure_recorded_materialized(
+        &store,
+        &recorded,
+        &Default::default(),
+    ) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("devcroft agent run: {e}");
+            return e.exit_code();
+        }
+    };
+    let (cmd, argv) = match devcroft::agent_package::resolve_interactive_argv(
+        &content_dir,
+        &recorded,
+        &extra_args,
+    ) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("devcroft agent run: {e}");
+            return e.exit_code();
+        }
+    };
+
+    let canon_cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.clone());
+    let canon_root = target
+        .project_root
+        .canonicalize()
+        .unwrap_or_else(|_| target.project_root.clone());
+    let sandbox_cwd = if canon_cwd.starts_with(&canon_root) {
+        canon_cwd
+    } else {
+        canon_root
+    };
+    let req = devcroft::exec::PtyExecRequest {
+        cmd,
+        args: argv,
+        cwd: sandbox_cwd.to_string_lossy().into_owned(),
+        env: std::collections::BTreeMap::new(),
+    };
+    match devcroft::exec::run_pty(&target.sandbox_name, &req) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("devcroft agent run: {e}");
+            5
         }
     }
 }
@@ -6061,6 +6294,34 @@ fn maybe_auto_up(sandbox_name: &str, cwd: &std::path::Path) -> Result<(), (Strin
             3,
         )
     })?;
+    let existing_agent_active = devcroft::lifecycle::read_meta(&paths.meta)
+        .ok()
+        .flatten()
+        .is_some_and(|m| m.agent_state != devcroft::lifecycle::AgentMetaState::Unset);
+    let catalog = if config.agent.is_some() || existing_agent_active {
+        Some(devcroft::agent_package::Catalog::load().map_err(|e| {
+            (
+                format!("starting sandbox '{sandbox_name}': {e}"),
+                e.exit_code(),
+            )
+        })?)
+    } else {
+        None
+    };
+    let flags = devcroft::agent_package::AgentCliFlags::default();
+    let manifest_sandbox_name = manifest.sandbox.name.clone();
+    let agent_opts = catalog
+        .as_ref()
+        .map(|catalog| devcroft::lifecycle::UpAgentOptions {
+            flags: &flags,
+            user_config: &config,
+            catalog,
+            cwd,
+            manifest_sandbox_name: &manifest_sandbox_name,
+            materialize_opts: Default::default(),
+            store: None,
+            credential_opts: None,
+        });
     eprintln!("devcroft: sandbox '{sandbox_name}' is not up; starting it...");
     devcroft::lifecycle::up(
         &manifest,
@@ -6069,6 +6330,7 @@ fn maybe_auto_up(sandbox_name: &str, cwd: &std::path::Path) -> Result<(), (Strin
             tools: tools.as_ref(),
             credentials: &config.credentials,
             brokers: &config.brokers,
+            agent: agent_opts.as_ref(),
             ..devcroft::lifecycle::UpOptions::default()
         },
     )

@@ -190,6 +190,42 @@ pub fn load_user_config() -> Result<UserConfig, ConfigError> {
     parse_user_config(&text, &home()).map_err(|e| in_file(&file, e))
 }
 
+/// Reads and validates only `[agent]` from the user configuration file,
+/// ignoring every other top-level section (`[tools]`, `[credentials]`, etc.).
+/// Missing file returns `Ok(None)`.
+pub fn load_user_agent_only() -> Result<Option<AgentSelectionConfig>, ConfigError> {
+    let Some(file) = user_config_path() else {
+        return Ok(None);
+    };
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(in_file(&file, ConfigError::Io(e))),
+    };
+    parse_user_agent_only(&text).map_err(|e| in_file(&file, e))
+}
+
+/// Parses and validates only `[agent]` from TOML user configuration text,
+/// leaving all other sections (`[tools]`, `[credentials]`) unread.
+pub fn parse_user_agent_only(text: &str) -> Result<Option<AgentSelectionConfig>, ConfigError> {
+    let table = text
+        .parse::<toml::Table>()
+        .map_err(|e| ConfigError::Parse(e.to_string()))?;
+    let Some(agent_val) = table.get("agent") else {
+        return Ok(None);
+    };
+    let Some(sub) = agent_val.as_table() else {
+        return Err(ConfigError::Parse("agent: must be a table".to_string()));
+    };
+    check_agent_section_keys(sub)?;
+    let raw: RawAgent = agent_val
+        .clone()
+        .try_into()
+        .map_err(|e| ConfigError::Parse(e.to_string()))?;
+    let (agent, _) = parse_agent(raw)?;
+    Ok(agent)
+}
+
 /// Parse user configuration text, expanding a leading `~` against `home`.
 pub fn parse_user_config(text: &str, home: &Path) -> Result<UserConfig, ConfigError> {
     let table = text
@@ -474,19 +510,37 @@ fn check_unknown_keys(table: &toml::Table) -> Result<(), ConfigError> {
                     }
                 }
             }
-            if key == "agent"
-                && let Some(creds) = sub.get("credentials").and_then(|v| v.as_table())
-            {
-                for (recipe, entry) in creds {
-                    if let Some(entry_tbl) = entry.as_table() {
-                        for field in entry_tbl.keys() {
-                            if field != "command" {
-                                return Err(ConfigError::UnknownKey {
-                                    path: format!("agent.credentials.{recipe}.{field}"),
-                                    suggestion: Some("command".to_string()),
-                                });
-                            }
-                        }
+            if key == "agent" {
+                check_agent_section_keys(sub)?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn check_agent_section_keys(sub: &toml::Table) -> Result<(), ConfigError> {
+    let agent_fields = SECTIONS
+        .iter()
+        .find(|(n, _)| *n == "agent")
+        .map(|(_, f)| *f)
+        .unwrap_or(&[]);
+    for sub_key in sub.keys() {
+        if !agent_fields.contains(&sub_key.as_str()) {
+            return Err(ConfigError::UnknownKey {
+                path: format!("agent.{sub_key}"),
+                suggestion: closest(sub_key, agent_fields),
+            });
+        }
+    }
+    if let Some(creds) = sub.get("credentials").and_then(|v| v.as_table()) {
+        for (recipe, entry) in creds {
+            if let Some(entry_tbl) = entry.as_table() {
+                for field in entry_tbl.keys() {
+                    if field != "command" {
+                        return Err(ConfigError::UnknownKey {
+                            path: format!("agent.credentials.{recipe}.{field}"),
+                            suggestion: Some("command".to_string()),
+                        });
                     }
                 }
             }

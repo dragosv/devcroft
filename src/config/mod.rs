@@ -6,8 +6,9 @@ mod validate;
 pub use discovery::{MANIFEST_FILE_NAME, discover};
 pub use slug::{is_valid_name, slugify};
 pub use user::{
-    AgentSelectionConfig, BrokerDecl, ToolsDecl, USER_CONFIG_FILE, UserConfig, load_user_config,
-    parse_user_config, user_config_path,
+    AgentSelectionConfig, BrokerDecl, ToolsDecl, USER_CONFIG_FILE, UserConfig,
+    load_user_agent_only, load_user_config, parse_user_agent_only, parse_user_config,
+    user_config_path,
 };
 
 use serde::Deserialize;
