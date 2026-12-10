@@ -285,6 +285,46 @@ longer than 16 KiB is cut, and the line ends in `[truncated]`.
 - **macOS.** Not run. Its boundary is Seatbelt with no view, so none of the
   three fixes above is what decides there, and nothing here predicts it.
 
+## Packaged agents (agent run)
+
+Embedded agent recipes are versioned in [agents/recipes/](../agents/recipes/) and gated by [agents/qualification-record.toml](../agents/qualification-record.toml) (see [the qualification table](#qualification-record) below). User-authored recipes using the same `[auth.<mode>]` schema live in `$XDG_CONFIG_HOME/devcroft/agents/`.
+
+### Recipe, platform, and auth status
+
+- `devcroft up` refuses any embedded recipe/version/platform/launch/auth combination whose row in `agents/qualification-record.toml` has missing, `skipped`, `unknown`, `fail`, or `drift` mandatory probes.
+- Current embedded status on `macos-arm64` (`api-key`, `agent run`):
+  - `goose 1.62.0`: `unqualified` — passed `artifact-integrity`, `header-abi`, `readonly-object`, `path-unchanged`, `sandbox-exec`, `broker-route` (against Level 4 `fake-llm`), and `workspace-edit-test` (against Level 4 `fake-llm`), while `osc7501-transport` is `skipped` and Level 5 live named-provider qualification + `linux-aarch64` runs are pending.
+  - `opencode 2.5.1`: `unqualified` — fails `sandbox-exec` under Seatbelt (`Intl.Segmenter` missing `/usr/share/icu/icudt76l.dat` grant), leaving `broker-route`, `workspace-edit-test`, and `osc7501-transport` skipped.
+  - `fx 0.0.19` (comparator row): `unqualified` — fails `broker-route` because it bypasses `FX_GATEWAY_BASE_URL` with direct `CONNECT ai-gateway.vercel.sh:443`.
+  - `linux-aarch64`: no qualifying rows recorded yet.
+
+### OSC 7501 status
+
+- `osc7501_native = false` for `goose 1.62.0` and `opencode 2.5.1`.
+- Transport cases `T01`–`T10` and `T12` pass across `devcroft shell`, `ssh`, and `devcroft agent run` (tested via `tests/osc7501_transport.rs` and `tests/agent_osc7501.rs`).
+- Per `OSC-05`, devcroft forwards OSC 7501 frames unchanged and never fabricates a query reply, identity, or state on behalf of a silent or exiting packaged agent. Live `hc ls` transition measurement remains pending a qualified Level 5 harness emitting OSC 7501.
+
+### Shared-sandbox custody and retained state
+
+- In shared mode (Mode 1), the agent runs inside the project sandbox and shares `HOME` (`agent:<recipe>` read-write grant in `policy --render`), filesystem/network rules, and credential routes with project processes. It protects against accidents, not hostile code.
+- `Meta.mode1_recipes` records every recipe run in shared mode and its relative `state_paths` across `down`, `up`, `up --recreate`, `--no-agent`, and recipe switches until `rm`.
+- After `--no-agent` or switching recipes, `up` reports every recorded state path still present in sandbox `HOME`, because project commands can still read it.
+
+### Install, upgrade, and recovery commands
+
+```sh
+devcroft agent list                                           # recipes, platforms, auth modes, qualification, pins
+devcroft agent install <recipe> [--version <v>]               # download, verify ABI/SHA-256, and pin in store
+devcroft agent uninstall <recipe> [--version <v>]             # unpin and sweep unreferenced objects
+devcroft agent run [<recipe>] [--sandbox <name>]              # attach interactive agent PTY (auto-up / materialize)
+
+devcroft up [--recreate] --agent <recipe> [--agent-auth <m>]  # select recipe and auth mode
+devcroft up --recreate --agent-upgrade                        # adopt updated release recipe for recorded selection
+devcroft up --recreate --agent-auth <m> --drop-auth-state [--yes]  # drop declared old-mode auth state and switch
+devcroft up --recreate --no-agent                             # opt out while retaining Meta.mode1_recipes audit
+devcroft up --recreate --agent-from-config                    # re-adopt [agent] from ~/.config/devcroft/config.toml
+```
+
 ## Qualification record
 
 Recipe support published by `agent list`, `doctor`, and CI release gates comes

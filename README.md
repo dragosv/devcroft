@@ -148,9 +148,15 @@ under the sandbox and show in `devcroft status`. The environment must include
 `process-compose`.
 
 **Coding agents.** Run an agent's commands through devcroft
-(`devcroft exec feature-auth -- cargo test`), or run the agent inside from a
-tooling layer of your own (`[tools] path = "~/agents"` in
-`~/.config/devcroft/config.toml`). An API key can be brokered so the sandbox
+(`devcroft exec feature-auth -- cargo test`), run a personal agent from a
+tooling layer (`[tools] path = "~/agents"` in `~/.config/devcroft/config.toml`),
+or manage versioned agent recipes (`devcroft agent list`, `agent install`,
+`agent run`) selected with `--agent` / `--agent-auth` / `--agent-upgrade` /
+`--drop-auth-state`. Embedded recipes require a passing qualification row for the
+host platform; user recipes live in `$XDG_CONFIG_HOME/devcroft/agents/`. In the
+shared sandbox mode, agents share the sandbox `HOME`, policy, and brokered
+credential route with project processes until `rm` (retained state is reported
+across `--no-agent` and switches). An API key can be brokered so the sandbox
 never holds it. See [the agent matrix](docs/agents.md).
 
 ## Providers
@@ -182,6 +188,7 @@ toolchain in the lock.
 | `exec`, `shell` | Run a command, or open a shell, inside a sandbox |
 | `status`, `logs`, `ps` | Inspect one sandbox, its log, or all sandboxes |
 | `policy --render`, `why` | Show the policy, or explain one decision |
+| `agent list`, `install`, `uninstall`, `run` | Inspect, manage and launch agent packages (`devcroft --help` separates host and in-sandbox verbs) |
 | `doctor` | Check this host |
 | `ssh`, `ssh-config` | Connect over SSH, or install the SSH configuration |
 

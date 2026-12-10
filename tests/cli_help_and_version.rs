@@ -119,3 +119,33 @@ fn no_message_here_points_at_something_the_crate_does_not_ship() {
         assert!(!text.contains("openspec"), "points at an unshipped tree");
     }
 }
+
+#[test]
+fn help_distinguishes_host_and_in_sandbox_agent_commands_and_flags() {
+    let (code, stdout, _) = run(&["--help"]);
+    assert_eq!(code, 0);
+
+    for required in [
+        "inside an agent or sandbox",
+        "agent attention",
+        "agent progress",
+        "agent done|failed",
+        "agent hook claude-code",
+        "agents (host)",
+        "agent list",
+        "agent install <recipe>",
+        "agent uninstall <recipe>",
+        "agent run [<recipe>]",
+        "--agent <recipe>",
+        "--agent-auth <mode>",
+        "--no-agent",
+        "--agent-from-config",
+        "--agent-upgrade",
+        "--drop-auth-state",
+    ] {
+        assert!(
+            stdout.contains(required),
+            "`devcroft --help` missing `{required}`:\n{stdout}"
+        );
+    }
+}

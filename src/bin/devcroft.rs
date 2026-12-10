@@ -233,6 +233,7 @@ sandboxes
       [--no-agent]
       [--agent-from-config]
       [--agent-upgrade]
+      [--drop-auth-state]
   down [name]                 stop a sandbox, keeping its state
   rm [name] [--yes]           stop a sandbox and delete its state
 
