@@ -481,6 +481,8 @@ mod tests {
                     agent_object_id: None,
                     agent_state: Default::default(),
                     mode1_recipes: Default::default(),
+                    keeper_protocol_version: state::KEEPER_PROTOCOL_VERSION,
+                    agent_stripped_runtime_env: Vec::new(),
                     runtime_host_libraries: Vec::new(),
                     local_temp: None,
                     macos_sdk_grant: None,

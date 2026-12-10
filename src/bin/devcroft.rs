@@ -5168,8 +5168,15 @@ fn cli_agent_run(args: &[String]) -> i32 {
         }
     };
 
-    let recorded = match action {
-        devcroft::agent_package::AgentRunAction::UseHealthy { recorded } => *recorded,
+    let (recorded, stripped_runtime_env) = match action {
+        devcroft::agent_package::AgentRunAction::UseHealthy { recorded } => {
+            let stripped = devcroft::lifecycle::read_meta(&paths.meta)
+                .ok()
+                .flatten()
+                .map(|m| m.agent_stripped_runtime_env)
+                .unwrap_or_default();
+            (*recorded, stripped)
+        }
         devcroft::agent_package::AgentRunAction::StartFresh { .. }
         | devcroft::agent_package::AgentRunAction::StartStopped => {
             let up_flags = match action {
@@ -5222,8 +5229,9 @@ fn cli_agent_run(args: &[String]) -> i32 {
                     return 1;
                 }
             };
+            let stripped = meta.agent_stripped_runtime_env;
             match meta.agent_state {
-                devcroft::lifecycle::AgentMetaState::Selected(rec) => *rec,
+                devcroft::lifecycle::AgentMetaState::Selected(rec) => (*rec, stripped),
                 _ => {
                     eprintln!(
                         "devcroft agent run: config: sandbox `{}` has no active agent after startup",
@@ -5275,11 +5283,14 @@ fn cli_agent_run(args: &[String]) -> i32 {
     } else {
         canon_root
     };
+    let (launch_env, unset_env) =
+        devcroft::agent_package::build_agent_launch_env(&recorded, &stripped_runtime_env);
     let req = devcroft::exec::PtyExecRequest {
         cmd,
         args: argv,
         cwd: sandbox_cwd.to_string_lossy().into_owned(),
-        env: std::collections::BTreeMap::new(),
+        env: launch_env,
+        unset_env,
     };
     match devcroft::exec::run_pty(&target.sandbox_name, &req) {
         Ok(code) => code,
@@ -7001,6 +7012,7 @@ fn start_services_if_requested(registry: Arc<Registry>, backend: Arc<dyn Session
         ),
         cwd: root.to_string_lossy().into_owned(),
         env: std::collections::BTreeMap::new(),
+        unset_env: Vec::new(),
         pty: None,
     };
 

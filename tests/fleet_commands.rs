@@ -290,6 +290,7 @@ fn session(socket: &Path, cwd: &Path, script: &str) -> (Option<i32>, String) {
             args: vec!["-c".into(), script.into()],
             cwd: cwd.to_string_lossy().into_owned(),
             env: Default::default(),
+            unset_env: Vec::new(),
             pty: None,
         }),
     )

@@ -68,6 +68,7 @@ fn up_spawns_a_working_keeper_and_down_tears_it_back_down() {
                 args: vec!["-c".to_string(), "echo hello-e2e".to_string()],
                 cwd: fx.project_root().to_str().unwrap().to_string(),
                 env: BTreeMap::new(),
+                unset_env: Vec::new(),
                 pty: None,
             }),
         )

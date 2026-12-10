@@ -375,6 +375,10 @@ pub(super) fn data_dir() -> io::Result<PathBuf> {
     Ok(PathBuf::from(home).join(".local/share/devcroft"))
 }
 
+/// Protocol version supported by keepers started by this devcroft build
+/// (2 = supports `SpawnRequest.unset_env`, `add-agent-packages` Task 3.2).
+pub const KEEPER_PROTOCOL_VERSION: u32 = 2;
+
 /// Recorded at `up`, alongside the compiled profile: what `status`/`ps`
 /// (task 4.3) need but can't ask the keeper for — the project root (the
 /// keeper itself is never told its own state dir) and the environment
@@ -575,6 +579,12 @@ pub struct Meta {
     /// sandbox's HOME mapped to its relative `state_paths`, retained until `rm`.
     #[serde(default)]
     pub mode1_recipes: std::collections::BTreeMap<String, Vec<String>>,
+    /// Protocol version supported by the running keeper (2 = supports `SpawnRequest.unset_env`).
+    #[serde(default)]
+    pub keeper_protocol_version: u32,
+    /// `requires.runtime_env` variables authorized via `[agent] strip_runtime_env` at `up`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agent_stripped_runtime_env: Vec<String>,
     /// Minimal host loader/libc paths required by [`Self::runtime_object_id`].
     #[serde(default)]
     pub runtime_host_libraries: Vec<String>,
@@ -1159,6 +1169,8 @@ mod tests {
             agent_object_id: None,
             agent_state: AgentMetaState::default(),
             mode1_recipes: Default::default(),
+            keeper_protocol_version: KEEPER_PROTOCOL_VERSION,
+            agent_stripped_runtime_env: Vec::new(),
             runtime_host_libraries: Vec::new(),
             local_temp: None,
             macos_sdk_grant: None,
@@ -1205,6 +1217,8 @@ mod tests {
             agent_object_id: None,
             agent_state: AgentMetaState::default(),
             mode1_recipes: Default::default(),
+            keeper_protocol_version: KEEPER_PROTOCOL_VERSION,
+            agent_stripped_runtime_env: Vec::new(),
             runtime_host_libraries: Vec::new(),
             local_temp: None,
             macos_sdk_grant: None,

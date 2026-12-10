@@ -312,6 +312,7 @@ mod tests {
             args: args.iter().map(|s| s.to_string()).collect(),
             cwd: "/".to_string(),
             env: BTreeMap::new(),
+            unset_env: Vec::new(),
             pty,
         }
     }

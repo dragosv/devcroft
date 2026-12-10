@@ -119,6 +119,8 @@ fn stub_meta(project_root: &Path, agent_state: AgentMetaState) -> Meta {
         agent_object_id: None,
         agent_state,
         mode1_recipes: BTreeMap::new(),
+        keeper_protocol_version: devcroft::lifecycle::KEEPER_PROTOCOL_VERSION,
+        agent_stripped_runtime_env: Vec::new(),
         runtime_host_libraries: Vec::new(),
         local_temp: None,
         macos_sdk_grant: None,

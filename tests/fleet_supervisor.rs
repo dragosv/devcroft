@@ -160,6 +160,7 @@ fn session(socket: &Path, cwd: &Path, script: &str) -> (Option<i32>, String) {
             args: vec!["-c".into(), script.into()],
             cwd: cwd.to_string_lossy().into_owned(),
             env: Default::default(),
+            unset_env: Vec::new(),
             pty: None,
         }),
     )
@@ -430,6 +431,7 @@ fn an_oom_killed_agent_is_retired_with_the_reason() {
             args: vec!["-c".into(), "b = bytearray(256 << 20)".into()],
             cwd: WORKSPACE.into(),
             env: Default::default(),
+            unset_env: Vec::new(),
             pty: None,
         }),
     )

@@ -2,10 +2,11 @@
 //! re-materialization, and absolute entrypoint resolution (`add-agent-packages`
 //! Task 3.1).
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::config::UserConfig;
-use crate::lifecycle::{AgentMetaState, RecordedAgent};
+use crate::lifecycle::{AgentMetaState, KEEPER_PROTOCOL_VERSION, RecordedAgent};
 
 use super::AgentPackageError;
 use super::abi::HostPlatform;
@@ -112,6 +113,19 @@ pub fn plan_agent_run(
                         )));
                     }
                     if healthy {
+                        if meta.keeper_protocol_version < KEEPER_PROTOCOL_VERSION {
+                            let cmd = format_up_remedy(
+                                remedy_target.cwd,
+                                remedy_target.project_root,
+                                remedy_target.sandbox_name,
+                                remedy_target.manifest_sandbox_name,
+                                &["--recreate"],
+                            );
+                            return Err(AgentPackageError::Config(format!(
+                                "sandbox `{}` is running an older keeper that does not support agent variable unsetting; recreate it with:\n  {cmd}",
+                                target.sandbox_name
+                            )));
+                        }
                         Ok(AgentRunAction::UseHealthy {
                             recorded: rec.clone(),
                         })
@@ -122,6 +136,28 @@ pub fn plan_agent_run(
             }
         }
     }
+}
+
+/// Builds the per-launch environment map (`[launch.env]`) and list of
+/// inherited/activation variables to remove (`reserved_env` + authorized
+/// `[agent] strip_runtime_env`) for an `agent run` session.
+pub fn build_agent_launch_env(
+    recorded: &RecordedAgent,
+    stripped_runtime_env: &[String],
+) -> (BTreeMap<String, String>, Vec<String>) {
+    let env = recorded.resolved_recipe.launch_env.clone();
+    let mut unset = Vec::new();
+    for var in &recorded.resolved_recipe.reserved_env {
+        if !unset.contains(var) {
+            unset.push(var.clone());
+        }
+    }
+    for var in stripped_runtime_env {
+        if recorded.resolved_recipe.requires.runtime_env.contains(var) && !unset.contains(var) {
+            unset.push(var.clone());
+        }
+    }
+    (env, unset)
 }
 
 /// Ensures the agent object referenced by `recorded` exists under `store`,

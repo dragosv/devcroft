@@ -37,7 +37,8 @@ pub use recipe::{
     ResolvedRecipe, parse_recipe,
 };
 pub use run::{
-    AgentRunAction, ensure_recorded_materialized, plan_agent_run, resolve_interactive_argv,
+    AgentRunAction, build_agent_launch_env, ensure_recorded_materialized, plan_agent_run,
+    resolve_interactive_argv,
 };
 pub use selection::{
     AGENT_PROTOCOL_VERSION, AgentCliFlags, AgentStaleness, AuthModeTransition, RemedyTarget,

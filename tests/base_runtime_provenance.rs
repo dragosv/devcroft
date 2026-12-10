@@ -29,6 +29,7 @@ fn run_in_sandbox(paths: &StatePaths, shell: &str, cwd: &Path, script: &str) -> 
             args: vec!["-c".to_owned(), script.to_owned()],
             cwd: cwd.to_string_lossy().into_owned(),
             env: BTreeMap::new(),
+            unset_env: Vec::new(),
             pty: None,
         }),
     )

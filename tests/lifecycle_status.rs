@@ -81,6 +81,7 @@ fn status_logs_and_ps_reflect_a_real_running_keeper() {
                 args: vec!["-c".to_string(), "sleep 100".to_string()],
                 cwd: project_root.to_str().unwrap().to_string(),
                 env: BTreeMap::new(),
+                unset_env: Vec::new(),
                 pty: None,
             }),
         )

@@ -581,6 +581,7 @@ fn the_keeper_runs_as_the_agents_command_and_serves_sessions() {
                 args: vec!["-c".into(), script.into()],
                 cwd: dirs.0.to_string_lossy().into_owned(),
                 env: Default::default(),
+                unset_env: Vec::new(),
                 pty: None,
             }),
         )

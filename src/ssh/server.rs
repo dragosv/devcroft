@@ -144,6 +144,7 @@ impl SshServer {
             args,
             cwd: cwd.to_string_lossy().into_owned(),
             env: pending.env,
+            unset_env: Vec::new(),
             pty: pending.pty,
         };
 

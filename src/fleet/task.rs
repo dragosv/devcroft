@@ -266,6 +266,7 @@ fn session(
             args: args.to_vec(),
             cwd: task.cwd.to_string_lossy().into_owned(),
             env: [(ENV.to_owned(), task.id.clone())].into(),
+            unset_env: Vec::new(),
             pty: None,
         }),
     )?;

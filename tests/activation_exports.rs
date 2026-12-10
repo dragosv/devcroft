@@ -93,6 +93,7 @@ fn what_activation_exports_reaches_later_hooks_and_sessions_and_its_status_holds
             ],
             cwd: dir.to_string_lossy().into_owned(),
             env: [("OVERRIDE".to_owned(), "request".to_owned())].into(),
+            unset_env: Vec::new(),
             pty: None,
         })
         .unwrap();

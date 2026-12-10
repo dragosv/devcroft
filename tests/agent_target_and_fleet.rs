@@ -100,6 +100,8 @@ fn minimal_meta(project_root: &Path, agent_state: AgentMetaState) -> Meta {
         },
         agent_state,
         mode1_recipes: BTreeMap::new(),
+        keeper_protocol_version: devcroft::lifecycle::KEEPER_PROTOCOL_VERSION,
+        agent_stripped_runtime_env: Vec::new(),
         allocations: vec![],
         service_ports: vec![],
         policy_digest: None,
@@ -840,6 +842,7 @@ min_os = "{os_ver}"
                 args,
                 cwd: project.to_string_lossy().into_owned(),
                 env: BTreeMap::new(),
+                unset_env: Vec::new(),
             },
         )
         .expect("run_pty should launch agent inside live sandbox");

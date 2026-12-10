@@ -180,11 +180,20 @@ fn command(req: &SpawnRequest) -> Command {
     cmd
 }
 
+/// Applies the session's `args`, `env` overlay, and `unset_env` removals
+/// after the activation overlay so `reserved_env` and `[agent] strip_runtime_env`
+/// never leak from the keeper or activation into an agent process.
+fn apply_session_args_and_env(cmd: &mut Command, req: &SpawnRequest) {
+    cmd.args(&req.args).envs(&req.env);
+    for var in &req.unset_env {
+        cmd.env_remove(var);
+    }
+}
+
 fn spawn_piped(req: &SpawnRequest) -> io::Result<SpawnedSession> {
     let mut cmd = command(req);
-    cmd.args(&req.args)
-        .envs(&req.env)
-        .stdin(Stdio::piped())
+    apply_session_args_and_env(&mut cmd, req);
+    cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     // SAFETY: setpgid(0, 0) and signal(2, SIG_DFL) are async-signal-safe
@@ -283,9 +292,8 @@ fn spawn_pty(req: &SpawnRequest, size: &PtySize) -> io::Result<SpawnedSession> {
     let slave_fd = opened.slave_fd;
 
     let mut cmd = command(req);
-    cmd.args(&req.args)
-        .envs(&req.env)
-        .stdin(Stdio::null())
+    apply_session_args_and_env(&mut cmd, req);
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     // SAFETY: setsid/ioctl/dup2/close below are all async-signal-safe and
@@ -362,6 +370,7 @@ mod tests {
             args: Vec::new(),
             cwd: cwd.into(),
             env: Default::default(),
+            unset_env: Vec::new(),
             pty: None,
         };
         let program = spawn(&req("devcroft-no-such-program", "/")).err().unwrap();
@@ -386,6 +395,7 @@ mod tests {
             args: args.iter().map(|s| s.to_string()).collect(),
             cwd: "/".to_string(),
             env: BTreeMap::new(),
+            unset_env: Vec::new(),
             pty,
         }
     }

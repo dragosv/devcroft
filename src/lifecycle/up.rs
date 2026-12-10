@@ -356,6 +356,7 @@ struct PreparedAgent {
     resolved_broker_values: std::collections::BTreeMap<String, zeroize::Zeroizing<String>>,
     active_hosts: Vec<String>,
     runtime_env_to_strip: Vec<String>,
+    user_strip_runtime_env: Vec<String>,
     removed_cred_vars: Vec<String>,
 }
 
@@ -404,6 +405,7 @@ fn prepare_agent_before_lock(
             resolved_broker_values: Default::default(),
             active_hosts,
             runtime_env_to_strip: Vec::new(),
+            user_strip_runtime_env: Vec::new(),
             removed_cred_vars: Vec::new(),
         });
     }
@@ -424,6 +426,7 @@ fn prepare_agent_before_lock(
             resolved_broker_values: Default::default(),
             active_hosts: Vec::new(),
             runtime_env_to_strip: Vec::new(),
+            user_strip_runtime_env: Vec::new(),
             removed_cred_vars: Vec::new(),
         });
     };
@@ -644,6 +647,7 @@ fn prepare_agent_before_lock(
         resolved_broker_values,
         active_hosts,
         runtime_env_to_strip,
+        user_strip_runtime_env: user_strip.to_vec(),
         removed_cred_vars,
     })
 }
@@ -890,6 +894,35 @@ fn up_locked(
     let macos_sdk_grant = provider
         .macos_sdk_grant(project_root)
         .map_err(UpError::Provider)?;
+
+    // Check `requires.runtime_env` against variables exported by the project's
+    // provider (`resolution.env`), refusing unless the user listed them in
+    // `[agent] strip_runtime_env` so `agent run` can strip them on spawn
+    // without removing them from `devcroft exec` / `shell`.
+    let mut agent_stripped_runtime_env = Vec::new();
+    if let Some(p) = prepared
+        && let state::AgentMetaState::Selected(ref rec) = p.next_state
+    {
+        for var in &rec.resolved_recipe.requires.runtime_env {
+            let authorized = p.user_strip_runtime_env.contains(var);
+            if resolution.env.contains_key(var) && !p.runtime_env_to_strip.contains(var) {
+                if authorized {
+                    println!(
+                        "devcroft: stripped runtime_env variable `{var}` for agent `{}` (commands the agent starts will not see it either)",
+                        rec.recipe
+                    );
+                } else {
+                    return Err(UpError::Config(format!(
+                        "provider environment sets `{var}`, which conflicts with agent `{}` `requires.runtime_env`; add `{var}` to `[agent] strip_runtime_env` to strip it",
+                        rec.recipe
+                    )));
+                }
+            }
+            if authorized && !agent_stripped_runtime_env.contains(var) {
+                agent_stripped_runtime_env.push(var.clone());
+            }
+        }
+    }
 
     // `network.services` names services the environment must declare, and
     // is checked here, before any state exists, so a typo fails as a typo
@@ -1188,6 +1221,8 @@ fn up_locked(
                     None => prev,
                 }
             },
+            keeper_protocol_version: state::KEEPER_PROTOCOL_VERSION,
+            agent_stripped_runtime_env,
             allocations: previous_meta.map(|m| m.allocations).unwrap_or_default(),
             // Recomputed by `up_process` once isolation is decided.
             service_ports: Vec::new(),
@@ -2203,12 +2238,6 @@ fn up_process(
     // win over whatever the provider or the manifest set for the name.
     for a in &allocations {
         env.insert(a.var.clone(), a.port.to_string());
-    }
-    for var in prepared
-        .map(|p| p.runtime_env_to_strip.as_slice())
-        .unwrap_or(&[])
-    {
-        env.remove(var);
     }
     if let Some((port, token)) = &proxy {
         // Userinfo in the proxy URL, not a bespoke header or env var:

@@ -47,6 +47,11 @@ pub struct SpawnRequest {
     pub args: Vec<String>,
     pub cwd: String,
     pub env: BTreeMap<String, String>,
+    /// Variables removed from the spawned session after inheritance,
+    /// activation overlay, and `env` (`add-agent-packages` Task 3.2:
+    /// `reserved_env` and authorized `[agent] strip_runtime_env`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unset_env: Vec<String>,
     /// `None` for a piped `exec`-style session; `Some` allocates a pty
     /// sized as given for a `shell`-style session.
     pub pty: Option<PtySize>,
@@ -253,6 +258,7 @@ mod tests {
             args: vec!["version".to_string()],
             cwd: "/proj".to_string(),
             env: BTreeMap::from([("FOO".to_string(), "bar".to_string())]),
+            unset_env: Vec::new(),
             pty: Some(PtySize { rows: 24, cols: 80 }),
         };
         assert_eq!(roundtrip(Frame::Spawn(req.clone())), Frame::Spawn(req));

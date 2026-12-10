@@ -278,6 +278,7 @@ fn run_one_in_keeper(
             args: vec!["-c".to_string(), cmd.to_string()],
             cwd: project_root.to_string_lossy().into_owned(),
             env: BTreeMap::new(),
+            unset_env: Vec::new(),
             pty: None,
         })
         .map_err(|e| HookError::Failed {
