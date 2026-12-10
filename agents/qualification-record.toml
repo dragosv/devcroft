@@ -1,4 +1,211 @@
 # Single source of truth for agent recipe qualification (`add-agent-packages`).
 # Read by `agent list`, `doctor`, the CI release gate and `docs/agents.md`.
 schema_version = 1
-rows = []
+
+[[rows]]
+recipe = "opencode"
+recipe_version = "2.5.1"
+artifact_digest = "sha256:f24bb17c7176a9064827b5098d953583aed4df89b01432ae99abfe3e6068e5ca"
+devcroft_version = "0.0.1"
+platform = "macos-arm64"
+launch_path = "agent run"
+auth_mode = "api-key"
+
+[rows.backend]
+kind = "seatbelt"
+version = "macos-15.8.3"
+
+[rows.probes.artifact-integrity]
+mandatory = true
+declared = "sha256:f24bb17c7176a9064827b5098d953583aed4df89b01432ae99abfe3e6068e5ca"
+observed = "sha256:f24bb17c7176a9064827b5098d953583aed4df89b01432ae99abfe3e6068e5ca"
+status = "pass"
+note = "Verified anomalyco/opencode v2.5.1 opencode-darwin-arm64.zip against published release SHA-256."
+
+[rows.probes.header-abi]
+mandatory = true
+declared = "arm64 Mach-O dynamic system dylibs only"
+observed = "arm64 Mach-O dynamic system dylibs only"
+status = "pass"
+note = "Thin arm64 Mach-O (minos 13.0) linking /usr/lib/{libicucore.A,libresolv.9,libc++.1,libSystem.B}.dylib."
+
+[rows.probes.readonly-object]
+mandatory = true
+declared = "0o555 immutable object outside workspace"
+observed = "0o555 immutable object outside workspace"
+status = "pass"
+note = "Invoked by absolute path from 0o555 read-only object directory outside workspace."
+
+[rows.probes.path-unchanged]
+mandatory = true
+declared = "sandbox PATH without bin overlay"
+observed = "sandbox PATH without bin overlay"
+status = "pass"
+note = "Executed by absolute object path without modifying sandbox PATH."
+
+[rows.probes.sandbox-exec]
+mandatory = true
+declared = "starts cleanly under Seatbelt"
+observed = "exit 1 TypeError: failed to initialize Segmenter"
+status = "fail"
+note = "Bun 1.4.4 crashes in Intl.Segmenter (/usr/share/icu/icudt76l.dat ungranted under Seatbelt); fails before HTTP/model turn."
+
+[rows.probes.broker-route]
+mandatory = true
+declared = "single-endpoint broker egress only"
+observed = "not reached (blocked by sandbox-exec failure)"
+status = "skipped"
+note = "Not reached because opencode v2.5.1 fails at startup under Seatbelt."
+
+[rows.probes.workspace-edit-test]
+mandatory = true
+declared = "creates or edits workspace file and runs test tool"
+observed = "not reached (blocked by sandbox-exec failure)"
+status = "skipped"
+note = "Not reached because opencode v2.5.1 fails at startup under Seatbelt."
+
+[rows.probes.osc7501-transport]
+mandatory = true
+declared = "in-band OSC 7501 broker transport"
+observed = "pending OSC 7501 implementation (task group 2)"
+status = "skipped"
+note = "Measured pre-OSC-7501 against local loopback proxy/fake-llm; OSC 7501 bridge not yet implemented."
+
+[[rows]]
+recipe = "goose"
+recipe_version = "1.62.0"
+artifact_digest = "sha256:cf716ea1590822f5cd8481703d759d14867d7f78a91e23e2afe139b28b9ad79c"
+devcroft_version = "0.0.1"
+platform = "macos-arm64"
+launch_path = "agent run"
+auth_mode = "api-key"
+
+[rows.backend]
+kind = "seatbelt"
+version = "macos-15.8.3"
+
+[rows.probes.artifact-integrity]
+mandatory = true
+declared = "sha256:cf716ea1590822f5cd8481703d759d14867d7f78a91e23e2afe139b28b9ad79c"
+observed = "sha256:cf716ea1590822f5cd8481703d759d14867d7f78a91e23e2afe139b28b9ad79c"
+status = "pass"
+note = "Verified aaif-goose/goose v1.62.0 goose-aarch64-apple-darwin.tar.gz against published release SHA-256."
+
+[rows.probes.header-abi]
+mandatory = true
+declared = "arm64 Mach-O dynamic system dylibs and frameworks only"
+observed = "arm64 Mach-O dynamic system dylibs and frameworks only"
+status = "pass"
+note = "Thin arm64 Mach-O (minos 13.0) linking Apple system frameworks and /usr/lib/{libSystem.B,libc++.1,libiconv.2,libobjc.A}.dylib."
+
+[rows.probes.readonly-object]
+mandatory = true
+declared = "0o555 immutable object outside workspace"
+observed = "0o555 immutable object outside workspace"
+status = "pass"
+note = "Invoked by absolute path from 0o555 read-only object directory outside workspace; writes state under HOME/.config/goose, HOME/.local/share/goose, HOME/.local/state/goose."
+
+[rows.probes.path-unchanged]
+mandatory = true
+declared = "sandbox PATH without bin overlay"
+observed = "sandbox PATH without bin overlay"
+status = "pass"
+note = "Executed by absolute object path without modifying sandbox PATH; developer shell extension uses devcroft's sh."
+
+[rows.probes.sandbox-exec]
+mandatory = true
+declared = "starts and completes headless run under Seatbelt"
+observed = "starts and completes headless run under Seatbelt"
+status = "pass"
+note = "Completes headless run (exit 0) with GOOSE_DISABLE_KEYRING=true under Seatbelt; also exposes goose acp."
+
+[rows.probes.broker-route]
+mandatory = true
+declared = "single-endpoint OpenAI-compatible broker egress via OPENAI_HOST"
+observed = "single-endpoint OpenAI-compatible broker egress via OPENAI_HOST"
+status = "pass"
+note = "Routes GET /v1/models and POST /v1/chat/completions SSE via OPENAI_HOST through proxy; unallowed models.dev:443 refused harmlessly; Level 4 fake-llm verified (Level 5 live provider API run pending)."
+
+[rows.probes.workspace-edit-test]
+mandatory = true
+declared = "creates or edits workspace file and runs shell check"
+observed = "creates or edits workspace file and runs shell check"
+status = "pass"
+note = "Edited src/hello.txt via write tool and ran grep via shell tool against Level 4 fake-llm inside Seatbelt."
+
+[rows.probes.osc7501-transport]
+mandatory = true
+declared = "in-band OSC 7501 broker transport"
+observed = "pending OSC 7501 implementation (task group 2)"
+status = "skipped"
+note = "Level 4 verified against TCP fake-llm/proxy harness; OSC 7501 in-band transport and Level 5 live API run remain pending."
+
+[[rows]]
+recipe = "fx"
+recipe_version = "0.0.19"
+artifact_digest = "sha256:851a53a0c1a9028bb63a4ecd15ba96c5e97bda91e239e3a7995a33a7f112fcb0"
+devcroft_version = "0.0.1"
+platform = "macos-arm64"
+launch_path = "agent run"
+auth_mode = "api-key"
+
+[rows.backend]
+kind = "seatbelt"
+version = "macos-15.8.3"
+
+[rows.probes.artifact-integrity]
+mandatory = true
+declared = "sha256:851a53a0c1a9028bb63a4ecd15ba96c5e97bda91e239e3a7995a33a7f112fcb0"
+observed = "sha256:851a53a0c1a9028bb63a4ecd15ba96c5e97bda91e239e3a7995a33a7f112fcb0"
+status = "pass"
+note = "Verified vercel-labs/fx v0.0.19 fx-macos-aarch64.tar.gz against published release SHA-256."
+
+[rows.probes.header-abi]
+mandatory = true
+declared = "arm64 Mach-O dynamic libSystem.B.dylib only"
+observed = "arm64 Mach-O dynamic libSystem.B.dylib only"
+status = "pass"
+note = "Thin arm64 Mach-O (minos 15.0) linking /usr/lib/libSystem.B.dylib only."
+
+[rows.probes.readonly-object]
+mandatory = true
+declared = "0o555 immutable object outside workspace"
+observed = "0o555 immutable object outside workspace"
+status = "pass"
+note = "Invoked by absolute path from 0o555 read-only object directory; creates session state under .fx/sessions/v2/."
+
+[rows.probes.path-unchanged]
+mandatory = true
+declared = "sandbox PATH without bin overlay"
+observed = "sandbox PATH without bin overlay"
+status = "pass"
+note = "Executed by absolute object path without modifying sandbox PATH."
+
+[rows.probes.sandbox-exec]
+mandatory = true
+declared = "starts under Seatbelt"
+observed = "starts under Seatbelt"
+status = "pass"
+note = "Comparator binary launches under Seatbelt without ICU/runtime crashes."
+
+[rows.probes.broker-route]
+mandatory = true
+declared = "single-endpoint broker egress via FX_GATEWAY_BASE_URL"
+observed = "bypasses FX_GATEWAY_BASE_URL with direct CONNECT ai-gateway.vercel.sh:443"
+status = "fail"
+note = "Hits FX_GATEWAY_BASE_URL for GET /coding-agent/v1/{credits,models}, then opens direct CONNECT ai-gateway.vercel.sh:443 tunnels and fails HTTP 401."
+
+[rows.probes.workspace-edit-test]
+mandatory = true
+declared = "creates or edits workspace file and runs test tool"
+observed = "not reached (blocked by broker-route failure)"
+status = "skipped"
+note = "Blocked because fx ask exits with HTTP 401 after bypassing FX_GATEWAY_BASE_URL."
+
+[rows.probes.osc7501-transport]
+mandatory = true
+declared = "in-band OSC 7501 broker transport"
+observed = "pending OSC 7501 implementation (task group 2)"
+status = "skipped"
+note = "Comparator run failed at broker-route before session turn."
+

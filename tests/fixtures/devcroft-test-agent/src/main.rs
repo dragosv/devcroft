@@ -15,6 +15,8 @@ enum Personality {
     ProcTree,
     Sentinel,
     CredEcho,
+    #[cfg(target_os = "macos")]
+    Procargs,
 }
 
 impl Personality {
@@ -25,6 +27,8 @@ impl Personality {
             "proc-tree" => Some(Self::ProcTree),
             "sentinel" => Some(Self::Sentinel),
             "cred-echo" => Some(Self::CredEcho),
+            #[cfg(target_os = "macos")]
+            "procargs" => Some(Self::Procargs),
             _ => None,
         }
     }
@@ -77,6 +81,8 @@ fn main() -> ExitCode {
         Personality::ProcTree => run_proc_tree(&args),
         Personality::Sentinel => run_sentinel(&raw_args, &args),
         Personality::CredEcho => run_cred_echo(&args),
+        #[cfg(target_os = "macos")]
+        Personality::Procargs => run_procargs(&args),
     };
     ExitCode::from(code)
 }
@@ -913,5 +919,89 @@ fn run_cred_echo(args: &[String]) -> u8 {
             }
         }
     }
+    0
+}
+
+#[cfg(target_os = "macos")]
+fn run_procargs(args: &[String]) -> u8 {
+    let mut pid: Option<libc::pid_t> = None;
+    let mut canary: Option<String> = None;
+
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--canary" => {
+                if i + 1 >= args.len() {
+                    eprintln!("procargs: --canary requires <needle>");
+                    return 2;
+                }
+                canary = Some(args[i + 1].clone());
+                i += 1;
+            }
+            other if pid.is_none() => match other.parse::<libc::pid_t>() {
+                Ok(v) if v > 0 => pid = Some(v),
+                _ => {
+                    eprintln!("procargs: invalid pid: {other}");
+                    return 2;
+                }
+            },
+            other => {
+                eprintln!("procargs: unknown argument: {other}");
+                return 2;
+            }
+        }
+        i += 1;
+    }
+
+    let Some(target_pid) = pid else {
+        eprintln!("usage: devcroft-test-agent procargs <pid> [--canary <needle>]");
+        return 2;
+    };
+
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, target_pid];
+    let mut size: libc::size_t = 0;
+    // SAFETY: `mib` has 3 valid `c_int` entries; null `oldp` queries required buffer size into `size`.
+    let rc_query = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as libc::c_uint,
+            std::ptr::null_mut(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc_query != 0 {
+        let err = io::Error::last_os_error();
+        let errno = err.raw_os_error().unwrap_or(-1);
+        println!("pid={target_pid} status=err errno={errno} msg={err}");
+        return 1;
+    }
+
+    let mut buf = vec![0u8; size.saturating_add(256)];
+    let mut actual_size = buf.len();
+    // SAFETY: `buf` is a live writable allocation of `actual_size` bytes for `KERN_PROCARGS2`.
+    let rc_read = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            mib.len() as libc::c_uint,
+            buf.as_mut_ptr().cast::<libc::c_void>(),
+            &mut actual_size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc_read != 0 {
+        let err = io::Error::last_os_error();
+        let errno = err.raw_os_error().unwrap_or(-1);
+        println!("pid={target_pid} status=err errno={errno} msg={err}");
+        return 1;
+    }
+
+    buf.truncate(actual_size);
+    let canary_found = canary
+        .as_deref()
+        .is_some_and(|needle| buf.windows(needle.len()).any(|w| w == needle.as_bytes()));
+    println!("pid={target_pid} status=ok len={actual_size} canary_found={canary_found}");
     0
 }

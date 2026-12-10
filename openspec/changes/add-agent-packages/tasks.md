@@ -35,7 +35,7 @@
 
   On any platform where OpenCode fails, qualify Goose by the same criteria or publish only the passing platform(s). Measure `fx` by the same criteria as a comparator, recording which probes it passes. Write every result into the qualification record.
 - [ ] 1.2 Demonstrate a provider request through devcroft’s broker with an empty project allowlist. Confirm the agent runs from a read-only object, started by absolute path, with `PATH` unchanged. Record qualifying platforms and auth mode before advertising the recipe.
-- [ ] 1.3 Measure on `macos-arm64` whether a sandboxed process can read a host process’s environment (`KERN_PROCARGS2`, `ps -E`). Record the result in `docs/known-gaps.md` whatever it is.
+- [x] 1.3 Measure on `macos-arm64` whether a sandboxed process can read a host process’s environment (`KERN_PROCARGS2`, `ps -E`). Record the result in `docs/known-gaps.md` whatever it is.
 
 ## 2. Install and select
 

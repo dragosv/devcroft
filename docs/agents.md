@@ -291,6 +291,10 @@ Recipe support published by `agent list`, `doctor`, and CI release gates comes
 from [agents/qualification-record.toml](../agents/qualification-record.toml).
 
 <!-- qualification-record:start -->
-No recipes are qualified yet in `agents/qualification-record.toml` (schema v1).
+| Recipe | Version | Artifact digest | devcroft | Backend | Platform | Launch | Auth | Verdict | Non-passing probes |
+|---|---|---|---|---|---|---|---|---|---|
+| opencode | 2.5.1 | `sha256:f24bb` | 0.0.1 | seatbelt macos-15.8.3 | macos-arm64 | `agent run` | `api-key` | unqualified | mandatory probe sandbox-exec has status fail; mandatory probe broker-route has status skipped; mandatory probe workspace-edit-test has status skipped; mandatory probe osc7501-transport has status skipped |
+| goose | 1.62.0 | `sha256:cf716` | 0.0.1 | seatbelt macos-15.8.3 | macos-arm64 | `agent run` | `api-key` | unqualified | mandatory probe osc7501-transport has status skipped |
+| fx | 0.0.19 | `sha256:851a5` | 0.0.1 | seatbelt macos-15.8.3 | macos-arm64 | `agent run` | `api-key` | unqualified | mandatory probe broker-route has status fail; mandatory probe workspace-edit-test has status skipped; mandatory probe osc7501-transport has status skipped |
 <!-- qualification-record:end -->
 

@@ -1395,3 +1395,32 @@ repo's gitdir lies outside `workspace`. First-class worktree gitdir handling
 remains unbuilt; Linux Landlock behavior is expected to deny the same lookup
 when outside the worktree (unmeasured on Linux here).
 
+## Seatbelt-confined processes can read non-SIP host `KERN_PROCARGS2` environments on macOS
+
+Measured on `macos-arm64` (macOS 15.8.3, Seatbelt / `nono 0.82.0`,
+`tests/macos_procargs_probe.rs`): Seatbelt does **not** restrict
+`sysctl(CTL_KERN, KERN_PROCARGS2, pid)` for same-UID non-SIP host processes,
+nor does macOS have per-sandbox PID namespace isolation:
+
+```
+procargs2 self:                    status=ok len=2196  canary_found=false
+procargs2 sip_host (/bin/sleep):   status=ok len=34    canary_found=false
+procargs2 non_sip_host:            status=ok len=10324 canary_found=true
+procargs2 proxy (__egress_proxy):  status=ok len=10396 canary_found=true
+/bin/ps -E:                        exit=126 (Operation not permitted — /bin/ps ungranted)
+```
+
+Running `/bin/ps -E` inside a standard sandbox fails only because `/bin/ps` is
+outside Seatbelt's filesystem grants, not because the kernel hides host
+environments: invoking `sysctl(KERN_PROCARGS2)` directly from a binary inside
+the sandbox succeeds and returns the full initial `execve` environment block
+for any non-SIP same-UID process (including `devcroft __egress_proxy`).
+Brokered credentials delivered to `__egress_proxy` over `stdin` and set after
+`exec` (and removed after `nono-proxy::start`) are not in the kernel's initial
+`execve` `KERN_PROCARGS2` image, whereas any variables inherited at `spawn_at`
+(such as `DEVCROFT_EGRESS_TOKEN` or unrelated host shell variables before host
+helpers start with a cleared environment) remain visible there. On Linux, `up`
+isolates PID namespaces when available (see `doctor` and
+[the PID namespace section](#every-sandbox-shared-the-hosts-proc-fixed)).
+
+
