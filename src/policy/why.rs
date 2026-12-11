@@ -166,7 +166,21 @@ pub fn why_host(compiled: &CompiledPolicy, host: &str) -> Explanation {
                             .is_some_and(|suffix| host.to_ascii_lowercase().ends_with(suffix))
                     })
                 });
+            // Every rule that names the host exactly, so a host both the
+            // manifest and `brew:network` allow names both.
+            let mut exact: Vec<String> = Vec::new();
+            for d in &compiled.network_allow_domain {
+                let origin = d.origin.to_string();
+                if d.value.eq_ignore_ascii_case(host) && !exact.contains(&origin) {
+                    exact.push(origin);
+                }
+            }
             match rule {
+                Some(rule) if exact.len() > 1 => Explanation {
+                    allowed: true,
+                    origin: Some(rule.origin.clone()),
+                    detail: format!("allowed by rules {}", exact.join(", ")),
+                },
                 Some(rule) => Explanation {
                     allowed: true,
                     origin: Some(rule.origin.clone()),
@@ -393,6 +407,57 @@ mod tests {
         assert!(!explanation.allowed);
         assert_eq!(explanation.origin, None);
         assert_eq!(explanation.detail, "denied: not granted by any rule");
+    }
+
+    #[test]
+    fn why_host_attributes_brew_network() {
+        let mut manifest = minimal_manifest();
+        manifest.network.allow = vec!["ghcr.io".into(), "github.com".into()];
+        let hosts: Vec<String> = crate::brew_prefix::HOSTS
+            .iter()
+            .map(|h| h.to_string())
+            .collect();
+
+        // brew only.
+        let brew_only = compile(&minimal_manifest()).with_brew_hosts(&hosts);
+        let e = why_host(&brew_only, "formulae.brew.sh");
+        assert!(e.allowed, "{}", e.detail);
+        assert_eq!(e.origin, Some(Origin::BrewNetwork));
+        let other = why_host(&brew_only, "example.com");
+        assert!(!other.allowed, "{}", other.detail);
+
+        // brew and the manifest: both named.
+        let both = compile(&manifest).with_brew_hosts(&hosts);
+        let e = why_host(&both, "ghcr.io");
+        assert!(e.allowed);
+        assert!(e.detail.contains("manifest:network.allow"), "{}", e.detail);
+        assert!(e.detail.contains("brew:network"), "{}", e.detail);
+
+        // Opted out: no brew hosts were passed, and none appear.
+        let opted_out = compile(&minimal_manifest());
+        assert!(
+            !opted_out
+                .network_allow_domain
+                .iter()
+                .any(|d| d.origin == Origin::BrewNetwork)
+        );
+        assert!(!why_host(&opted_out, "ghcr.io").allowed);
+    }
+
+    #[test]
+    fn why_path_attributes_brew_prefix_and_nothing_beside_it() {
+        let compiled = compile(&minimal_manifest()).with_brew_prefix("/opt/zb/abcd");
+
+        let inside = why_path(&compiled, "/opt/zb/abcd/bin/jq", Op::Write);
+        assert!(inside.allowed, "{}", inside.detail);
+        assert_eq!(inside.origin, Some(Origin::BrewPrefix));
+
+        // Another sandbox's prefix, and the parent directory, are not granted.
+        for path in ["/opt/zb/wxyz/bin/jq", "/opt/zb"] {
+            let other = why_path(&compiled, path, Op::Read);
+            assert!(!other.allowed, "{path}: {}", other.detail);
+            assert_eq!(other.origin, None, "{path}");
+        }
     }
 
     #[test]

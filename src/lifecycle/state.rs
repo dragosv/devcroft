@@ -598,6 +598,11 @@ pub struct Meta {
     /// with origin `brew:prefix` (`crate::brew_prefix`, `research-brew`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub brew_prefix: Option<String>,
+    /// brew's hosts allowed with origin `brew:network` at `up`
+    /// (`add-brew-package-layer` D8), as enforced, so `policy --render`
+    /// rebuilds them even if the manifest changed since.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub brew_hosts: Vec<String>,
     /// What an older devcroft granted for the host's shell. Never written
     /// now; read so the first `up` after can say it is gone.
     #[serde(default)]
@@ -1179,6 +1184,7 @@ mod tests {
             local_temp: None,
             macos_sdk_grant: None,
             brew_prefix: None,
+            brew_hosts: Vec::new(),
         };
         write_meta(&paths.meta, &meta).unwrap();
         assert_eq!(read_meta(&paths.meta).unwrap(), Some(meta));
@@ -1228,6 +1234,7 @@ mod tests {
             local_temp: None,
             macos_sdk_grant: None,
             brew_prefix: None,
+            brew_hosts: Vec::new(),
         };
         write_meta(&paths.meta, &meta).unwrap();
         assert!(!paths.meta.with_extension("json.tmp").exists());

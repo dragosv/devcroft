@@ -441,6 +441,7 @@ min_os = "{min_os}"
             local_temp: None,
             macos_sdk_grant: None,
             brew_prefix: None,
+            brew_hosts: Vec::new(),
             host_shell_grants: vec![],
         };
         fs::write(

@@ -946,7 +946,11 @@ fn up_locked(
     let macos_sdk_grant = provider
         .macos_sdk_grant(project_root)
         .map_err(UpError::Provider)?;
-    let brew_prefix = brew_prefix_for(project_root, &manifest.sandbox.name)?;
+    let brew_prefix = brew_prefix_for(
+        project_root,
+        &manifest.sandbox.name,
+        matches!(outcome, UpOutcome::Recreated),
+    )?;
 
     // Check `requires.runtime_env` against variables exported by the project's
     // provider (`resolution.env`), refusing unless the user listed them in
@@ -1126,7 +1130,13 @@ fn up_locked(
     let effective_brokers: &[crate::config::BrokerDecl] = prepared
         .map(|p| p.effective_brokers.as_slice())
         .unwrap_or(opts.brokers);
+    let brew_hosts = brew_hosts_for(manifest, brew_prefix.as_deref());
     let mut effective_allow = manifest.network.allow.clone();
+    for h in &brew_hosts {
+        if !effective_allow.iter().any(|a| a.eq_ignore_ascii_case(h)) {
+            effective_allow.push(h.clone());
+        }
+    }
     if let Some(p) = prepared {
         for h in &p.active_hosts {
             if !effective_allow.iter().any(|a| a.eq_ignore_ascii_case(h)) {
@@ -1140,7 +1150,8 @@ fn up_locked(
             &rec.resolved_recipe.hosts,
         ),
         _ => policy::compile(manifest),
-    };
+    }
+    .with_brew_hosts(&brew_hosts);
     let proxy = if pre_proxy_policy.wants_egress_proxy() {
         // The bundle as the host sees it: `rewrite` points the variable at
         // a canonical host path, and the proxy runs on the host.
@@ -1293,6 +1304,7 @@ fn up_locked(
                 .map(|p| p.to_string_lossy().into_owned()),
             macos_sdk_grant: macos_sdk_grant.clone(),
             brew_prefix: brew_prefix.clone(),
+            brew_hosts: brew_hosts.clone(),
             host_shell_grants: Vec::new(),
         },
     )?;
@@ -1312,6 +1324,7 @@ fn up_locked(
         tools.as_ref().map(|(origin, record)| (*origin, record)),
         macos_sdk_grant.as_deref(),
         brew_prefix.as_deref(),
+        &brew_hosts,
         &exe,
         &runtime_plan,
         prepared,
@@ -1322,18 +1335,69 @@ fn up_locked(
 /// with the research-only `research-brew` feature, and only on macOS.
 /// Without `/opt/zb`, one warning and no grant; any other refusal fails
 /// `up` at layer `config`, naming the path.
-fn brew_prefix_for(project_root: &Path, sandbox: &str) -> Result<Option<String>, UpError> {
+///
+/// `recreate` empties the prefix (keeping its owner file), after the old
+/// keeper has stopped and before the new one starts: the layer is per
+/// generation and isn't restored (`add-brew-package-layer` D1). `down` then
+/// `up` keeps it.
+fn brew_prefix_for(
+    project_root: &Path,
+    sandbox: &str,
+    recreate: bool,
+) -> Result<Option<String>, UpError> {
     if !(cfg!(feature = "research-brew") && cfg!(target_os = "macos")) {
         return Ok(None);
     }
-    use crate::brew_prefix::{PrefixError, ROOT, prepare};
-    match prepare(Path::new(ROOT), project_root, sandbox) {
-        Ok(path) => Ok(Some(path.to_string_lossy().into_owned())),
+    brew_prefix_at(
+        Path::new(crate::brew_prefix::ROOT),
+        project_root,
+        sandbox,
+        recreate,
+    )
+}
+
+/// brew's hosts for this sandbox (`add-brew-package-layer` D8): all of
+/// [`crate::brew_prefix::HOSTS`] when it has a prefix, the manifest denies by
+/// default, and `[network] brew` isn't `false`; otherwise none. With
+/// `network.default = "allow"` every host is reachable already.
+fn brew_hosts_for(manifest: &Manifest, brew_prefix: Option<&str>) -> Vec<String> {
+    let deny = matches!(
+        manifest.network.default,
+        crate::config::NetworkDefault::Deny
+    );
+    if brew_prefix.is_some() && manifest.network.brew && deny {
+        crate::brew_prefix::HOSTS
+            .iter()
+            .map(|h| (*h).to_owned())
+            .collect()
+    } else {
+        Vec::new()
+    }
+}
+
+/// [`brew_prefix_for`] under any parent directory, for tests.
+fn brew_prefix_at(
+    root: &Path,
+    project_root: &Path,
+    sandbox: &str,
+    recreate: bool,
+) -> Result<Option<String>, UpError> {
+    use crate::brew_prefix::{PrefixError, prepare, wipe};
+    match prepare(root, project_root, sandbox) {
+        Ok(path) => {
+            if recreate {
+                wipe(&path).map_err(|e| {
+                    UpError::Config(format!("brew prefix: emptying {}: {e}", path.display()))
+                })?;
+            }
+            Ok(Some(path.to_string_lossy().into_owned()))
+        }
         Err(PrefixError::RootMissing) => {
+            let root = root.display();
             eprintln!(
-                "devcroft: warning: brew prefix unavailable: {ROOT} does not exist \
+                "devcroft: warning: brew prefix unavailable: {root} does not exist \
                  (fallback: no prefix is granted; create it once with \
-                 `sudo mkdir {ROOT} && sudo chown $USER {ROOT}`)"
+                 `sudo mkdir {root} && sudo chown $USER {root}`)"
             );
             Ok(None)
         }
@@ -1567,6 +1631,7 @@ fn up_process(
     tools: Option<(&'static str, &state::ToolsRecord)>,
     macos_sdk_grant: Option<&str>,
     brew_prefix: Option<&str>,
+    brew_hosts: &[String],
     exe: &Path,
     runtime_plan: &crate::runtime::RuntimePlan,
     prepared: Option<&PreparedAgent>,
@@ -1851,7 +1916,8 @@ fn up_process(
     let compiled = match brew_prefix {
         Some(prefix) => compiled.with_brew_prefix(prefix),
         None => compiled,
-    };
+    }
+    .with_brew_hosts(brew_hosts);
 
     // Who the sandbox's user is, in its view (`fleet::mount::Identity`):
     // only where there is a view, and only for the paths no grant covers.
@@ -1927,6 +1993,21 @@ fn up_process(
     // a hook query the daemon (measured 2026-11-05).
     refuse_package_manager_authority(&mount_grants)?;
 
+    // The brew prefix's `bin` and `sbin` (`add-brew-package-layer` D7).
+    let personal_path: Vec<PathBuf> = brew_prefix
+        .map(|p| vec![Path::new(p).join("bin"), Path::new(p).join("sbin")])
+        .unwrap_or_default();
+    if brew_prefix.is_some() {
+        warn_if_project_exports_brew(
+            project_path(
+                &resolution.env,
+                &resolution.unset,
+                tools.map(|(_, record)| record.path_entries.as_slice()),
+                manifest,
+            )
+            .as_deref(),
+        );
+    }
     // The sandbox's one `PATH` (`add-own-userland` D3), computed here so the
     // base-runtime record below and the keeper's environment further down
     // are the same value.
@@ -1940,6 +2021,7 @@ fn up_process(
                 manifest,
             )
             .as_deref(),
+            &personal_path,
             shell.path.parent(),
             Some(&runtime_dir),
             &roots,
@@ -2218,6 +2300,16 @@ fn up_process(
     // (`sandbox_path`). One value, so the record cannot disagree with it.
     unset.retain(|k| k != "PATH");
     env.insert("PATH".to_string(), sandbox_path_value.clone());
+    // The brew applet finds its prefix here (`add-brew-package-layer`); the
+    // variable is Homebrew's own, which bottles' scripts also read.
+    if let Some(prefix) = brew_prefix {
+        unset.retain(|k| k != "HOMEBREW_PREFIX");
+        env.insert("HOMEBREW_PREFIX".to_owned(), prefix.to_owned());
+        // So `brew` can say why its hosts are unreachable (task 4.7).
+        if !manifest.network.brew {
+            env.insert("DEVCROFT_BREW_NETWORK".to_owned(), "off".to_owned());
+        }
+    }
     // One answer for whoever asks by variable, by uid or by `HOME`.
     for key in ["USER", "LOGNAME"] {
         unset.retain(|k| k != key);
@@ -2939,6 +3031,33 @@ pub(crate) fn project_path(
     }
 }
 
+/// One warning when the project environment provides its own `brew`: it
+/// comes first in `PATH`, so a session's `brew` reaches the project's, not
+/// devcroft's (`add-brew-package-layer` D7). devcroft never shadows it.
+fn warn_if_project_exports_brew(project: Option<&str>) {
+    if let Some(found) = project_brew(project) {
+        eprintln!(
+            "devcroft: warning: the project environment provides its own brew ({}); \
+             a session's `brew` runs it, not devcroft's (fallback: devcroft's brew \
+             stays at its runtime path)",
+            found.display()
+        );
+    }
+}
+
+/// The first `brew` executable in the project's `PATH` entries.
+fn project_brew(project: Option<&str>) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    project
+        .unwrap_or_default()
+        .split(':')
+        .filter(|e| !e.is_empty())
+        .map(|e| Path::new(e).join("brew"))
+        .find(|c| {
+            std::fs::metadata(c).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
+}
+
 /// The sandbox's `PATH` (`add-own-userland` D3): the project's entries the
 /// sandbox can reach, then the resolved shell's directory, then devcroft's
 /// runtime, then nothing.
@@ -2956,8 +3075,15 @@ pub(crate) fn project_path(
 /// `sh`, then devcroft's shell, then devcroft's utilities is the order a
 /// lookup meets them, and a project that declares its own coreutils keeps
 /// them.
+///
+/// `personal` is the brew prefix's `bin` and `sbin` (`add-brew-package-layer`
+/// D7): after the project's entries, so the project environment wins, and
+/// before the shell's. They're granted by `brew:prefix`, so they need no
+/// reachability check, and they exist from `up` so later installs appear in
+/// running sessions.
 pub(crate) fn sandbox_path(
     project: Option<&str>,
+    personal: &[PathBuf],
     shell_dir: Option<&Path>,
     runtime_dir: Option<&Path>,
     grants: &[PathBuf],
@@ -2975,6 +3101,13 @@ pub(crate) fn sandbox_path(
         }
         if reachable(Path::new(entry)) {
             out.push(entry.to_owned());
+        }
+    }
+    for dir in personal {
+        if let Some(dir) = dir.to_str()
+            && !out.iter().any(|e| e == dir)
+        {
+            out.push(dir.to_owned());
         }
     }
     for dir in [shell_dir, runtime_dir].into_iter().flatten() {
@@ -4168,6 +4301,110 @@ pub(crate) fn pass_fds(cmd: &mut Command, fds: &[RawFd]) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn brew_hosts_need_a_prefix_a_deny_default_and_no_opt_out() {
+        let mut m: crate::config::Manifest =
+            crate::config::parse("[sandbox]\nname = \"p\"\n").unwrap().0;
+        assert_eq!(super::brew_hosts_for(&m, Some("/opt/zb/abcd")).len(), 3);
+        assert!(super::brew_hosts_for(&m, None).is_empty());
+        m.network.brew = false;
+        assert!(super::brew_hosts_for(&m, Some("/opt/zb/abcd")).is_empty());
+        m.network.brew = true;
+        m.network.default = crate::config::NetworkDefault::Allow;
+        assert!(super::brew_hosts_for(&m, Some("/opt/zb/abcd")).is_empty());
+    }
+
+    #[test]
+    fn brew_prefix_path_sits_between_project_and_shell() {
+        use std::path::{Path, PathBuf};
+        let dir = std::env::temp_dir().join(format!("dc-up-path-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let project_bin = dir.join("proj/bin");
+        std::fs::create_dir_all(&project_bin).unwrap();
+        let personal = vec![
+            PathBuf::from("/opt/zb/abcd/bin"),
+            PathBuf::from("/opt/zb/abcd/sbin"),
+        ];
+        let path = super::sandbox_path(
+            Some(project_bin.to_str().unwrap()),
+            &personal,
+            Some(Path::new("/shell")),
+            Some(Path::new("/runtime")),
+            std::slice::from_ref(&dir),
+        );
+        assert_eq!(
+            path,
+            format!(
+                "{}:/opt/zb/abcd/bin:/opt/zb/abcd/sbin:/shell:/runtime",
+                project_bin.display()
+            )
+        );
+        // Without a prefix, nothing between the project and the shell.
+        let path = super::sandbox_path(
+            Some(project_bin.to_str().unwrap()),
+            &[],
+            Some(Path::new("/shell")),
+            Some(Path::new("/runtime")),
+            std::slice::from_ref(&dir),
+        );
+        assert_eq!(path, format!("{}:/shell:/runtime", project_bin.display()));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn project_brew_is_found_only_when_executable() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("dc-up-pbrew-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let entries = format!("/nonexistent:{}", dir.display());
+        assert_eq!(super::project_brew(Some(&entries)), None);
+        let brew = dir.join("brew");
+        std::fs::write(&brew, b"#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&brew, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert_eq!(super::project_brew(Some(&entries)), None);
+        std::fs::set_permissions(&brew, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(super::project_brew(Some(&entries)), Some(brew));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn brew_prefix_survives_up_and_is_emptied_by_recreate() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("dc-up-brew-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let project = std::path::Path::new("/proj");
+
+        let prefix = super::brew_prefix_at(&root, project, "s", false)
+            .unwrap()
+            .map(std::path::PathBuf::from)
+            .unwrap();
+        std::fs::write(prefix.join("marker"), b"").unwrap();
+
+        // `down` then `up`: same prefix, marker kept.
+        let again = super::brew_prefix_at(&root, project, "s", false).unwrap();
+        assert_eq!(again.as_deref(), prefix.to_str());
+        assert!(prefix.join("marker").exists());
+
+        // `up --recreate`: same prefix, emptied, still owned.
+        super::brew_prefix_at(&root, project, "s", true).unwrap();
+        assert!(!prefix.join("marker").exists());
+        assert!(crate::brew_prefix::owned_by(&prefix, project, "s"));
+
+        // Another sandbox's prefix is untouched by this one's recreate.
+        let other = super::brew_prefix_at(&root, project, "t", false)
+            .unwrap()
+            .map(std::path::PathBuf::from)
+            .unwrap();
+        std::fs::write(other.join("marker"), b"").unwrap();
+        super::brew_prefix_at(&root, project, "s", true).unwrap();
+        assert!(other.join("marker").exists());
+
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     /// Only what the script added, and only what the policy refuses: a
     /// provider's `PATH` that already ends in the host's `/usr/bin` (flox's,
     /// nix's) is not the script's news, and the project is granted.

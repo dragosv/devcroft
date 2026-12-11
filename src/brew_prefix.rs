@@ -15,8 +15,9 @@
 //! The owner creates `/opt/zb` once (`sudo mkdir /opt/zb && sudo chown
 //! $USER /opt/zb`). Without it, `up` prints one warning and grants nothing.
 //!
-//! Not settled here: wiping the prefix on recreate or
-//! `rm`, reserving the id across generations, network, and the applet.
+//! zerobrew's own state (database, cache, locks) lives in
+//! `<prefix>/.zerobrew`, inside the same grant, so [`wipe`] and [`remove`]
+//! take the whole layer with them (`add-brew-package-layer` D3).
 
 use std::path::{Path, PathBuf};
 
@@ -25,6 +26,123 @@ pub const ROOT: &str = "/opt/zb";
 
 /// The file inside a prefix naming the sandbox that owns it.
 pub const OWNER_FILE: &str = ".devcroft-sandbox";
+
+/// The hosts brew needs, measured on 2026-12-11 (`add-brew-package-layer`
+/// task 4.4): the formula API, the bottle registry, and the host `ghcr.io`
+/// redirects blob downloads to. Without the third, a bottle download fails
+/// after the registry's redirect. Allowed by default in a sandbox with a
+/// prefix, with origin `brew:network` (D8). Exact names, no wildcard.
+pub const HOSTS: &[&str] = &[
+    "formulae.brew.sh",
+    "ghcr.io",
+    "pkg-containers.githubusercontent.com",
+];
+
+/// zerobrew's root inside a prefix: its database, cache and locks.
+pub const ZEROBREW_DIR: &str = ".zerobrew";
+
+/// zerobrew's root for `prefix`.
+pub fn zerobrew_root(prefix: &Path) -> PathBuf {
+    prefix.join(ZEROBREW_DIR)
+}
+
+/// Whether `prefix`'s owner file names this sandbox. False when the file is
+/// missing, unreadable or names another sandbox.
+pub fn owned_by(prefix: &Path, project_root: &Path, sandbox: &str) -> bool {
+    std::fs::read_to_string(prefix.join(OWNER_FILE))
+        .is_ok_and(|have| have == owner_record(project_root, sandbox))
+}
+
+/// Empty `prefix`, keeping its owner file: what `up --recreate` does, so the
+/// new generation starts with no formulae and the same id stays reserved.
+/// Never follows a link: a link is removed, not its target. Directories a
+/// bottle shipped without write permission are made writable first.
+pub fn wipe(prefix: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(prefix)? {
+        let entry = entry?;
+        if entry.file_name() == OWNER_FILE {
+            continue;
+        }
+        remove_tree(&entry.path())?;
+    }
+    Ok(())
+}
+
+/// Prefixes under `root` whose owner file names a sandbox `exists` says is
+/// gone (`doctor`). A directory with no readable owner file is listed too,
+/// with an empty name. Returns `(prefix, project root, sandbox name)`.
+pub fn orphans(
+    root: &Path,
+    exists: impl Fn(&Path, &str) -> bool,
+) -> Vec<(PathBuf, String, String)> {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        let record = std::fs::read_to_string(path.join(OWNER_FILE)).unwrap_or_default();
+        let mut lines = record.lines();
+        let (project, name) = (lines.next().unwrap_or(""), lines.next().unwrap_or(""));
+        if name.is_empty() || !exists(Path::new(project), name) {
+            out.push((path, project.to_owned(), name.to_owned()));
+        }
+    }
+    out.sort();
+    out
+}
+
+/// The kegs in `prefix`'s `Cellar`, as `(formula, version)` from the
+/// directory names alone, sorted: what `status` shows. Never reads
+/// zerobrew's database, which the session can write, and never follows a
+/// link.
+pub fn installed(prefix: &Path) -> Vec<(String, String)> {
+    let dirs = |p: &Path| -> Vec<String> {
+        std::fs::read_dir(p)
+            .map(|rd| {
+                rd.flatten()
+                    .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+                    .map(|e| e.file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    let cellar = prefix.join("Cellar");
+    let mut out: Vec<(String, String)> = dirs(&cellar)
+        .into_iter()
+        .flat_map(|name| {
+            dirs(&cellar.join(&name))
+                .into_iter()
+                .map(move |version| (name.clone(), version))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// Delete `prefix` whole, owner file included: what `rm` does.
+pub fn remove(prefix: &Path) -> std::io::Result<()> {
+    remove_tree(prefix)
+}
+
+fn remove_tree(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = std::fs::symlink_metadata(path)?;
+    if !meta.is_dir() {
+        return std::fs::remove_file(path);
+    }
+    let mode = meta.permissions().mode();
+    if mode & 0o700 != 0o700 {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode | 0o700))?;
+    }
+    for entry in std::fs::read_dir(path)? {
+        remove_tree(&entry?.path())?;
+    }
+    std::fs::remove_dir(path)
+}
 
 /// Four characters from `[a-z2-7]`, derived from the project root and
 /// sandbox name: stable across `up`, distinct between sandboxes with
@@ -254,6 +372,77 @@ mod tests {
         std::os::unix::fs::symlink(&target, r.path().join(id(Path::new("/p"), "s"))).unwrap();
         let err = prepare(r.path(), Path::new("/p"), "s").unwrap_err();
         assert!(matches!(err, PrefixError::Refused(m) if m.contains("symlink")));
+    }
+
+    #[test]
+    fn wipe_keeps_owner_and_removes_the_rest() {
+        let r = root();
+        let p = prepare(r.path(), Path::new("/p"), "s").unwrap();
+        let keg = p.join("Cellar/jq/1.8.2/bin");
+        std::fs::create_dir_all(&keg).unwrap();
+        std::fs::write(keg.join("jq"), b"x").unwrap();
+        std::fs::set_permissions(keg.join("jq"), std::fs::Permissions::from_mode(0o444)).unwrap();
+        std::fs::set_permissions(&keg, std::fs::Permissions::from_mode(0o555)).unwrap();
+        std::fs::create_dir_all(p.join("bin")).unwrap();
+        std::os::unix::fs::symlink(keg.join("jq"), p.join("bin/jq")).unwrap();
+        // A link out of the prefix: removed, its target untouched.
+        let outside = r.path().join("outside");
+        std::fs::write(&outside, b"keep").unwrap();
+        std::os::unix::fs::symlink(&outside, p.join("escape")).unwrap();
+        std::fs::create_dir_all(zerobrew_root(&p).join("db")).unwrap();
+
+        wipe(&p).unwrap();
+
+        let left: Vec<_> = std::fs::read_dir(&p)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(left, vec![std::ffi::OsString::from(OWNER_FILE)]);
+        assert_eq!(std::fs::read(&outside).unwrap(), b"keep");
+        assert!(owned_by(&p, Path::new("/p"), "s"));
+        // Reusable after the wipe.
+        assert_eq!(prepare(r.path(), Path::new("/p"), "s").unwrap(), p);
+    }
+
+    #[test]
+    fn orphans_lists_prefixes_of_missing_sandboxes() {
+        let r = root();
+        let live = prepare(r.path(), Path::new("/p"), "live").unwrap();
+        let gone = prepare(r.path(), Path::new("/p"), "gone").unwrap();
+        std::fs::create_dir(r.path().join("stray")).unwrap();
+        let found = orphans(r.path(), |project, name| {
+            project == Path::new("/p") && name == "live"
+        });
+        let paths: Vec<_> = found.iter().map(|(p, _, _)| p.clone()).collect();
+        assert!(paths.contains(&gone));
+        assert!(paths.contains(&r.path().join("stray")));
+        assert!(!paths.contains(&live));
+    }
+
+    #[test]
+    fn installed_reads_cellar_directories_only() {
+        let r = root();
+        let p = prepare(r.path(), Path::new("/p"), "s").unwrap();
+        std::fs::create_dir_all(p.join("Cellar/jq/1.8.2/bin")).unwrap();
+        std::fs::create_dir_all(p.join("Cellar/oniguruma/6.9.10")).unwrap();
+        std::fs::write(p.join("Cellar/stray"), b"").unwrap();
+        assert_eq!(
+            installed(&p),
+            vec![
+                ("jq".to_string(), "1.8.2".to_string()),
+                ("oniguruma".to_string(), "6.9.10".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn remove_deletes_the_prefix() {
+        let r = root();
+        let p = prepare(r.path(), Path::new("/p"), "s").unwrap();
+        std::fs::create_dir_all(p.join("lib")).unwrap();
+        remove(&p).unwrap();
+        assert!(!p.exists());
+        assert!(!owned_by(&p, Path::new("/p"), "s"));
     }
 
     #[test]

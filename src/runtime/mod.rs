@@ -231,6 +231,9 @@ pub fn materialize(artifact_dir: &std::path::Path, exe: &std::path::Path) -> std
         .iter()
         .map(|a| a.name)
         .chain([sh::NAME])
+        // The brew applet (`add-brew-package-layer`), research builds only.
+        // Not a new generation until the gate is removed (task 8.2).
+        .chain(cfg!(feature = "research-brew").then_some("brew"))
         .map(|name| (name.to_owned(), exe.to_path_buf()))
         .collect();
     owned_dir::sync_links(artifact_dir, DIR, &links)

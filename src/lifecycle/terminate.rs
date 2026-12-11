@@ -134,10 +134,9 @@ fn rm_at(paths: &StatePaths, sandbox_name: &str) -> Result<(), TerminateError> {
     // Read under the lock, before the state dir goes away: `meta.json` is
     // the only record of which project root this sandbox belongs to, and a
     // concurrent `up` cannot rewrite it while the lock is held.
-    let project_root = state::read_meta(&paths.meta)
-        .ok()
-        .flatten()
-        .map(|meta| meta.project_root);
+    let meta = state::read_meta(&paths.meta).ok().flatten();
+    let brew_prefix = meta.as_ref().and_then(|m| m.brew_prefix.clone());
+    let project_root = meta.map(|meta| meta.project_root);
     stop_if_running(paths)?;
     crate::runtime::local_temp::clean(&paths.root, true)?;
     match std::fs::remove_dir_all(&paths.root) {
@@ -145,12 +144,38 @@ fn rm_at(paths: &StatePaths, sandbox_name: &str) -> Result<(), TerminateError> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
+    if let (Some(prefix), Some(root)) = (&brew_prefix, &project_root) {
+        remove_brew_prefix(Path::new(prefix), Path::new(root), sandbox_name)?;
+    }
     if let Some(root) = project_root {
         remove_project_artifacts(&root, sandbox_name)?;
     }
     // Last, still held: the lock lives outside `root`, in the shared data
     // dir, so removing `root` never touched it.
     lock.remove();
+    Ok(())
+}
+
+/// The sandbox's brew prefix (`crate::brew_prefix`), deleted only when its
+/// owner file still names this sandbox. Otherwise it's left alone and
+/// reported: a prefix another sandbox has since claimed is not this one's to
+/// delete (`add-brew-package-layer`).
+fn remove_brew_prefix(
+    prefix: &Path,
+    project_root: &Path,
+    sandbox_name: &str,
+) -> Result<(), TerminateError> {
+    if !prefix.exists() {
+        return Ok(());
+    }
+    if crate::brew_prefix::owned_by(prefix, project_root, sandbox_name) {
+        crate::brew_prefix::remove(prefix)?;
+    } else {
+        eprintln!(
+            "devcroft: brew prefix {} was left in place: its owner file does not name sandbox '{sandbox_name}'",
+            prefix.display()
+        );
+    }
     Ok(())
 }
 
@@ -173,6 +198,32 @@ fn stop_if_running(paths: &StatePaths) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn rm_deletes_only_its_own_brew_prefix() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("dc-rm-brew-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let project = Path::new("/proj");
+        let a = crate::brew_prefix::prepare(&root, project, "a").unwrap();
+        let b = crate::brew_prefix::prepare(&root, project, "b").unwrap();
+        std::fs::create_dir_all(a.join("bin")).unwrap();
+        std::fs::create_dir_all(b.join("bin")).unwrap();
+
+        remove_brew_prefix(&a, project, "a").unwrap();
+        assert!(!a.exists());
+        assert!(b.join("bin").exists());
+
+        // A prefix whose owner file names another sandbox is left alone.
+        remove_brew_prefix(&b, project, "a").unwrap();
+        assert!(b.join("bin").exists());
+
+        // Already gone: nothing to do.
+        remove_brew_prefix(&a, project, "a").unwrap();
+        std::fs::remove_dir_all(&root).unwrap();
+    }
     use std::path::PathBuf;
 
     /// Short and hash-based, not `name` verbatim — see the identical

@@ -63,9 +63,15 @@ research-swift-provider = []
 # Off by default, research only: `up` grants the per-sandbox Homebrew prefix
 # `/opt/zb/<id>` read-write (`crate::brew_prefix`, origin `brew:prefix`) when
 # `/opt/zb` exists. No applet, network or lifecycle yet.
-research-brew = []
+research-brew = ["dep:zb_io", "dep:zb_core", "dep:xz2"]
 
 [dependencies]
+# research-brew only (`add-brew-package-layer` D10): pinned, never in a default build.
+zb_io = { git = "https://github.com/zerobrewhq/zerobrew", rev = "52094783e2cc45fc01a3bdcf417f7c4a28bf0813", optional = true }
+zb_core = { git = "https://github.com/zerobrewhq/zerobrew", rev = "52094783e2cc45fc01a3bdcf417f7c4a28bf0813", optional = true }
+# Not used directly: turns on liblzma's static build for zb_io's xz2, so the
+# brew applet never links the host's Homebrew liblzma, which a sandbox refuses.
+xz2 = { version = "0.1.7", features = ["static"], optional = true }
 base64 = "0.22.1"
 libc = "0.2.189"
 # Exact, not caret (`add-linux-agent-fleet` D10): nono is pre-1.0 and its
@@ -101,6 +107,9 @@ toml = "1.1.4"
 # packages already exist in the lockfile; object becomes a runtime dependency.
 toml_edit = { version = "0.25.13", default-features = false, features = ["parse", "display"] }
 sha2 = "0.11.0"
+# Already in the tree through nono-proxy and russh; the brew applet's signer
+# hashes SHA-1 CodeDirectories (`crate::brew::macho`).
+sha1 = "0.11.0"
 object = { version = "0.37.3", default-features = false, features = ["read", "std", "elf", "macho"] }
 # Rebuilt trust-store CA bundles (remove-manifest-filesystem D12); both are
 # already in Cargo.lock.

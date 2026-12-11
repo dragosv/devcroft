@@ -250,6 +250,10 @@ pub struct Network {
     /// declared port is granted like one in `ports`. A name the provider
     /// does not declare fails at start, rather than doing nothing.
     pub services: BTreeMap<String, ServicePort>,
+    /// Whether brew's pinned hosts are allowed by default in a sandbox with a
+    /// brew prefix (`add-brew-package-layer` D8, origin `brew:network`).
+    /// `false` only removes them; this key never adds a host.
+    pub brew: bool,
 }
 
 /// One service's entry in `network.services`.
@@ -281,6 +285,7 @@ impl Default for Network {
             ports: Vec::new(),
             loopback: NetworkLoopback::Declared,
             services: BTreeMap::new(),
+            brew: true,
         }
     }
 }
@@ -705,6 +710,18 @@ pub fn parse(text: &str) -> Result<(Manifest, Vec<Warning>), ConfigError> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn network_brew_defaults_true_and_is_a_strict_boolean() {
+        let base = "[sandbox]\nname = \"p\"\n";
+        assert!(parse(base).unwrap().0.network.brew);
+        let (m, _) = parse(&format!("{base}[network]\nbrew = false\n")).unwrap();
+        assert!(!m.network.brew);
+        // The key never adds a host.
+        assert!(m.network.allow.is_empty());
+        let err = parse(&format!("{base}[network]\nbrew = \"no\"\n")).unwrap_err();
+        assert!(err.to_string().contains("brew"), "{err}");
+    }
 
     #[test]
     fn removed_filesystem_section_is_refused_in_any_form() {

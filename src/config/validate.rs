@@ -20,7 +20,7 @@ const SECTIONS: &[(&str, &[&str])] = &[
     ("identity", &["user", "mode"]),
     (
         "network",
-        &["default", "allow", "ports", "loopback", "services"],
+        &["default", "allow", "ports", "loopback", "services", "brew"],
     ),
     ("ssh", &["forward_agent"]),
     ("hooks", &["post_create", "post_start"]),

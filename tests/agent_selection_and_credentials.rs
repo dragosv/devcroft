@@ -125,6 +125,7 @@ fn stub_meta(project_root: &Path, agent_state: AgentMetaState) -> Meta {
         local_temp: None,
         macos_sdk_grant: None,
         brew_prefix: None,
+        brew_hosts: Vec::new(),
     }
 }
 

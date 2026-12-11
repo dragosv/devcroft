@@ -228,6 +228,8 @@ pub fn prepare(
     let path = crate::lifecycle::up::sandbox_path(
         crate::lifecycle::up::project_path(&resolution.env, &resolution.unset, None, manifest)
             .as_deref(),
+        // A fleet agent has no brew prefix (`add-brew-package-layer` covers `up`).
+        &[],
         shell.path.parent(),
         Some(&runtime_dir),
         &roots,

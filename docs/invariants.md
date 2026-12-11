@@ -116,6 +116,7 @@ only `manifest:<key>`. devcroft writes the others:
 | `provider:<name>` | A grant the environment provider declares |
 | `host:macos-sdk` | An opt-in, read-only, non-executable macOS SDK directory resolved by devcroft itself (`[env.pixi] macos_sdk`) |
 | `brew:prefix` | Research only (`research-brew` feature, macOS): the sandbox's own Homebrew prefix `/opt/zb/<id>`, read-write, when `/opt/zb` exists |
+| `brew:network` | Research only (`research-brew` feature, macOS): brew's three pinned hosts (`formulae.brew.sh`, `ghcr.io`, `pkg-containers.githubusercontent.com`), allowed by default in a sandbox with a brew prefix under `network.default = "deny"`, unless the manifest sets `[network] brew = false` |
 | `baseline` | devcroft's fixed rules |
 | `allocated` | A port devcroft chose |
 | `trust-store` | The certificate-only CA bundle devcroft writes into the sandbox's artifact directory for the generation (never the host bundle file itself) |
@@ -300,7 +301,11 @@ comments:
   test" (version managers). The owner accepted a file-only workflow for 1.0
   (2026-11-27). `add-file-only-workflow` narrows this rule to "no
   non-reproducible execution" when it lands; until then the rule stands as
-  written.
+  written. `add-brew-package-layer` (accepted for 1.0 on 2026-12-11) adds
+  one personal layer per sandbox that isn't reproducible: Homebrew bottles
+  in the sandbox's own prefix. It's never a provider, isn't part of the
+  project environment's guarantee, is wiped on recreate, and every surface
+  that shows it labels it as personal.
 - **Services work for flox, devenv and devbox; nix has no service concept.**
   devbox's services come from generated per-plugin files with the plugin
   author's definitions, a choice the owner made against a stated objection

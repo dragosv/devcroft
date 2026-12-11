@@ -203,6 +203,10 @@ pub enum Origin {
     /// (`crate::brew_prefix`, research-only `research-brew` feature).
     /// Never from a manifest or a provider.
     BrewPrefix,
+    /// One of brew's pinned hosts (`crate::brew_prefix::HOSTS`), allowed by
+    /// default in a sandbox with a brew prefix unless the manifest sets
+    /// `[network] brew = false` (`add-brew-package-layer` D8).
+    BrewNetwork,
     /// A grant or host of the confined materialization context
     /// (`add-confined-materialization` C3): a host named by the lock
     /// (`materialization:<provider>`), or one a backend is measured to
@@ -245,6 +249,7 @@ impl<'de> serde::Deserialize<'de> for Origin {
             "credential:broker" => Ok(Origin::CredentialBroker),
             "host:macos-sdk" => Ok(Origin::HostMacosSdk),
             "brew:prefix" => Ok(Origin::BrewPrefix),
+            "brew:network" => Ok(Origin::BrewNetwork),
             t => match (
                 t.strip_prefix("manifest:"),
                 t.strip_prefix("provider:"),
@@ -298,6 +303,7 @@ impl std::fmt::Display for Origin {
             Origin::Agent(recipe) => write!(f, "agent:{recipe}"),
             Origin::HostMacosSdk => write!(f, "host:macos-sdk"),
             Origin::BrewPrefix => write!(f, "brew:prefix"),
+            Origin::BrewNetwork => write!(f, "brew:network"),
             Origin::Runtime(generation) => write!(f, "runtime:gen-{generation}"),
             Origin::Materialization {
                 provider,
@@ -1152,6 +1158,24 @@ impl CompiledPolicy {
                 Origin::CredentialBroker,
             )
         }));
+        self
+    }
+
+    /// Appends brew's hosts to `network_allow_domain` with origin
+    /// `brew:network` (`add-brew-package-layer` D8). `up` passes them only
+    /// for a sandbox with a prefix whose manifest keeps `[network] brew`.
+    pub fn with_brew_hosts(mut self, hosts: &[String]) -> Self {
+        for host in hosts {
+            let lower = host.to_ascii_lowercase();
+            if !self
+                .network_allow_domain
+                .iter()
+                .any(|d| d.value.eq_ignore_ascii_case(&lower) && d.origin == Origin::BrewNetwork)
+            {
+                self.network_allow_domain
+                    .push(AnnotatedValue::new(lower, Origin::BrewNetwork));
+            }
+        }
         self
     }
 

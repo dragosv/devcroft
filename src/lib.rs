@@ -28,6 +28,7 @@ pub mod agent_hook;
 pub mod agent_package;
 pub mod agent_qualification;
 pub mod backend_capabilities;
+pub mod brew;
 pub mod brew_prefix;
 pub mod config;
 pub mod exec;

@@ -260,8 +260,18 @@ pub fn dispatch_argv0() {
     // Only for the runtime's shell and applets, never devcroft's own
     // commands: a hardened process between this and its sandbox's library
     // (`redirect::restore`).
-    if shell || find(base).is_some() {
+    #[cfg(feature = "research-brew")]
+    let brew = crate::brew::applet::is_applet(base);
+    #[cfg(not(feature = "research-brew"))]
+    let brew = false;
+    if shell || brew || find(base).is_some() {
         super::redirect::restore();
+    }
+    #[cfg(feature = "research-brew")]
+    if brew && let Some(code) = crate::brew::applet::dispatch(base) {
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        std::process::exit(code);
     }
     // A login shell's `argv[0]` is `-sh`.
     if shell {

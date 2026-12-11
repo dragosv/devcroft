@@ -1814,6 +1814,33 @@ fn doctor_service_supervisor() {
     );
 }
 
+/// Brew prefixes whose sandbox is gone (`add-brew-package-layer` 3.6): a
+/// prefix outlives its sandbox when the state was deleted by hand. Only in a
+/// build with `research-brew`, on macOS.
+fn doctor_brew_prefixes() {
+    if !(cfg!(feature = "research-brew") && cfg!(target_os = "macos")) {
+        return;
+    }
+    let root = std::path::Path::new(devcroft::brew_prefix::ROOT);
+    let exists = |project: &std::path::Path, name: &str| {
+        devcroft::lifecycle::StatePaths::new(name)
+            .ok()
+            .and_then(|paths| devcroft::lifecycle::read_meta(&paths.meta).ok().flatten())
+            .is_some_and(|meta| std::path::Path::new(&meta.project_root) == project)
+    };
+    for (prefix, project, name) in devcroft::brew_prefix::orphans(root, exists) {
+        let owner = if name.is_empty() {
+            "no owner file".to_owned()
+        } else {
+            format!("sandbox '{name}' of {project}, which no longer exists")
+        };
+        println!(
+            "[WARN] brew prefix {}: {owner}; delete it if nothing uses it",
+            prefix.display()
+        );
+    }
+}
+
 fn doctor_listening_sockets() {
     match probe_listening_socket() {
         Some(true) => println!(
@@ -1877,6 +1904,7 @@ fn cli_doctor() -> i32 {
     doctor_ssh_config();
     doctor_manifest_degradation();
     doctor_service_supervisor();
+    doctor_brew_prefixes();
     println!();
     doctor_backend_capabilities();
     println!();
@@ -3240,6 +3268,7 @@ fn cli_status(args: &[String]) -> i32 {
             }
             print_agent_status(&manifest, &cwd, &project_root, &manifest_sandbox_name);
             print_tools_status(&manifest);
+            print_brew_status(&manifest);
             print_pins(&manifest, &cwd, "", ": pin: ");
             0
         }
@@ -3424,6 +3453,35 @@ fn print_tools_status(manifest: &devcroft::config::Manifest) {
             }
         }
         Err(e) => println!("tools: unknown — {e}"),
+    }
+}
+
+/// The brew layer in `status` (`add-brew-package-layer` task 4.10): the
+/// prefix and the formulae in it, labeled as personal and not restored on
+/// recreate. Names come from directory names the session can create, so
+/// they are escaped. Nothing for a sandbox without a prefix.
+fn print_brew_status(manifest: &devcroft::config::Manifest) {
+    let Some(prefix) = devcroft::lifecycle::StatePaths::new(&manifest.sandbox.name)
+        .ok()
+        .and_then(|paths| devcroft::lifecycle::read_meta(&paths.meta).ok().flatten())
+        .and_then(|meta| meta.brew_prefix)
+    else {
+        return;
+    };
+    let kegs = devcroft::brew_prefix::installed(std::path::Path::new(&prefix));
+    println!(
+        "brew: personal layer at {prefix}, not part of the project environment and not \
+         restored by `devcroft up --recreate`"
+    );
+    if kegs.is_empty() {
+        println!("brew: nothing installed");
+    }
+    for (name, version) in kegs {
+        println!(
+            "brew: {} {} (installed by: unknown)",
+            devcroft::fleet::report::escape(&name),
+            devcroft::fleet::report::escape(&version)
+        );
     }
 }
 
@@ -4744,6 +4802,7 @@ fn compile_with_provider_grants(
         Some(prefix) => compiled.with_brew_prefix(prefix.clone()),
         None => compiled,
     };
+    let compiled = compiled.with_brew_hosts(&meta.brew_hosts);
     let compiled = match &meta.local_temp {
         Some(temp) => compiled.with_local_temp(std::path::Path::new(temp)),
         None => compiled,
