@@ -43,9 +43,10 @@ without weakening the boundary.
   which this change amends by an explicit task.
 - **Lifecycle.** `down` and `up` keep the prefix. `up --recreate` and `rm`
   wipe it, because the layer is per sandbox and isn't restorable from a lock.
-- **Network.** `brew` adds no egress of its own. Its hosts must be allowed by
-  the manifest's `[network]`. Without them, `brew install` fails and names the
-  hosts.
+- **Network.** In a sandbox with a prefix, brew's hosts (an exact, measured
+  list) are allowed by default with the new origin `brew:network`, so
+  `brew install` works in a project that denies everything else. A project
+  opts out with the new manifest key `[network] brew = false`.
 - **`status`, `why` and `policy --render`.** They show the prefix, its origin
   and the installed formulae, marked as a non-reproducible personal layer.
 - **Framing and documentation.** The change amends the non-goal "no
@@ -70,7 +71,8 @@ without weakening the boundary.
      ADDED requirements against those capabilities, plus one explicit task
      that amends remove-tooling-layer's PATH requirement. -->
 - `policy`: The origin `brew:prefix`, a read-write grant that also allows exec,
-  and when it's compiled.
+  and when it's compiled. The origin `brew:network` for brew's hosts.
+- `config`: The manifest key `[network] brew` (boolean, default `true`).
 - `lifecycle`: The prefix is created at `up`, kept across `down` and `up`, and
   wiped on `up --recreate` and `rm`. It also sets the prefix's place in
   `PATH`.

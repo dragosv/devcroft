@@ -123,13 +123,21 @@ rollback SHALL hold one lock per prefix, from planning to the last write.
 - **THEN** one waits for the other
 - **AND** both installs are complete and verified afterwards
 
-### Requirement: brew adds no egress of its own
-The applet SHALL use the session's network policy unchanged. If a host it
-needs isn't allowed, `brew install` SHALL exit 3, name the missing hosts, and
-name the `[network] allow` entry to add.
+### Requirement: brew works in a project that denies other hosts
+In a sandbox with a prefix and without `[network] brew = false`, `brew install`
+SHALL reach its hosts through the session's egress proxy, even when the
+manifest has `network.default = "deny"` and lists none of them. When the
+project has set `[network] brew = false`, `brew install` SHALL exit 3, say
+that the project turned brew's network off, name the key, and leave the
+prefix unchanged.
 
-#### Scenario: Offline project
-- **WHEN** the manifest has `network.default = "deny"` with no Homebrew hosts
-  and the session runs `brew install jq`
-- **THEN** the command exits 3 and names `formulae.brew.sh`
+#### Scenario: Deny-default project
+- **WHEN** the manifest has `network.default = "deny"` and an `allow` list
+  without Homebrew hosts, and the session runs `brew install jq`
+- **THEN** the command exits 0 and `jq` runs
+
+#### Scenario: Project that opted out
+- **WHEN** the manifest sets `[network] brew = false` and the session runs
+  `brew install jq`
+- **THEN** the command exits 3 and names `network.brew`
 - **AND** the prefix is unchanged

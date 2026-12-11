@@ -39,3 +39,30 @@ reason and the fallback, and SHALL grant nothing.
 - **WHEN** the parent directory does not exist and the user runs `devcroft up`
 - **THEN** `up` succeeds with one warning naming the brew prefix
 - **AND** `policy --render` shows no `brew:prefix` grant
+
+### Requirement: brew's hosts are allowed with their own origin
+In a sandbox with a brew prefix, unless the manifest sets
+`[network] brew = false`, the compiled policy SHALL add exactly brew's
+pinned host list to the domain allowlist, each host with origin
+`brew:network`. It SHALL add no wildcard and no other host. `policy --render`
+SHALL list each host with that origin. `why --host` for one of them SHALL
+name `brew:network`, unless the manifest also allows that host, in which case
+it SHALL name both origins. Without a prefix, or with `brew = false`, the
+policy SHALL contain no `brew:network` rule.
+
+#### Scenario: Deny-default project with a prefix
+- **WHEN** the manifest has `network.default = "deny"` and the sandbox has a
+  prefix
+- **THEN** `policy --render` lists `formulae.brew.sh` and `ghcr.io` with origin
+  `brew:network`
+- **AND** a session's request to a host on neither list is still refused
+
+#### Scenario: Explained by why
+- **WHEN** the user runs `devcroft why --host ghcr.io` in that sandbox
+- **THEN** the answer is "allowed" with origin `brew:network`
+
+#### Scenario: Opted out
+- **WHEN** the manifest sets `[network] brew = false`
+- **THEN** `policy --render` contains no `brew:network` rule
+- **AND** a session's request to `ghcr.io` is refused, unless the manifest
+  allows it itself

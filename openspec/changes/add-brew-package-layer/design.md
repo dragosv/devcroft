@@ -186,17 +186,41 @@ devcroft's runtime" is amended by an explicit task in this change.
 applet stays reachable at its runtime path. devcroft doesn't shadow the
 project.
 
-### D8. Network: no egress of its own
-`brew` uses the session's network policy as is. Its hosts
-(`formulae.brew.sh`, `ghcr.io`, and the blob host behind `ghcr.io`'s redirect)
-must be in the manifest's `[network] allow`. If they aren't, `brew install`
-fails with exit 3, names the missing hosts, and names the manifest line to
-add. The exact host set is measured in a task.
+### D8. Network: brew's hosts are allowed by default, with their own origin
+In a sandbox that has a prefix, devcroft adds brew's hosts to the session's
+domain allowlist with origin `brew:network`. The hosts are an exact list
+(`formulae.brew.sh`, `ghcr.io`, and the blob host behind `ghcr.io`'s
+redirect, `pkg-containers.githubusercontent.com`), measured and pinned by a
+task, with no wildcard. The project can opt out with `[network] brew = false`.
+A missing install fails, so `brew install` still works in a project that
+denies everything else.
 
-*Alternative:* a user-configuration field with its own origin. Rejected for
-now: it would be a new authority that every session process, including an
-agent, receives. The broker isn't a precedent, because a broker grants no
-egress of its own.
+- **Visibility:** `policy --render` lists each host with origin
+  `brew:network`. `why --host ghcr.io` names that origin, not the manifest.
+- **Only with a prefix:** without `/opt/zb`, or with `brew = false`, nothing
+  is added. With `brew = false`, `brew install` exits 3, says the project
+  turned brew's network off, and names the key.
+- **Scope:** every process in the session, including an agent, can reach these
+  hosts. Scoping them to the applet isn't possible:
+  - the proxy sees only the host name, and limiting it to
+    `ghcr.io/v2/homebrew/` would need TLS interception, which stays off;
+  - the applet runs with the session's authority, so any credential reserved
+    for it would be readable by the rest of the session.
+- **What it opens:** `formulae.brew.sh` and the blob host serve static files
+  for download. `ghcr.io` also accepts pushes, which is a write channel, but
+  it needs a GitHub token with write access to packages. Under the
+  accident-protection threat model that's an accepted, documented risk
+  (`docs/threat-model.md`).
+- **Where the key lives:** the opt-out belongs in the manifest, because the
+  network policy is the project's. The project's author knows whether the
+  sandbox must stay offline.
+
+*Alternatives:*
+- No egress of its own, with the hosts listed in the manifest. That's the
+  safest option, but `brew install` would fail in most projects until someone
+  edits the manifest, which defeats a familiar, personal layer.
+- A user-configuration field. It's rejected because it would let the user
+  widen a project's network policy without the project's say.
 
 ### D9. Who installs
 Every process in the session can run `brew`, including an agent. That's the
@@ -246,9 +270,10 @@ familiarity 1.0 is meant to have.
 - **[Every sandbox downloads separately]** → Accepted for this change. A
   shared, content-addressed blob cache is a follow-up with its own isolation
   review.
-- **[Allowing `ghcr.io` opens it to any OCI pull from the session]** →
-  Documented in `docs/threat-model.md`. The manifest's author opts in
-  explicitly.
+- **[`ghcr.io` is allowed by default: any OCI pull, and a push with a
+  token, from any process in the session]** → Its own origin, visible in
+  `policy --render` and `why --host`. An opt-out with `[network] brew = false`.
+  Documented in `docs/threat-model.md`.
 - **[A prefix left behind after the sandbox's state was deleted by hand]** →
   The owner file still names it. `up` refuses a mismatch, and `doctor` lists
   prefixes with no sandbox.
