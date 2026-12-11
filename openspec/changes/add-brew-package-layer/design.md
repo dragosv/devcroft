@@ -298,4 +298,6 @@ familiarity 1.0 is meant to have.
   loader grant (D3).
 - **Post-install failures other than `ca-certificates`:** roll back or keep as
   "incomplete". D5 chooses rollback; revisit if a common formula fails its
-  post-install harmlessly.
+  post-install harmlessly. **Kept for now (owner, 2026-12-11):** in the 6.2
+  sample only postgresql@17 failed this way (zerobrew doesn't support
+  `init_data_dir`), and it isn't needed yet, so it stays refused.
