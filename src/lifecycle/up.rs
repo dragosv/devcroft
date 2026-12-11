@@ -2637,6 +2637,9 @@ fn up_process(
         overlay.unset.retain(|v| !protected_broker_vars.contains(v));
     }
 
+    // What the prefix held before the keeper and its hooks ran: the
+    // baseline a hook's claim is checked against (task 4.11).
+    let brew_before = brew_prefix.map(|p| crate::brew_prefix::installed(Path::new(p)));
     let keeper_pid = spawn_keeper(
         exe,
         &listener,
@@ -2687,6 +2690,26 @@ fn up_process(
             e.to_string()
         })
     })?;
+    // Responsive means its hooks ran. Record what they installed into the
+    // brew prefix, in the state directory the sandbox can't reach (task
+    // 4.11, design D9). A failure here loses the attribution only: `status`
+    // then shows "unknown", which is the truth it can prove.
+    if let (Some(prefix), Some(before)) = (brew_prefix, brew_before.as_deref()) {
+        let log = std::fs::read_to_string(&paths.log).unwrap_or_default();
+        let now = crate::brew_prefix::installed(Path::new(prefix));
+        let by_hook =
+            crate::brew_prefix::attribute(&crate::brew_prefix::hook_claim(&log), before, &now);
+        if let Err(e) = crate::brew_prefix::update_hook_record(
+            &paths.root.join(crate::brew_prefix::HOOK_RECORD),
+            &by_hook,
+            &now,
+        ) {
+            eprintln!(
+                "devcroft: warning: brew: couldn't record which formulae the hooks installed \
+                 ({e}); `status` shows their origin as unknown"
+            );
+        }
+    }
     // Responsive means its hooks succeeded: `post_create` is done.
     if post_create_handed && let Some(mut meta) = state::read_meta(&paths.meta)? {
         meta.post_create_pending = false;

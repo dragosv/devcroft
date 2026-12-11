@@ -3459,7 +3459,9 @@ fn print_tools_status(manifest: &devcroft::config::Manifest) {
 /// The brew layer in `status` (`add-brew-package-layer` task 4.10): the
 /// prefix and the formulae in it, labeled as personal and not restored on
 /// recreate. Names come from directory names the session can create, so
-/// they are escaped. Nothing for a sandbox without a prefix.
+/// they are escaped. The origin is "a lifecycle hook" only for kegs `up`
+/// recorded in the state directory (task 4.11), else "unknown". Nothing for
+/// a sandbox without a prefix.
 fn print_brew_status(manifest: &devcroft::config::Manifest) {
     let Some(prefix) = devcroft::lifecycle::StatePaths::new(&manifest.sandbox.name)
         .ok()
@@ -3469,6 +3471,13 @@ fn print_brew_status(manifest: &devcroft::config::Manifest) {
         return;
     };
     let kegs = devcroft::brew_prefix::installed(std::path::Path::new(&prefix));
+    let by_hook = devcroft::lifecycle::StatePaths::new(&manifest.sandbox.name)
+        .map(|paths| {
+            devcroft::brew_prefix::read_hook_record(
+                &paths.root.join(devcroft::brew_prefix::HOOK_RECORD),
+            )
+        })
+        .unwrap_or_default();
     println!(
         "brew: personal layer at {prefix}, not part of the project environment and not \
          restored by `devcroft up --recreate`"
@@ -3476,11 +3485,16 @@ fn print_brew_status(manifest: &devcroft::config::Manifest) {
     if kegs.is_empty() {
         println!("brew: nothing installed");
     }
-    for (name, version) in kegs {
+    for keg in kegs {
+        let origin = if by_hook.contains(&keg) {
+            "a lifecycle hook"
+        } else {
+            "unknown"
+        };
         println!(
-            "brew: {} {} (installed by: unknown)",
-            devcroft::fleet::report::escape(&name),
-            devcroft::fleet::report::escape(&version)
+            "brew: {} {} (installed by: {origin})",
+            devcroft::fleet::report::escape(&keg.0),
+            devcroft::fleet::report::escape(&keg.1)
         );
     }
 }
@@ -6827,6 +6841,14 @@ fn keeper_main(fd: RawFd, ssh_fd: RawFd) -> ! {
     // A failure exits before any service starts, so the sandbox does not
     // come up half-provisioned; `up` reports it by reading the line
     // below out of this process's log.
+    // The brew prefix before and after the hooks: what appeared in between
+    // was installed by a hook, since no session or service exists yet (task
+    // 4.11). `up` sets `HOMEBREW_PREFIX` when the sandbox has a prefix; a
+    // provider's own value is ignored.
+    let brew_prefix = std::env::var_os("HOMEBREW_PREFIX")
+        .map(std::path::PathBuf::from)
+        .filter(|p| devcroft::brew_prefix::is_sandbox_prefix(p));
+    let brew_before = brew_prefix.as_deref().map(devcroft::brew_prefix::installed);
     if let Err(e) = run_keeper_hooks(
         &LocalSessionBackend,
         sandbox_home.as_deref(),
@@ -6838,6 +6860,16 @@ fn keeper_main(fd: RawFd, ssh_fd: RawFd) -> ! {
             devcroft::lifecycle::hooks::KEEPER_HOOK_FAILURE_PREFIX
         );
         std::process::exit(1);
+    }
+    if let (Some(prefix), Some(before)) = (brew_prefix.as_deref(), brew_before.as_deref()) {
+        let added =
+            devcroft::brew_prefix::new_kegs(before, &devcroft::brew_prefix::installed(prefix));
+        if !added.is_empty()
+            && let Ok(json) = serde_json::to_string(&added)
+        {
+            println!("{}{json}", devcroft::brew_prefix::HOOK_INSTALLS_LINE);
+            let _ = std::io::Write::flush(&mut std::io::stdout());
+        }
     }
 
     start_services_if_requested(Arc::clone(keeper.registry()), Arc::new(LocalSessionBackend));

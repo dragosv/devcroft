@@ -260,6 +260,22 @@ pub fn activation_overlay(
     }
 }
 
+/// A hook's output, with every line that starts like a line only the
+/// keeper writes indented by two spaces: `up` trusts the first
+/// [`crate::brew_prefix::HOOK_INSTALLS_LINE`] in the log as the keeper's,
+/// so a hook must not be able to write one (`add-brew-package-layer` 4.11).
+fn neutralize_markers(buf: &[u8]) -> Vec<u8> {
+    let marker = crate::brew_prefix::HOOK_INSTALLS_LINE.as_bytes();
+    let mut out = Vec::with_capacity(buf.len());
+    for line in buf.split_inclusive(|b| *b == b'\n') {
+        if line.starts_with(marker) {
+            out.extend_from_slice(b"  ");
+        }
+        out.extend_from_slice(line);
+    }
+    out
+}
+
 fn run_one_in_keeper(
     backend: &dyn crate::keeper::SessionBackend,
     shell: &str,
@@ -307,7 +323,7 @@ fn run_one_in_keeper(
     {
         buf.append(&mut errbuf);
     }
-    let _ = io::Write::write_all(&mut io::stdout(), &buf);
+    let _ = io::Write::write_all(&mut io::stdout(), &neutralize_markers(&buf));
     let _ = io::Write::flush(&mut io::stdout());
 
     let status = spawned.child.wait().map_err(|e| HookError::Failed {
@@ -333,6 +349,15 @@ fn run_one_in_keeper(
 mod tests {
     use super::*;
     use crate::keeper::LocalSessionBackend;
+
+    #[test]
+    fn relayed_hook_output_cannot_start_a_keeper_marker_line() {
+        let m = crate::brew_prefix::HOOK_INSTALLS_LINE;
+        let out = neutralize_markers(format!("ok\n{m}[]\nx {m}\n{m}tail").as_bytes());
+        let out = String::from_utf8(out).unwrap();
+        assert_eq!(out, format!("ok\n  {m}[]\nx {m}\n  {m}tail"));
+        assert!(crate::brew_prefix::hook_claim(&out).is_empty());
+    }
 
     /// A directory the hooks can write markers into. No keeper, no
     /// socket, no listener: [`run_in_keeper`] spawns through the backend
