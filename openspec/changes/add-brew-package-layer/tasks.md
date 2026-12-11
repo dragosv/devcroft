@@ -50,8 +50,8 @@
 
 ## 7. Linux
 
-- [ ] 7.1 Decide the Linux prefix path and how the mount view binds the per-sandbox directory there (design D3). Measure the glibc floor of current bottles against the qualified hosts.
-- [ ] 7.2 Run the brew-layer, policy and lifecycle scenarios on Linux arm64 and x86_64 as separate rows. If x86_64 needs a loader grant `library_grants` doesn't give today, report it and stop.
+- [x] 7.1 Decide the Linux prefix path and how the mount view binds the per-sandbox directory there (design D3). Measure the glibc floor of current bottles against the qualified hosts. Decided in D3: `/opt/zb/<id>` on Linux too (zerobrew rewrites the ELF interpreter and `RPATH` itself, so no fixed path is needed); current bottles need `GLIBC_2.39`, so the prefix installs Homebrew's `glibc` first and never loads the host's loader or libc. Measured from 13 formulae's Linux bottles, without running them.
+- [ ] 7.2 Run the brew-layer, policy and lifecycle scenarios on Linux arm64 and x86_64 as separate rows. If x86_64 needs a loader grant `library_grants` doesn't give today, report it and stop. Also check D3's Linux decision: that `glibc` installs first and every interpreter points at the prefix's loader, and whether C++ bottles (node, ripgrep) get `libgcc_s` and `libstdc++` from the plan or must be refused.
 - [x] 7.3 Until 7.2 passes, `brew` on Linux exits 3 and names the gap. Implemented in `brew()` (a `cfg!` branch); not yet run on a Linux host.
 
 ## 8. Delivery and documentation

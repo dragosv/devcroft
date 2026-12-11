@@ -109,11 +109,37 @@ from `up`.
 `<prefix>/.zerobrew`, inside the same grant, so one directory holds all of
 the layer's state and one deletion removes it.
 
-**Linux:** zerobrew's Linux bottles assume a fixed prefix. The sandbox's mount
-view can bind the per-sandbox directory at that path, so no length limit
-applies. The exact path, the glibc floor, and whether `library_grants` must
-learn the x86_64 loader are settled by the Linux qualification task. Until
-then, `brew` on Linux fails with a message naming the gap.
+**Linux (decided 2026-12-11, task 7.1; confirmed or overturned by 7.2):**
+- **The prefix is `/opt/zb/<id>`, as on macOS,** granted with origin
+  `brew:prefix` and bound at the same path in the mount view. No fixed
+  Linuxbrew path is needed. zerobrew relocates Linux bottles itself: it
+  rewrites `RPATH`, `RUNPATH` and the ELF interpreter natively, and it
+  patches the build prefix in strings in place. The Linuxbrew prefix
+  (`/home/linuxbrew/.linuxbrew`, 26 characters) is longer than a sandbox's
+  prefix (12), so every string fits. This replaces the earlier assumption
+  that Linux bottles need a fixed prefix.
+- **The glibc floor of host libraries would be 2.39.** Measured on
+  2026-12-11, without running anything, from the `arm64_linux` and
+  `x86_64_linux` bottles of jq, oniguruma, ripgrep, git, curl, openssl@3,
+  python@3.13, node, go, tmux, neovim, glibc and gcc. They require up to
+  `GLIBC_2.39`, and their interpreter is `@@HOMEBREW_PREFIX@@/lib/ld.so`.
+  2.39 is exactly what the qualified hosts have (Ubuntu 24.04, x86_64 and
+  arm64). Debian 12 (2.36) and Ubuntu 22.04 (2.35) couldn't run the
+  bottles against their own glibc.
+- **So the prefix brings its own glibc.** Before the first install on
+  Linux, the applet installs Homebrew's `glibc` bottle (2.39, about 14 MB
+  compressed, depending on `linux-headers@6.8`). zerobrew then points every
+  ELF interpreter at the prefix's loader, and `RPATH` finds the prefix's
+  libc. Nothing loads the host's loader or libc. That keeps the rule that
+  the standard runtime never takes a host toolchain, removes the host glibc
+  floor, and means `library_grants` doesn't need the x86_64 loader.
+- **Open for 7.2:** C++ bottles (node, ripgrep) need `libgcc_s` and
+  `libstdc++`. The host's copies aren't in the view, and Homebrew's `gcc`
+  bottle is 155 to 170 MB compressed. 7.2 measures whether zerobrew's plan
+  brings a runtime for them, or whether these formulae have to be refused
+  on Linux.
+
+Until 7.2 passes, `brew` on Linux fails with a message naming the gap.
 
 *Alternatives:*
 - `/opt/zb` per user: one `uninstall` would affect every sandbox, and a
