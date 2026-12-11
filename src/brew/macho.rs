@@ -21,6 +21,12 @@ const FAT_MAGIC: u32 = 0xcafe_babe;
 const FAT_MAGIC_64: u32 = 0xcafe_babf;
 const LC_CODE_SIGNATURE: u32 = 0x1d;
 
+/// The file types the kernel or dyld maps as code, and so checks a
+/// signature for on arm64: an executable, a dylib, the dynamic linker and a
+/// bundle. Everything else (an object file, a dSYM's companion, a core
+/// file) is never signed, even by Apple's own tools, and never runs.
+const SIGNED_FILETYPES: [u32; 4] = [0x2, 0x6, 0x7, 0x8];
+
 const CSMAGIC_EMBEDDED_SIGNATURE: u32 = 0xfade_0cc0;
 const CSMAGIC_CODEDIRECTORY: u32 = 0xfade_0c02;
 const CSMAGIC_BLOBWRAPPER: u32 = 0xfade_0b01;
@@ -46,6 +52,9 @@ pub struct Report {
     pub code_directories: usize,
     pub stale_slots: usize,
     pub linker_signed: usize,
+    /// Slices of a file type that's never signed: anything but an executable,
+    /// a dylib, the dynamic linker or a bundle.
+    pub unsigned_by_type: usize,
 }
 
 fn be32(d: &[u8], o: usize) -> Result<u32, String> {
@@ -119,6 +128,12 @@ fn process_thin(data: &mut [u8], mode: Mode, report: &mut Report) -> Result<(), 
         MH_MAGIC => 28,
         other => return Err(format!("not a little-endian Mach-O slice ({other:#x})")),
     };
+    // An object file in a bottle (`.o`, Go's `.syso`) carries no
+    // signature and needs none: neither checked nor re-signed (task 6.2).
+    if !SIGNED_FILETYPES.contains(&le32(data, 12)?) {
+        report.unsigned_by_type += 1;
+        return Ok(());
+    }
     let ncmds = le32(data, 16)? as usize;
     let mut at = header;
     let mut sig: Option<(usize, usize)> = None;
@@ -248,20 +263,42 @@ fn hash(ty: u8, bytes: &[u8]) -> Result<Vec<u8>, String> {
     })
 }
 
-/// Re-hash `path` in place through a temporary copy and a rename: a crash
-/// never leaves a half-written binary, and the kernel's per-vnode signature
-/// cache sees a new file. Overwriting a Mach-O that has already run gets it
-/// killed (measured in the zerobrew spike).
+/// Re-hash `path`. A file with one name is written through a temporary
+/// copy and a rename: a crash never leaves a half-written binary, and the
+/// kernel's per-vnode signature cache sees a new file. Overwriting a Mach-O
+/// that has already run gets it killed (measured in the zerobrew spike).
+///
+/// A file with several names (a bottle's hard links: `perl` and
+/// `perl5.44.0`) is rewritten in place instead, so every name gets the new
+/// hashes. A copy and a rename would give one name a new file and leave the
+/// others on the old one, still patched and no longer matching its
+/// signature; zerobrew then saw nothing left to patch under the other name
+/// and never signed it (task 6.2, `perl`). In place is safe here because the
+/// signer only runs during an install, on files extracted for it that have
+/// never run. The length never changes. Nothing is written when no hash was
+/// stale.
 ///
 /// # Errors
 ///
 /// The refusal from [`process`], or an I/O error, as a message.
 pub fn resign(path: &std::path::Path) -> Result<Report, String> {
+    use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
     let mut data = std::fs::read(path).map_err(|e| e.to_string())?;
     let report = process(&mut data, Mode::Fix)?;
-    let perms = std::fs::metadata(path)
-        .map_err(|e| e.to_string())?
-        .permissions();
+    if report.stale_slots == 0 {
+        return Ok(report);
+    }
+    let meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
+    let perms = meta.permissions();
+    if meta.nlink() > 1 {
+        let writable = std::fs::Permissions::from_mode(perms.mode() | 0o200);
+        let written = std::fs::set_permissions(path, writable)
+            .and_then(|()| std::fs::OpenOptions::new().write(true).open(path))
+            .and_then(|f| f.write_all_at(&data, 0).and_then(|()| f.sync_data()));
+        let restored = std::fs::set_permissions(path, perms);
+        written.and(restored).map_err(|e| e.to_string())?;
+        return Ok(report);
+    }
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".devcroft-sign");
     let tmp = std::path::PathBuf::from(tmp);
@@ -312,6 +349,7 @@ mod tests {
         let mut out = vec![0u8; code_limit];
         out[0..4].copy_from_slice(&MH_MAGIC_64.to_le_bytes());
         out[4..8].copy_from_slice(&0x0100_000cu32.to_le_bytes()); // arm64
+        out[12..16].copy_from_slice(&2u32.to_le_bytes()); // MH_EXECUTE
         out[16..20].copy_from_slice(&1u32.to_le_bytes()); // ncmds
         out[20..24].copy_from_slice(&16u32.to_le_bytes()); // sizeofcmds
         for (i, b) in out.iter_mut().enumerate().skip(header) {
@@ -458,6 +496,25 @@ mod tests {
     }
 
     #[test]
+    fn an_unsigned_object_file_is_left_alone_and_an_unsigned_dylib_is_not() {
+        let mut d = synth(4096, CS_ADHOC, &[2], None);
+        d[16..20].copy_from_slice(&0u32.to_le_bytes()); // no load commands
+        d[12..16].copy_from_slice(&1u32.to_le_bytes()); // MH_OBJECT
+        let before = d.clone();
+        for mode in [Mode::Fix, Mode::Check] {
+            let r = process(&mut d, mode).unwrap();
+            assert_eq!((r.unsigned_by_type, r.stale_slots), (1, 0));
+        }
+        assert_eq!(d, before, "an object file is never rewritten");
+        d[12..16].copy_from_slice(&6u32.to_le_bytes()); // MH_DYLIB
+        assert!(
+            process(&mut d, Mode::Check)
+                .unwrap_err()
+                .contains("unsigned")
+        );
+    }
+
+    #[test]
     fn unsigned_is_refused() {
         let mut d = synth(4096, CS_ADHOC, &[2], None);
         d[16..20].copy_from_slice(&0u32.to_le_bytes()); // no load commands
@@ -502,6 +559,41 @@ mod tests {
         assert!(!dir.join("bin.devcroft-sign").exists());
         std::fs::write(dir.join("text"), b"#!/bin/sh\n").unwrap();
         assert_eq!(verify_file(&dir.join("text")).unwrap(), None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn resign_keeps_hard_links_on_one_file() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let dir = std::env::temp_dir().join(format!("dc-macho-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("perl"), dir.join("perl5.44.0"));
+        let mut d = synth(4096 * 2, CS_ADHOC, &[2], None);
+        patch_code(&mut d, 4500);
+        std::fs::write(&a, &d).unwrap();
+        std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o555)).unwrap();
+        std::fs::hard_link(&a, &b).unwrap();
+        resign(&a).unwrap();
+        for p in [&a, &b] {
+            assert_eq!(verify_file(p).unwrap(), Some(()), "{}", p.display());
+        }
+        let (ma, mb) = (
+            std::fs::metadata(&a).unwrap(),
+            std::fs::metadata(&b).unwrap(),
+        );
+        assert_eq!(ma.ino(), mb.ino(), "still one file");
+        assert_eq!(ma.permissions().mode() & 0o777, 0o555, "mode restored");
+        // Nothing stale: nothing written, so a single name keeps its inode.
+        let c = dir.join("single");
+        std::fs::copy(&a, &c).unwrap();
+        let ino = std::fs::metadata(&c).unwrap().ino();
+        resign(&c).unwrap();
+        assert_eq!(std::fs::metadata(&c).unwrap().ino(), ino);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for p in [&a, &b, &c] {
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

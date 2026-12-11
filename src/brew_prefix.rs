@@ -123,6 +123,91 @@ pub fn installed(prefix: &Path) -> Vec<(String, String)> {
     out
 }
 
+/// Whether `prefix` is a devcroft brew prefix: directly under [`ROOT`],
+/// with its owner file. A provider's own `HOMEBREW_PREFIX` (for example
+/// `/opt/homebrew`) isn't.
+pub fn is_sandbox_prefix(prefix: &Path) -> bool {
+    prefix.parent() == Some(Path::new(ROOT)) && prefix.join(OWNER_FILE).is_file()
+}
+
+/// The line the keeper writes to its log after the lifecycle hooks ran,
+/// naming the kegs that appeared while they ran, as a JSON array of
+/// `[formula, version]` (task 4.11, design D9). The keeper writes it before
+/// it starts any service or admits any session, and neutralizes the same
+/// prefix in the hooks' relayed output, so the first such line is the
+/// keeper's own.
+pub const HOOK_INSTALLS_LINE: &str = "devcroft-brew-hook-installs: ";
+
+/// File in the sandbox's state directory, which the sandbox can't read or
+/// write, recording the kegs a lifecycle hook installed.
+pub const HOOK_RECORD: &str = "brew-hook-installs.json";
+
+/// A keg: `(formula, version)`.
+pub type Keg = (String, String);
+
+/// The kegs in `after` that weren't in `before`.
+pub fn new_kegs(before: &[Keg], after: &[Keg]) -> Vec<Keg> {
+    after
+        .iter()
+        .filter(|k| !before.contains(k))
+        .cloned()
+        .collect()
+}
+
+/// The keeper's claim: the first [`HOOK_INSTALLS_LINE`] in `log`, parsed.
+pub fn hook_claim(log: &str) -> Vec<Keg> {
+    log.lines()
+        .find_map(|l| l.strip_prefix(HOOK_INSTALLS_LINE))
+        .and_then(|json| serde_json::from_str(json).ok())
+        .unwrap_or_default()
+}
+
+/// What `up` records as hook-installed: the keeper's claim, limited to the
+/// kegs `up` itself saw appear between its snapshot before the keeper
+/// started (`pre`) and now. A claim can't attribute a keg that was there
+/// before this `up`.
+pub fn attribute(claim: &[Keg], pre: &[Keg], now: &[Keg]) -> Vec<Keg> {
+    let appeared = new_kegs(pre, now);
+    let mut out: Vec<Keg> = claim
+        .iter()
+        .filter(|k| appeared.contains(k))
+        .cloned()
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The hook-installed kegs recorded at `path`; empty when there's no
+/// record or it doesn't parse.
+pub fn read_hook_record(path: &Path) -> Vec<Keg> {
+    std::fs::read(path)
+        .ok()
+        .and_then(|b| serde_json::from_slice(&b).ok())
+        .unwrap_or_default()
+}
+
+/// Merge `added` into the record at `path`, keeping only kegs still in
+/// `now` (a recreate wipes the prefix, and an uninstall removes a keg).
+pub fn update_hook_record(path: &Path, added: &[Keg], now: &[Keg]) -> std::io::Result<()> {
+    let mut kegs: Vec<Keg> = read_hook_record(path)
+        .into_iter()
+        .chain(added.iter().cloned())
+        .filter(|k| now.contains(k))
+        .collect();
+    kegs.sort();
+    kegs.dedup();
+    if kegs.is_empty() {
+        return match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    }
+    let tmp = path.with_extension("json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec(&kegs)?)?;
+    std::fs::rename(&tmp, path)
+}
+
 /// Delete `prefix` whole, owner file included: what `rm` does.
 pub fn remove(prefix: &Path) -> std::io::Result<()> {
     remove_tree(prefix)
@@ -433,6 +518,52 @@ mod tests {
                 ("oniguruma".to_string(), "6.9.10".to_string())
             ]
         );
+    }
+
+    fn keg(n: &str, v: &str) -> Keg {
+        (n.to_string(), v.to_string())
+    }
+
+    #[test]
+    fn hook_claim_takes_the_first_line_and_attribute_limits_it_to_what_appeared() {
+        let log = format!(
+            "[hook post_create] $ brew install jq\n\
+             {HOOK_INSTALLS_LINE}[[\"jq\",\"1.8.2\"],[\"old\",\"1\"],[\"never\",\"2\"]]\n\
+             {HOOK_INSTALLS_LINE}[[\"later\",\"3\"]]\n"
+        );
+        let claim = hook_claim(&log);
+        assert_eq!(claim.len(), 3, "the first line only: {claim:?}");
+        let pre = vec![keg("old", "1")];
+        let now = vec![keg("jq", "1.8.2"), keg("later", "3"), keg("old", "1")];
+        // `old` was there before this `up`; `never` isn't installed;
+        // `later` is only in a second, ignored line.
+        assert_eq!(attribute(&claim, &pre, &now), vec![keg("jq", "1.8.2")]);
+        assert!(hook_claim("no marker\n").is_empty());
+        assert!(hook_claim(&format!("{HOOK_INSTALLS_LINE}not json\n")).is_empty());
+    }
+
+    #[test]
+    fn hook_record_merges_and_drops_kegs_that_are_gone() {
+        let r = root();
+        let path = r.path().join(HOOK_RECORD);
+        assert!(read_hook_record(&path).is_empty());
+        update_hook_record(&path, &[keg("jq", "1")], &[keg("jq", "1")]).unwrap();
+        update_hook_record(
+            &path,
+            &[keg("tree", "2")],
+            &[keg("jq", "1"), keg("tree", "2")],
+        )
+        .unwrap();
+        assert_eq!(
+            read_hook_record(&path),
+            vec![keg("jq", "1"), keg("tree", "2")]
+        );
+        // jq uninstalled.
+        update_hook_record(&path, &[], &[keg("tree", "2")]).unwrap();
+        assert_eq!(read_hook_record(&path), vec![keg("tree", "2")]);
+        // Prefix wiped.
+        update_hook_record(&path, &[], &[]).unwrap();
+        assert!(!path.exists());
     }
 
     #[test]

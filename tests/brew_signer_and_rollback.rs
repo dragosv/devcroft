@@ -15,6 +15,10 @@
 //! bottle once, when it publishes the store entry, so an entry left by a
 //! failed signer made every later install fail.
 //!
+//! Then tasks 6.3 and 6.4. 6.3: the runtime's redirect library loads in a binary the
+//! signer re-signed, and `getpwuid` there answers with the sandbox's user.
+//! 6.4: two sessions install at once, and both end complete and verified.
+//!
 //! Needs `research-brew` and `test-support` (the seams), macOS (the signer
 //! and the check are Mach-O only), a writable `/opt/zb` and the network.
 //! It skips, saying which, when one is missing.
@@ -176,5 +180,84 @@ fn a_broken_signer_or_an_injected_failure_rolls_back_and_a_retry_succeeds() {
             list.contains("jq ") && list.contains("oniguruma "),
             "retry: brew list: {list}"
         );
+
+        // Task 6.3: the redirect library loads in a binary devcroft's signer
+        // re-signed. `bash` links `readline` and `gettext` through the
+        // prefix, so relocation rewrote it. `~` with `HOME` unset comes from
+        // `getpwuid`; `/bin/sh` is an absolute exec only the redirect
+        // resolves; its child reports the sandbox's user.
+        let bash = exec(&name, &["brew", "install", "bash"]);
+        assert!(bash.status.success(), "brew install bash: {}", text(&bash));
+        let bash = prefix.join("opt/bash/bin/bash");
+        let bytes = std::fs::read(&bash).unwrap();
+        let needle = prefix.join("opt/readline").to_string_lossy().into_owned();
+        assert!(
+            bytes.windows(needle.len()).any(|w| w == needle.as_bytes()),
+            "{} must have been relocated to the prefix",
+            bash.display()
+        );
+        let home = String::from_utf8_lossy(&exec(&name, &["env"]).stdout)
+            .lines()
+            .find_map(|l| l.strip_prefix("HOME="))
+            .unwrap_or_default()
+            .to_string();
+        assert!(!home.is_empty(), "the session names no HOME");
+        // From the project root: the test's own cwd isn't in the sandbox's
+        // view, and a shell that can't `getcwd` fails before it starts.
+        let out = Command::new(env!("CARGO_BIN_EXE_devcroft"))
+            .current_dir(fx.project_root())
+            .args(["exec", &name, "--", "env", "-u", "HOME"])
+            .arg(&bash)
+            .args(["-c", "echo tilde=~; /bin/sh -c 'echo user=$(whoami)'"])
+            .output()
+            .unwrap();
+        let said = text(&out);
+        assert!(out.status.success(), "relocated bash: {said}");
+        assert!(
+            said.contains("user=devcroft"),
+            "a child of the re-signed bash must see the sandbox's user: {said}"
+        );
+        assert!(
+            said.contains(&format!("tilde={home}")),
+            "getpwuid in the re-signed bash must give the sandbox's home {home}: {said}"
+        );
+
+        // Task 6.4: two sessions install at once, sharing a formula. Both
+        // end complete and verified (an install that fails verification
+        // exits 1), and the shared formula is installed exactly once: the
+        // second session plans under the lock and sees the first's result.
+        let spawn = |formulae: &[&str]| {
+            Command::new(env!("CARGO_BIN_EXE_devcroft"))
+                .args(["exec", &name, "--", "brew", "install"])
+                .args(formulae)
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .unwrap()
+        };
+        let a = spawn(&["tree"]);
+        let b = spawn(&["tree", "hello"]);
+        let (a, b) = (a.wait_with_output().unwrap(), b.wait_with_output().unwrap());
+        assert!(a.status.success(), "concurrent install A: {}", text(&a));
+        assert!(b.status.success(), "concurrent install B: {}", text(&b));
+        let both = format!("{}{}", text(&a), text(&b));
+        assert_eq!(
+            both.matches("installed tree ").count(),
+            1,
+            "tree must be installed once and reported already installed once: {both}"
+        );
+        assert_eq!(
+            both.matches("already installed: tree ").count(),
+            1,
+            "{both}"
+        );
+        for (cmd, arg) in [("tree", "--version"), ("hello", "--version")] {
+            let out = exec(&name, &[cmd, arg]);
+            assert!(
+                out.status.success(),
+                "{cmd} after concurrent installs: {}",
+                text(&out)
+            );
+        }
     });
 }

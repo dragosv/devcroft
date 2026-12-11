@@ -26,6 +26,10 @@ const COMMANDS: &str = "install, uninstall, list, info, --version";
 const TOOLS: &[&str] = &["codesign", "sw_vers"];
 /// Tools zerobrew might call that devcroft doesn't provide. Each one logs and
 /// fails, so a need for it shows up instead of silently reaching nothing.
+/// Runtime applets linked into the private tools directory, dispatched by
+/// the runtime itself: zerobrew's `set_permissions` post-install step runs
+/// `chmod` from `PATH` (task 6.2: python, redis).
+const RUNTIME_TOOLS: &[&str] = &["chmod"];
 const STUBS: &[&str] = &["install_name_tool", "otool", "xcrun", "cc"];
 
 /// The file recording each installed formula's runtime dependencies, which
@@ -75,9 +79,35 @@ pub fn dispatch(base: &str) -> Option<i32> {
         "sw_vers" => Some(sw_vers()),
         name if STUBS.contains(&name) => {
             eprintln!("{name}: not provided by devcroft's brew (add-brew-package-layer)");
+            log_stub_call(name, &args);
             Some(EXIT_RUNTIME)
         }
         _ => None,
+    }
+}
+
+/// Name of the file, under `.zerobrew/`, where a stub records each call.
+pub const STUB_LOG: &str = "stub-calls.log";
+
+/// zerobrew captures a tool's output and may only warn on its failure, so
+/// a stub's message alone can go unseen: each call is also appended to
+/// [`STUB_LOG`], one line of the tool and its arguments (task 5.2).
+fn log_stub_call(name: &str, args: &[OsString]) {
+    use std::io::Write;
+    let Ok(prefix) = session_prefix() else {
+        return;
+    };
+    let path = crate::brew_prefix::zerobrew_root(&prefix).join(STUB_LOG);
+    let line = std::iter::once(name.to_string())
+        .chain(args.iter().map(|a| a.to_string_lossy().into_owned()))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(f, "{line}");
     }
 }
 
@@ -138,9 +168,7 @@ fn session_prefix() -> Result<PathBuf, String> {
             crate::brew_prefix::ROOT
         ));
     };
-    if prefix.parent() != Some(Path::new(crate::brew_prefix::ROOT))
-        || !prefix.join(crate::brew_prefix::OWNER_FILE).is_file()
-    {
+    if !crate::brew_prefix::is_sandbox_prefix(&prefix) {
         return Err(format!(
             "{} is not a devcroft brew prefix",
             prefix.display()
@@ -180,7 +208,7 @@ fn private_tools(prefix: &Path) -> Result<(), String> {
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let missing_signer = seam(TEST_SIGNER_VAR).as_deref() == Some("missing");
-    for name in TOOLS.iter().chain(STUBS) {
+    for name in TOOLS.iter().chain(RUNTIME_TOOLS).chain(STUBS) {
         let link = dir.join(name);
         if missing_signer && *name == "codesign" {
             let _ = std::fs::remove_file(&link);
@@ -299,6 +327,24 @@ async fn install_locked(prefix: &Path, names: &[String]) -> i32 {
         Ok(p) => p,
         Err(e) => return report_zb(&e),
     };
+    // zerobrew plans the whole closure, installed kegs included, and
+    // `execute` records them again. This layer never upgrades (`upgrade`
+    // exits 2), so a formula already in the prefix, at any version, stays
+    // as it is. Under the lock, so a second session installing the same
+    // formula sees the first's result (task 6.4).
+    let already: Vec<String> = plan
+        .items
+        .iter()
+        .filter_map(|i| {
+            before
+                .get(&i.install_name)
+                .map(|v| format!("{} {v}", i.install_name))
+        })
+        .collect();
+    plan.items.retain(|i| !before.contains_key(&i.install_name));
+    if !already.is_empty() {
+        println!("brew: already installed: {}", already.join(", "));
+    }
     // Bottles only (D6): refused before any download.
     let sources: Vec<&str> = plan
         .items
@@ -314,7 +360,6 @@ async fn install_locked(prefix: &Path, names: &[String]) -> i32 {
         return EXIT_RUNTIME;
     }
     if plan.items.is_empty() {
-        println!("brew: already installed: {}", names.join(", "));
         return 0;
     }
     // `ca-certificates`' post-install needs `/usr/bin/security`; devcroft
