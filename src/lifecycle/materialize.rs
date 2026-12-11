@@ -475,6 +475,14 @@ pub(crate) fn runtime_path(staging: &Path) -> PathBuf {
     runtime_root(staging).join(crate::runtime::DIR)
 }
 
+/// Where the installer's rebuilt CA bundle is written: the sandbox's artifact
+/// directory, where `up` writes the session's (`crate::trust_store`). Never
+/// the sandbox's state directory, which is under devcroft's baseline-denied
+/// data directory: a grant there fails the deny-overlap check.
+fn installer_bundle_dir(project_root: &Path, sandbox: &str) -> PathBuf {
+    crate::services::artifact_dir(project_root, sandbox)
+}
+
 /// Installs an artifact provider's object confined (C1), for `up`: runs
 /// `installer` under the materialization policy `grants` describe, with its
 /// output in the sandbox's log, and returns the policy it ran under, which
@@ -530,9 +538,17 @@ pub(crate) fn install(
     // session gets it (`crate::trust_store`). A static installer that loads
     // the system's roots (pixi) finds none otherwise: measured, reqwest
     // panics with "No CA certificates were loaded from the system". macOS
-    // installers use Security.framework instead.
+    // installers use Security.framework instead. The rebuilt bundle goes where
+    // `up` writes the session's, the sandbox's artifact directory, and never
+    // into `ctx.state`: that is under devcroft's baseline-denied data
+    // directory, so granting a file there fails the deny-overlap check and
+    // refuses every Linux materialization (measured with mise, Landlock ABI
+    // 10). The artifact directory's `.gitignore` comes first, as this can be
+    // the first write into the project.
     if cfg!(target_os = "linux") {
-        let trust = crate::trust_store::resolve(&BTreeMap::new(), &[], ctx.state);
+        crate::services::ignore_artifacts(ctx.project_root).map_err(fail)?;
+        let bundle_dir = installer_bundle_dir(ctx.project_root, ctx.sandbox);
+        let trust = crate::trust_store::resolve(&BTreeMap::new(), &[], &bundle_dir);
         grants.trust_store = trust.grants.clone();
         trust.rewrite(&mut installer.env);
     }
@@ -835,5 +851,71 @@ mod tests {
             .map(|(k, v)| (k.to_owned(), v.to_owned())),
         );
         refuse_credentials(&env).unwrap();
+    }
+
+    /// The materialization policy of a manifest-less sandbox whose installer
+    /// is handed `bundle` as its rebuilt CA bundle, as `install` does on Linux.
+    fn with_installer_bundle(bundle: &Path) -> CompiledPolicy {
+        let manifest = crate::config::parse("[sandbox]\nname = \"bundle-test\"\n")
+            .unwrap()
+            .0;
+        let grants = crate::policy::MaterializationGrants {
+            provider: "mise",
+            staging: "/store/mise/obj".into(),
+            temp: "/store/mise/obj.tmp".into(),
+            inputs: Vec::new(),
+            installer: "/opt/bin/mise".into(),
+            runtime: None,
+            host_libraries: Vec::new(),
+            host_files: Vec::new(),
+            trust_store: vec![bundle.to_string_lossy().into_owned()],
+            project_read: None,
+            lock_hosts: Vec::new(),
+            backend_hosts: Vec::new(),
+            broker_hosts: Vec::new(),
+            keychain: crate::policy::KeychainDenial::DataProtectionOnly,
+        };
+        crate::policy::compile(&manifest).for_materialization(&grants)
+    }
+
+    /// Measured on Linux (Landlock ABI 10, mise): the installer's bundle was
+    /// written to the sandbox's state directory, inside devcroft's
+    /// baseline-denied data directory, so every Linux materialization was
+    /// refused before the installer ran. The check is the same on macOS, so
+    /// this runs on both: the state directory is refused, and the directory
+    /// `install` now uses is not.
+    #[test]
+    fn the_installers_ca_bundle_is_granted_from_the_artifact_directory_not_the_state_directory() {
+        let project = std::env::temp_dir().join("devcroft-bundle-dir-project");
+        let name = "bundle-test";
+        let bundle = "ca-bundle-0000000000000000.pem";
+
+        let state = super::super::state::StatePaths::new(name).unwrap().root;
+        let refused = with_installer_bundle(&state.join(bundle))
+            .to_capability_plan()
+            .to_capability_set(&project);
+        assert!(
+            matches!(
+                refused,
+                Err(crate::policy::CapabilitySetError::DenyOverlapsAllow { ref allow, .. })
+                    if allow.ends_with(bundle)
+            ),
+            "a bundle in the state directory must fail the deny-overlap check: {:?}",
+            refused.err()
+        );
+
+        let dir = installer_bundle_dir(&project, name);
+        assert_eq!(dir, crate::services::artifact_dir(&project, name));
+        let granted = with_installer_bundle(&dir.join(bundle))
+            .to_capability_plan()
+            .to_capability_set(&project);
+        assert!(
+            !matches!(
+                granted,
+                Err(crate::policy::CapabilitySetError::DenyOverlapsAllow { .. })
+            ),
+            "a bundle in the artifact directory must not overlap a denial: {:?}",
+            granted.err()
+        );
     }
 }

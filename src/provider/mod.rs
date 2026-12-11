@@ -784,6 +784,11 @@ pub struct Materialization<'a> {
     /// The sandbox's private state directory: the materialization proxy's
     /// socket and log, the mount view's scratch and the runtime live here.
     pub state: &'a Path,
+    /// The project root. On Linux the installer's rebuilt CA bundle is written
+    /// to the sandbox's artifact directory under it, where `up` writes the
+    /// session's (`crate::trust_store`), and never to `state`: that lies under
+    /// devcroft's baseline-denied data directory, so a grant there is refused.
+    pub project_root: &'a Path,
     /// The sandbox's log, which `devcroft logs` reads: the installer's output
     /// goes here.
     pub log: &'a Path,

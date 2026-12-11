@@ -936,6 +936,7 @@ fn up_locked(
                 sandbox: &manifest.sandbox.name,
                 policy: &policy::compile(manifest),
                 state: &paths.root,
+                project_root,
                 log: &paths.log,
                 exe: &exe,
                 brokers: opts.brokers,

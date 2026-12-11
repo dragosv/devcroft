@@ -1503,3 +1503,23 @@ to `not-applicable` (citing both independent `aarch64-darwin` probes: Python
 unchanged, and recorded the measurement in `docs/known-gaps.md`. `devcroft doctor`
 on macOS ARM64 now reports `not-applicable on this platform` for `abstract-unix-sockets`
 with zero `unverified` capability entries; Linux verification (`task 5.5`) remains pending.
+
+**Every Linux materialization was refused for its own CA bundle (2026-12-11).**
+`remove-manifest-filesystem` D12 made the installer's TLS roots a rebuilt
+bundle that devcroft owns (`src/lifecycle/materialize.rs`, Linux only, for
+installers such as pixi that load the system roots). It wrote that bundle
+into the sandbox's state directory, which sits under devcroft's
+baseline-denied data directory. The deny-overlap check then refused the
+materialization policy before the installer started:
+`'~/.local/share/devcroft' is denied but overlaps grant
+'…/.local/share/devcroft/<name>/ca-bundle-*.pem'`. This was measured with mise
+on Linux aarch64 (Landlock ABI 10) while trying to set up an `fx` project.
+macOS never builds this bundle, so the macOS runs of D12 could not show it.
+The bundle now goes to the sandbox's artifact directory, where `up` already
+writes the session's bundle, so an installer and a session use the same
+file. `.gitignore` is written there first, because this can be the first
+write into the project. The test
+`the_installers_ca_bundle_is_granted_from_the_artifact_directory_not_the_state_directory`
+compiles the real materialization policy with the bundle in each location.
+It runs on both OSes, because the check isn't platform-specific. The fix
+hasn't been re-run on Linux with mise or pixi yet.
