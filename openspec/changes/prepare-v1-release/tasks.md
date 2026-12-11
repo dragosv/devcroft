@@ -1,7 +1,7 @@
 ## 1. Say what 1.0 promises
 
 - [ ] 1.1 Rewrite the 1.0 section of `docs/roadmap.md` to the criterion accepted on 2026-11-27. List fleet, microVM and Mode 2 as non-blocking.
-- [ ] 1.2 Write `docs/stability.md` with the stable surface: commands, flags, exit codes, error layers, configuration keys and listed behaviors. Leave out what was removed before 1.0: `[filesystem]` (`remove-manifest-filesystem`), and `[tools]` and `up --tools` (`remove-tooling-layer`). State that message wording and Rust `pub` items aren't stable.
+- [ ] 1.2 Write `docs/stability.md` with the stable surface: commands, flags, exit codes, error layers, configuration keys and listed behaviors. Include `add-brew-package-layer`'s surface: the `brew` applet, the origins `brew:prefix` and `brew:network`, and `[network] brew`. Leave out what was removed before 1.0: `[filesystem]` (`remove-manifest-filesystem`), and `[tools]` and `up --tools` (`remove-tooling-layer`). State that message wording and Rust `pub` items aren't stable.
 - [ ] 1.3 With the owner, set up the private security channel (GitHub private vulnerability reporting by default). Write `SECURITY.md`, and point the README’s security section at it.
 
 ## 2. Prove the matrix and the artifact
@@ -10,6 +10,7 @@
 - [ ] 2.2 In CI, install devcroft from the package being published and bring up a sandbox with it.
 - [ ] 2.3 Declare the oldest readable `Meta` and configuration versions. Test the new build against the previous release’s sandboxes: each runs unchanged, or is refused naming `up --recreate`.
 - [ ] 2.4 Run two worktrees of one project in parallel on the published build, each with an agent completing an edit and a test.
+- [ ] 2.5 Add the `brew` rows (`macos-arm64`, `linux-arm64`, `linux-x86_64`) to the release gate from `add-brew-package-layer`'s qualification records (groups 6 and 7). Refuse a crates.io publish while zerobrew is a git dependency (that change's design D10).
 
 ## 3. Clean up after a crash
 

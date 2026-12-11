@@ -165,7 +165,10 @@ the code comments.
   - Keep `closure` and `artifact` guarantees distinct wherever they appear.
   - Don't describe domain filtering as cooperative; it's enforced.
   - There's no `host` or `none` provider. Until `add-file-only-workflow`
-    lands, there's no non-reproducible mode at all.
+    lands, there's no non-reproducible mode for the project environment.
+    The one personal layer `add-brew-package-layer` designs (Homebrew
+    bottles in a per-sandbox prefix) is non-reproducible: label it so, and
+    never call it a provider or part of the project's guarantee.
   - Describe designs as designs: manifest approval, file-only, Mode 2 and
     microVM aren't shipped until their changes land.
 

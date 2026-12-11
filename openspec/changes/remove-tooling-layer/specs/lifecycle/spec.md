@@ -3,18 +3,26 @@
 ### Requirement: A new generation composes only the project's environment and devcroft's runtime
 A new generation's `PATH` SHALL be the project environment's reachable
 entries, then the POSIX shell's directory, then devcroft's runtime directory.
-No entry SHALL come from the user configuration. A selected agent package SHALL
-add no entry. A host executable SHALL stay refused, including at a path a
-tooling layer used to make reachable.
+In a sandbox with a brew prefix (`add-brew-package-layer`), the prefix's `bin`
+and `sbin` SHALL come after the project's entries and before the POSIX shell's
+directory. No entry SHALL come from the user configuration. A selected agent
+package SHALL add no entry. A host executable SHALL stay refused, including at
+a path a tooling layer used to make reachable.
 
 This requirement supersedes `add-agent-workload`'s "Tooling contributes PATH
 entries only, after the project's" and "A changed tooling layer is stale, not
 silently applied" requirements.
 
 #### Scenario: PATH of a new generation
-- **WHEN** a sandbox is brought up by this release
+- **WHEN** a sandbox without a brew prefix is brought up by this release
 - **THEN** `PATH` inside it lists the project's entries, then the POSIX shell's
   directory, then the runtime directory, and nothing else
+
+#### Scenario: PATH of a new generation with a brew prefix
+- **WHEN** a sandbox with a brew prefix is brought up
+- **THEN** `PATH` inside it lists the project's entries, then the prefix's
+  `bin` and `sbin`, then the POSIX shell's directory, then the runtime
+  directory, and nothing else
 
 #### Scenario: A host binary stays refused
 - **WHEN** a session executes a host binary by absolute path, such as one under

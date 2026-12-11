@@ -759,9 +759,28 @@ Homebrew looks closer than it is — `Brewfile` is declarative and
 **What Homebrew users actually want** is usually their host `git`, `ripgrep`,
 or `fd` available inside the sandbox. That does not happen through
 `devcroft.toml`, which cannot grant host directories (`[filesystem]` was
-removed); add those packages to the project's declarative environment or the
-user's tooling layer instead. Host tools stay a host matter; the project
+removed); add those packages to the project's declarative environment, or install
+them in the sandbox's personal `brew` layer (below). Host tools stay a host matter; the project
 environment comes from a qualified provider.
+
+**Accepted, as something else: a personal layer (`add-brew-package-layer`,
+1.0, a design until it lands).** The rejection above is of Homebrew as a
+*provider*: something that reproduces a project environment. It stays.
+What 1.0 adds is a per-sandbox, mutable layer on top of the project
+environment. A session runs `brew install jq`, and zerobrew, linked into
+devcroft's runtime, installs the bottle into that sandbox's own prefix
+(`/opt/zb/<id>` on macOS, origin `brew:prefix`).
+
+- **It doesn't meet the provider criteria and doesn't try to.** There's no
+  lock, it isn't restored on recreate, and it's never part of the project's
+  `closure` or `artifact` guarantee.
+- **Each objection above is answered by scope, not by a fix:**
+  - The prefix is per sandbox, not global.
+  - It's relocated to a 12-character prefix, so bottles fit without a source
+    build, and source builds are refused.
+  - Nothing outside the sandbox changes.
+- **Every surface labels it as personal:** `status`, `policy --render` and
+  `why`.
 
 ### Rejected: apt, raw conda/mamba
 

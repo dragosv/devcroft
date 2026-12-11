@@ -36,6 +36,23 @@ the release notes SHALL list that combination as unqualified.
 - **WHEN** the broker probe for an agent did not run on `macos-arm64`
 - **THEN** that combination is not in the stable set, and the release notes name it with the missing probe
 
+### Requirement: brew is part of the 1.0 surface and gate
+The stable surface SHALL include, from `add-brew-package-layer`: the `brew`
+applet (`install`, `uninstall`, `list`, `info`, `--version`), the origins
+`brew:prefix` and `brew:network`, and the manifest key `[network] brew`. The
+release gate SHALL carry a `brew` row for `macos-arm64`, `linux-arm64` and
+`linux-x86_64`, each stable only when that change's qualification ran and
+passed on that platform. No 1.0 release SHALL be published to crates.io
+while devcroft depends on zerobrew through a git dependency.
+
+#### Scenario: brew unqualified on one platform
+- **WHEN** the brew qualification did not pass on `linux-x86_64`
+- **THEN** that row is not in the stable set, and the release notes name it as unqualified
+
+#### Scenario: A git dependency at release time
+- **WHEN** the release workflow finds zerobrew as a git dependency in `Cargo.toml`
+- **THEN** it refuses to publish to crates.io and names the dependency
+
 ### Requirement: The distributed artifact installs and upgrades
 Before release, CI SHALL install devcroft from the package being published and
 run a sandbox with it. It SHALL also start that build on the previous

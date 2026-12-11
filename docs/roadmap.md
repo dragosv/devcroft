@@ -271,7 +271,18 @@ argument is restated here rather than left in its proposal.
 
 ## 1.0 — measured, not argued
 
-What separates 0.6 from 1.0 is evidence, not features:
+What separates 0.6 from 1.0 is evidence, not features, with one exception
+accepted on 2026-12-11:
+
+- **`brew` (`add-brew-package-layer`), the one feature 1.0 adds.** A
+  personal, non-reproducible layer per sandbox: Homebrew bottles in the
+  sandbox's own prefix, for any provider. It joins the 1.0 gate on
+  `macos-arm64`, `linux-arm64` and `linux-x86_64` as separate rows. Each row
+  is stable only after that change's qualification ran on it (its groups 6
+  and 7), and crates.io publication waits until zerobrew is no longer a git
+  dependency.
+
+Everything else is evidence:
 
 - **macOS.** Seatbelt is implemented, runs on a `macos-latest` CI leg
   (`.github/workflows/ci.yml`) and on a real Mac.
