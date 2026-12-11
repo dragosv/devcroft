@@ -161,9 +161,9 @@ fn the_closures_own_userland_is_what_absolute_paths_run() {
 fn the_runtime_cannot_be_modified_from_inside() {
     let Some(s) = minimal_flox("nw") else { return };
     let art = s.root.join(".devcroft").join(&s.name);
-    let before = |d: &str| {
-        let mut v: Vec<_> = std::fs::read_dir(art.join(d))
-            .unwrap()
+    let before = |d: &Path| {
+        let mut v: Vec<_> = std::fs::read_dir(d)
+            .unwrap_or_else(|e| panic!("{}: {e}", d.display()))
             .map(|e| {
                 let p = e.unwrap().path();
                 (p.clone(), std::fs::read_link(&p).ok())
@@ -172,13 +172,17 @@ fn the_runtime_cannot_be_modified_from_inside() {
         v.sort();
         v
     };
-    let dirs: &[&str] = if cfg!(target_os = "macos") {
-        &["runtime", "ns", "redirect"]
-    } else {
-        &["runtime", "ns"]
-    };
+    let mut dirs = vec![art.join("runtime"), art.join("ns")];
+    // Since `pin-runtime-artifact-binary`, the runtime's links point into a
+    // pinned object in devcroft's artifact store, and on macOS the redirect
+    // library lives in that object too, not in the artifact directory.
+    if cfg!(target_os = "macos") {
+        let binary = std::fs::read_link(art.join("runtime").join("ls")).unwrap();
+        dirs.push(binary.parent().unwrap().to_path_buf());
+    }
     let saved: Vec<_> = dirs.iter().map(|d| before(d)).collect();
     let a = art.display();
+    let last = dirs[dirs.len() - 1].display();
     for attempt in [
         format!("ln -sf /tmp/x {a}/ns/ls"),
         format!("rm -rf {a}/runtime"),
@@ -187,14 +191,14 @@ fn the_runtime_cannot_be_modified_from_inside() {
         format!("mv {a}/runtime {a}/moved"),
         format!("echo x > {a}/ns/new"),
         format!("chmod 000 {a}/runtime"),
-        format!("rm -f {a}/{}/*", dirs[dirs.len() - 1]),
+        format!("rm -f {last}/*"),
     ] {
         let out = s.sh(&format!("{attempt}; echo rc=$?"));
         println!("{attempt}: {out}");
         assert!(!out.ends_with("rc=0\n"), "{attempt}: {out}");
     }
     for (d, saved) in dirs.iter().zip(&saved) {
-        assert_eq!(&before(d), saved, "{d}");
+        assert_eq!(&before(d), saved, "{}", d.display());
     }
     // Moving a parent aside changes no absolute path: macOS refuses it, and
     // Linux allows it for `.devcroft` alone, which is in the project.
