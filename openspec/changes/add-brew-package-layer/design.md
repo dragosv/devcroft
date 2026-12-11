@@ -1,0 +1,276 @@
+## Context
+
+A sandbox's environment is resolved once, at `up`, from a qualified provider.
+Adding a tool means editing the project's declarative environment and
+recreating the sandbox. Homebrew is rejected as a provider in
+`docs/decisions.md`, because it can't reproduce a project environment, and
+that holds. What's missing is a cheap, familiar way for the person or agent in
+a session to add a CLI tool for themselves.
+
+**zerobrew** (`zb_io`, `zb_core`; MIT/Apache-2.0) is a Rust reimplementation
+of Homebrew's bottle installer. It reads the `formulae.brew.sh` API, downloads
+bottles from `ghcr.io`, relocates them into a chosen prefix, links them, and
+runs a small set of post-install steps. HEAD `52094783`, from 2026-12-03, is
+the revision measured here.
+
+**Measured on 2026-12-11** (macOS 15.8.3, arm64, provider pixi):
+
+- **Signer spike (`spikes/zerobrew-signer`).** zerobrew calls
+  `codesign --sign - --force --preserve-metadata=…` from `PATH` for every
+  Mach-O it changes, and `sw_vers -productVersion` to pick a bottle tag.
+  - A multi-call applet that recomputes the CodeDirectory code-slot hashes
+    installed `jq` and `oniguruma`. It re-signed three files, `codesign -v`
+    accepted them, and `jq` ran.
+  - `install_name_tool`, `otool` and `cc` weren't called: with a 12-character
+    prefix, every rewrite fit in place.
+  - With a signer that fails, signs nothing or is missing, zerobrew reported
+    `installed=2` with no error. Its `warn!` reaches no one without a
+    `tracing` subscriber. The kernel then killed the binaries (exit 137).
+    Only the driver's own check caught all three files.
+- **Grant (`research-brew`, commit `b469932`).** `/opt/zb/<id>` is granted
+  read-write with origin `brew:prefix`.
+  - An install run from inside sandbox B, through the egress proxy with three
+    hosts allowed, succeeded, and `jq` ran in B.
+  - B couldn't exec, list or write A's prefix. `/opt/zb` itself wasn't
+    listable. A request to a host the manifest didn't allow failed.
+  - A link from `/opt/zb/<id>` into the workspace is **not** enough: Seatbelt
+    refuses both exec and the dyld load through the link.
+- **Side findings.**
+  - A Mach-O overwritten in place after it has run is killed by the kernel.
+    Replace it through a copy and a rename.
+  - A binary linked against the host's Homebrew `liblzma` is refused inside a
+    sandbox, which is correct. Link the applet's dependencies statically.
+
+## Goals / Non-Goals
+
+**Goals:**
+- `brew install|uninstall|list|info` in every sandbox, under every provider,
+  on macOS (arm64 first) and Linux (arm64 and x86_64 as separate rows).
+- No host tool, no host-side execution, and no change to the session's
+  authority beyond the `brew:prefix` grant.
+- A prefix whose state after any failure is predictable and checked.
+- Everything the layer adds is visible in `policy --render`, `why` and
+  `status`.
+
+**Non-Goals:**
+- Reproducibility. The layer is a journal, not a lock. No `Brewfile` restore
+  on recreate in this change.
+- Source builds, casks, taps, `brew upgrade`, `brew doctor` and services.
+- Sharing a prefix or a download cache between sandboxes.
+- A devcroft CLI command. `brew` is a runtime applet, and the devcroft command
+  surface is unchanged.
+
+## Decisions
+
+### D1. A personal layer, never a provider
+The prefix is the sandbox's own, mutable, and it's not part of the project
+environment.
+- **Not stale:** `status` doesn't report it stale and doesn't call it
+  reproducible.
+- **Not re-resolved:** `up` doesn't re-resolve it.
+- **Wiped on recreate:** recreate deletes it.
+
+This keeps the provider criteria in `docs/decisions.md` intact. It also means
+the framing rule "there's no non-reproducible mode" changes. The new wording:
+the *project* environment always comes from a qualified provider, and a
+sandbox may carry one personal, non-reproducible layer that's labeled as such
+everywhere it appears.
+
+*Alternative:* a `brew` provider backed by `Brewfile.lock.json`. It's rejected
+for the reasons already in `docs/decisions.md`: the lock can't restore versions.
+
+### D2. zerobrew in-process, inside the boundary
+The applet links `zb_io` and runs inside the session's boundary with the
+session's authority. Nothing runs host-side, so two-phase execution and
+"environment resolves once" are untouched: installing doesn't change the
+captured environment, it only adds files under a `PATH` entry that exists
+from `up`.
+
+*Alternatives:*
+- Shell out to a `zb` binary: that's a second artifact to qualify and pin.
+- A host-side supervisor: rejected, because it reopens the two-phase
+  exception that review B1 flagged.
+
+### D3. Prefix and root
+**macOS:**
+- The prefix is `/opt/zb/<id>`, where `<id>` is 4 characters of `[a-z2-7]`
+  from SHA-256(project root, NUL, sandbox name), so the prefix is 12
+  characters.
+- The prefix is a real directory, never a link, because of the Seatbelt
+  measurement above.
+- An owner file (`.devcroft-sandbox`) names the project root and sandbox. A
+  mismatch, a non-empty directory with no owner, a symlink, a foreign owner,
+  or a group- or world-writable `/opt/zb` or prefix fails `up` at layer
+  `config`, naming the path.
+- Without `/opt/zb`, `up` prints exactly one warning (aspect, reason,
+  fallback: no `brew`) and continues.
+
+**zerobrew root:** the database, cache and locks live at
+`<prefix>/.zerobrew`, inside the same grant, so one directory holds all of
+the layer's state and one deletion removes it.
+
+**Linux:** zerobrew's Linux bottles assume a fixed prefix. The sandbox's mount
+view can bind the per-sandbox directory at that path, so no length limit
+applies. The exact path, the glibc floor, and whether `library_grants` must
+learn the x86_64 loader are settled by the Linux qualification task. Until
+then, `brew` on Linux fails with a message naming the gap.
+
+*Alternatives:*
+- `/opt/zb` per user: one `uninstall` would affect every sandbox, and a
+  running sandbox would see another's changes.
+- The workspace: not executable through the alias.
+- `synthetic.conf`: needs a reboot and still needs a writable target.
+
+### D4. The macOS signer is private to the applet
+Before calling `execute`, the applet sets its own process `PATH` to a private
+directory of links to the runtime binary: `codesign` and `sw_vers`.
+`install_name_tool`, `otool`, `xcrun` and `cc` are links that log and fail, so
+a need for them shows up instead of silently reaching nothing. This directory
+is never in the session's `PATH`. The `codesign` applet:
+- **ad-hoc or linker-signed slices:** recomputes every CodeDirectory's code
+  slots, writing to a temporary copy and renaming it over the original.
+  Special slots are unchanged, because zerobrew never touches the blobs they
+  hash.
+- **certificate-signed slices** (non-empty CMS, or no `CS_ADHOC`): refuses
+  them in this change. Converting to ad-hoc is a follow-up once a bottle that
+  needs it is found.
+- **unsigned slices:** refuses them, because adding a signature isn't an
+  in-place edit.
+- **fat files:** handles each slice separately.
+- **layout changes:** refuses any slice whose `codeLimit` isn't the signature
+  offset, or whose slot count doesn't match it.
+
+The technique (rehash in place, as lld and Zig's linker do for ad-hoc
+signatures) is recorded in `docs/prior-art.md`. The tools aren't taken.
+
+*Alternative:* sign natively upstream in zerobrew. That's preferred long term,
+but it's a third-party contribution and the owner's call.
+
+### D5. Self-verification and rollback
+zerobrew's signing failure is invisible (see Context), so the applet doesn't
+trust it.
+- **After `execute`,** the applet walks every keg in the plan and checks every
+  Mach-O with the same parser, in check mode.
+- **On failure,** under the same lock, it unlinks the plan's kegs, removes
+  their records and removes the kegs, reports the first bad file with its
+  reason, and exits non-zero. A binary the kernel would kill never stays on
+  `PATH`.
+- **Any `post_install_failures`** are treated the same way, except
+  `ca-certificates`: the applet writes devcroft's trust bundle into that keg's
+  `cert.pem` instead of running the step, which needs `/usr/bin/security`.
+- **Window:** between link and verification, unverified binaries are on
+  `PATH` for a moment. Under the accident-protection threat model that's
+  acceptable and documented. A separate link step would need an upstream API.
+
+### D6. Refused and serialized operations
+- **Source builds:** a plan that contains any `InstallMethod::Source` is
+  refused before download, naming the formulae.
+- **Lock:** `install`, `uninstall` and rollback hold one applet lock,
+  `<prefix>/.zerobrew/brew.lock`, from planning to the last write. Upstream
+  `uninstall` takes no lock.
+- **`uninstall`:** it refuses a formula that another installed formula depends
+  on, and lists the formulae that depend on it.
+
+### D7. PATH position
+A new generation's `PATH` is: the project's entries, then
+`<prefix>/bin` and `<prefix>/sbin`, then the shell directory, then the runtime
+directory. Putting the project first keeps the project environment
+authoritative over the personal layer. The entries exist from `up`, so new
+installs appear in running sessions without per-session activation.
+
+The prefix entries are present only where the grant is. `remove-tooling-layer`'s
+requirement "A new generation composes only the project's environment and
+devcroft's runtime" is amended by an explicit task in this change.
+
+**If the project environment exports its own `brew`:** `up` warns once, and the
+applet stays reachable at its runtime path. devcroft doesn't shadow the
+project.
+
+### D8. Network: no egress of its own
+`brew` uses the session's network policy as is. Its hosts
+(`formulae.brew.sh`, `ghcr.io`, and the blob host behind `ghcr.io`'s redirect)
+must be in the manifest's `[network] allow`. If they aren't, `brew install`
+fails with exit 3, names the missing hosts, and names the manifest line to
+add. The exact host set is measured in a task.
+
+*Alternative:* a user-configuration field with its own origin. Rejected for
+now: it would be a new authority that every session process, including an
+agent, receives. The broker isn't a precedent, because a broker grants no
+egress of its own.
+
+### D9. Who installs
+Every process in the session can run `brew`, including an agent. That's the
+session's own authority, and blocking it isn't feasible cleanly. `status`
+lists the installed formulae with their versions. When the lifecycle hook
+runner launches an install, `status` records the hook as its origin; any other
+install shows an unknown origin. Origin is never inferred from the writable
+database or an environment variable.
+
+### D10. Delivery
+- **Now:** zerobrew is a git dependency pinned to a revision, behind
+  `research-brew`, until macOS and Linux qualify.
+- **At qualification:** the gate is removed.
+- **Before a crates.io release** (`cargo publish` rejects git dependencies),
+  one of:
+  - published `zb_*` crates;
+  - a vendored copy under `vendor/` with its licenses, added to the `include`
+    allowlist.
+
+  This is an open question.
+- **MSRV:** it moves to 1.96 when the gate is removed.
+
+### D11. Ships in 1.0
+`brew` is part of 1.0, on macOS and Linux (owner's decision, 2026-12-11).
+`docs/roadmap.md` says 1.0 adds evidence, not features. This change amends
+that section to name `brew` as the one feature 1.0 adds (task 2.3), and adds
+it to `prepare-v1-release`'s stable surface and release gate (task 1.2).
+Two consequences:
+- **Qualification:** groups 6 and 7 become part of the 1.0 gate.
+- **Delivery:** the decision in D10 must be settled before the 1.0 release.
+
+*Alternative:* a release after 1.0. Rejected by the owner: `brew` is the
+familiarity 1.0 is meant to have.
+
+## Risks / Trade-offs
+
+- **[A bottle outside the measured formats: unsigned slice, certificate
+  signature, or a slice whose layout changes]** → The signer refuses it, D5
+  rolls the install back, and the error names the file. A qualification task
+  measures how often this happens across a sample of homebrew-core.
+- **[`install_name_tool` needed: a version fix lengthens a dylib path]** →
+  The install fails visibly through the logging stub, and D5 rolls back.
+  Qualification runs a full plan on the effective macOS version, with one
+  formula that installs and one that's refused.
+- **[zerobrew API churn]** → A pinned revision, with a qualification run
+  before each bump.
+- **[Every sandbox downloads separately]** → Accepted for this change. A
+  shared, content-addressed blob cache is a follow-up with its own isolation
+  review.
+- **[Allowing `ghcr.io` opens it to any OCI pull from the session]** →
+  Documented in `docs/threat-model.md`. The manifest's author opts in
+  explicitly.
+- **[A prefix left behind after the sandbox's state was deleted by hand]** →
+  The owner file still names it. `up` refuses a mismatch, and `doctor` lists
+  prefixes with no sandbox.
+- **[The host crash-report hang]** (on the measuring Mac, any non-platform
+  binary killed by a fatal signal stayed in `UE`) → Not caused by devcroft.
+  Tests never execute a deliberately broken binary. They check signatures
+  instead.
+
+## Migration Plan
+
+- **New generations only.** A new runtime generation carries the `brew`
+  applet, so running sandboxes keep their generation until `up --recreate`.
+- **Host prerequisite:** the owner creates `/opt/zb` once.
+- **Rollback:** build without `research-brew`, or remove `/opt/zb`. `up` then
+  grants nothing, and existing prefixes are inert files the owner can delete.
+
+## Open Questions
+
+- **Delivery before crates.io:** published `zb_*` crates or a vendored copy
+  (D10).
+- **Linux prefix:** the path and glibc floor, and whether x86_64 needs a new
+  loader grant (D3).
+- **Post-install failures other than `ca-certificates`:** roll back or keep as
+  "incomplete". D5 chooses rollback; revisit if a common formula fails its
+  post-install harmlessly.
