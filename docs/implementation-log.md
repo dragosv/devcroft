@@ -1541,3 +1541,59 @@ when it reuses them. `tests/brew_signer_and_rollback.rs` asserts that the
 store is empty after each failure and that the retry runs `jq`. That test
 needs `research-brew` and `test-support`, so default CI doesn't compile it.
 It ran on macOS 15.8.3 arm64 with the `test` row.
+
+**The zerobrew signer spike (2026-12-11, macOS 15.8.3 arm64).**
+`spikes/zerobrew-signer` linked zerobrew at `52094783` and put only its own
+applets on the installer's `PATH`. Four findings shaped
+`add-brew-package-layer`:
+
+- **zerobrew's warnings are invisible.** With a signer that failed, signed
+  nothing or was missing, zerobrew reported `installed=2` and no error.
+  It logs a failed `codesign` with `warn!`, and without a `tracing`
+  subscriber that reaches no one. The kernel then killed the binaries
+  (exit 137). Only the driver's own check after `execute` caught all three
+  files. That check is now the applet's verification (D5), and it never
+  runs the binaries it checks.
+- **A link isn't a grant.** A link from `/opt/zb/<id>` into the workspace
+  doesn't make the prefix usable. Seatbelt refuses both the exec and the
+  dyld load through the link, so the prefix gets its own grant
+  (`brew:prefix`).
+- **An in-place overwrite kills.** A Mach-O rewritten in place after it has
+  run is killed by the kernel on its next run. The signer writes a copy and
+  renames it over the original.
+- **The host's `liblzma` is refused.** A build that linked the host
+  Homebrew's `liblzma` couldn't start inside a sandbox, which is correct.
+  `xz2` is linked statically.
+
+**What a 57-formula sample found in the brew applet (2026-12-11).**
+`add-brew-package-layer` tasks 6.2 to 6.4, on macOS 15.8.3 arm64. Five
+defects, all fixed. The first run of the sample installed 51 of 57.
+
+- **Every install reinstalled.** zerobrew's plan includes kegs that are
+  already installed, and `execute` records them again. The applet's
+  "already installed" branch never ran. Two sessions installing the same
+  formula both reported "installed". The applet now drops installed kegs
+  from the plan while it holds the lock.
+- **`chmod` wasn't on the private `PATH`.** zerobrew's `set_permissions`
+  post-install step runs `chmod` by name, and the applet's `PATH` is the
+  private tools directory only. That failed python@3.13, redis, and nmap
+  through python@3.15. The runtime's `chmod` applet is now linked there.
+- **Object files were treated as code.** The check refused ruby's `.o`
+  files and go's `.syso` as unsigned. Mach-O object and dSYM files are
+  never signed, and they never run. The signer and the check now handle
+  only executables, dylibs, bundles and the dynamic linker.
+- **Copy and rename broke hard links.** perl's bottle hard-links
+  `bin/perl5.44.0` to `bin/perl`. Re-signing one name through a copy gave
+  that name a new file and left the other name patched and stale. zerobrew
+  then had nothing left to patch under the other name, and never signed
+  it. That made the failure depend on order: perl installed in the first
+  run and failed in the second. A file with several links is now rewritten
+  in place, which is safe because nothing in a fresh store entry has run.
+- **Stubs failed silently.** zerobrew captures a tool's output, so a stub's
+  message went unseen. Each call is now also appended to
+  `.zerobrew/stub-calls.log`. The sample made no such call.
+
+A runtime generation isn't rebuilt while the generation number stays the
+same. So after a rebuild, a sandbox kept running the previous binary's
+applets until `up --recreate`. The first retry of the five fixes measured
+the old binary for that reason.

@@ -519,3 +519,19 @@ devcroft changes. Orca prefills permission-bypass flags (for example
 `--dangerously-skip-permissions`). `add-agent-editor-acp` therefore requires
 that a client's approval never widens the sandbox's policy.
 
+## zerobrew, and the ad-hoc rehash from lld and Zig's linker
+
+zerobrew (<https://github.com/zerobrewhq/zerobrew>, read and linked at
+`52094783`, 2026-12-03) reimplements Homebrew's bottle installer in Rust.
+`add-brew-package-layer` links its `zb_io` and `zb_core` crates as a
+library behind `research-brew`. devcroft never runs zerobrew's binary, and
+it puts no host tool on the installer's `PATH`. Homebrew's own bottles,
+API and prefix layout are what zerobrew reads. devcroft takes nothing from
+Homebrew's Ruby code.
+
+zerobrew runs `codesign` for every Mach-O it rewrites. devcroft answers that
+call with a private applet (`src/brew/macho.rs`) that recomputes the
+CodeDirectory's code-slot hashes in place and keeps everything else in the
+signature. That's how lld (`ld64.lld`) and Zig's linker produce an ad-hoc,
+linker-signed signature without `codesign`. A certificate signature or an
+unsigned file can't be produced that way, so the applet refuses both.

@@ -248,6 +248,19 @@ authorised to do through the tools it legitimately has.
   this boundary exists at all; `devcroft doctor` names both halves of the
   degradation, and `up` says which case a given sandbox is in.
 
+- **The brew layer's default hosts are an outbound channel too.** In a
+  research build (`research-brew`, `add-brew-package-layer` D8), a
+  deny-default sandbox with a brew prefix allows `formulae.brew.sh`,
+  `ghcr.io` and `pkg-containers.githubusercontent.com` with origin
+  `brew:network`. The rule is per sandbox, not per process. Any process in
+  the session can pull any public OCI image from `ghcr.io`, and `ghcr.io`
+  accepts a push from anyone who holds a token. A project that wants none
+  of this sets `[network] brew = false`. Then no `brew:network` rule is
+  compiled, and `brew install` fails with exit 3, naming the key.
+  `policy --render` and `why --host` show each rule and its origin.
+  Bottles are personal and non-reproducible: they're never part of the
+  project's guarantee.
+
 The value is that the boundary moves out of the prompt and into infrastructure.
 That is a real gain and a bounded one.
 

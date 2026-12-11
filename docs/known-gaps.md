@@ -1472,3 +1472,57 @@ layer only made it visible (`tests/brew_trust_bundle.rs` uses `github.com`
 for that reason). Closing it means building the bundle from the keychain's
 trust settings instead of `/etc/ssl/cert.pem`. That changes `trust_store`'s
 inputs, so it needs its own change.
+
+## brew: what the personal layer can't do yet (`add-brew-package-layer`, research build)
+
+- **There's a window between link and verification.** zerobrew links a
+  keg into the prefix's `bin` before the applet checks the keg's Mach-O
+  files. Until the check fails and the rollback ends, another session of
+  the same sandbox can see an executable whose signature doesn't match.
+  macOS kills such a binary when it runs (exit 137). Installs and
+  uninstalls are serialized by the applet's lock, but running programs
+  don't take it.
+- **Some formats are refused.** A Mach-O with no signature, or with a
+  certificate signature, can't be re-signed without `codesign`. So an
+  install whose relocation changes such a file is rolled back, and the
+  error names the file. `install_name_tool` is a stub, so a relocation that
+  doesn't fit in place fails the same way. Source builds, casks, taps,
+  `upgrade` and services are refused before any download.
+- **Every sandbox downloads separately.** Each prefix keeps its own blob
+  cache and store under `.zerobrew/`. Nothing is shared between sandboxes.
+  `up --recreate` wipes the prefix, so the next install downloads again.
+- **Nothing is restored.** The layer is personal and non-reproducible.
+  `devcroft status` lists what's installed, and `up --recreate` empties it.
+
+## brew: a homebrew-core sample of 57 formulae (`add-brew-package-layer` 6.2, research build)
+
+Measured on 2026-12-11 on macOS 15.8.3 (arm64), provider pixi, one
+`brew install` per formula in one sandbox: ripgrep, fd, bat, fzf, jq, yq,
+htop, tmux, wget, git, gh, tree, findutils, gnu-sed, gawk, grep, cmake,
+ninja, pkgconf, autoconf, automake, libtool, python@3.13, node, go, ruby,
+perl, gnupg, git-lfs, neovim, vim, zsh, fish, shellcheck, shfmt, sqlite,
+postgresql@17, redis, lua, luajit, pandoc, hugo, btop, watch, gnu-tar,
+p7zip, rsync, nmap, ncdu, direnv, starship, zoxide, eza, git-delta,
+hyperfine, just and lazygit. With their dependencies, that's 121 bottles.
+
+- **56 of 57 install.** The first run installed 51. Fixing the defects it
+  found brought that to 56 (`docs/implementation-log.md`). python@3.13,
+  ruby, go, redis, nmap and perl each ran afterwards. perl installed three
+  times in a row once the hard-link fix was in.
+- **postgresql@17 is refused.** Its post-install step `init_data_dir` isn't
+  supported by zerobrew, so the install fails and is rolled back. That's
+  design D5's rule for every post-install failure other than
+  `ca-certificates`.
+- **The Mach-O files in the 121 bottles:** 803 ad-hoc signed, 201
+  linker-signed, 34 unsigned object files (`.o`, Go's `.syso`) and 97
+  unsigned dSYM companions. A scan of the downloaded blobs found no
+  certificate-signed file, no fat file and no unsigned executable, dylib
+  or bundle. Object and dSYM files are never signed and never run, so the
+  signer and the check skip them.
+- **`install_name_tool`, `otool`, `xcrun` and `cc` were never called.** The
+  stubs' log (`.zerobrew/stub-calls.log`) stayed empty. Every relocation fit
+  in place with a 12-character prefix.
+
+The refusal list is unchanged: certificate-signed and unsigned code,
+relocations that don't fit in place, source builds, and unsupported
+post-install steps.

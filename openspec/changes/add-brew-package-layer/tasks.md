@@ -31,7 +31,7 @@
 - [x] 4.8 `uninstall`: refuse a formula with installed dependents and list them. Hold the applet lock from the dependency check to the last write.
 - [x] 4.9 `list` and `info`: read zerobrew's database and print the formulae and their versions. Write nothing.
 - [x] 4.10 `status`: show the prefix and installed formulae under a personal-layer heading that says the layer isn't restored on recreate. Formulae come from the `Cellar` directory names (`brew_prefix::installed`), never from the database the session can write, and are escaped; every install shows origin "unknown" until 4.11.
-- [ ] 4.11 Record the hook runner as an install's origin when it launched it, and "unknown" otherwise (design D9), in a record the session can't forge, and show it in `status`.
+- [x] 4.11 Record the hook runner as an install's origin when it launched it, and "unknown" otherwise (design D9), in a record the session can't forge, and show it in `status`. Done: the keeper lists the `Cellar` before and after the hooks (before any service or session exists) and writes one `devcroft-brew-hook-installs:` line to its log, a line the hooks' relayed output can't start; `up` takes the first such line, keeps only kegs it saw appear since its own snapshot, and records them in the state directory (`brew-hook-installs.json`). Asserted in `tests/brew_hook_origin.rs`, with a hook that prints a forged claim first.
 
 ## 5. macOS signer and verification
 
@@ -43,10 +43,10 @@
 
 ## 6. Qualification on macOS (blocks removing the gate)
 
-- [ ] 6.1 Run the full brew-layer, policy and lifecycle scenarios on macOS arm64 with two providers (pixi and devenv). Report the OS, the backend, the provider rows and every skip.
-- [ ] 6.2 Sample homebrew-core: install at least 50 popular CLI formulae. Record how many contain unsigned, certificate-signed or fat Mach-O files, need `install_name_tool`, or fail a post-install. Record the results in `docs/known-gaps.md`, and set the refusal list from them.
-- [ ] 6.3 Check that the runtime's redirect library loads in a re-signed binary and that a process it starts sees the sandbox's user (`getpwuid`, not only `$USER`).
-- [ ] 6.4 Two sessions of one sandbox install at the same time. Both installs end complete and verified.
+- [x] 6.1 Run the full brew-layer, policy and lifecycle scenarios on macOS arm64 with two providers (pixi and devenv). Report the OS, the backend, the provider rows and every skip. Done on 2026-12-11, macOS 15.8.3 arm64, Seatbelt: a 17-check scenario (render, `why`, install, `PATH`, uninstall refusal, `upgrade`, `status`, a denied host, recreate, `brew = false`, `rm`) passed on copies of `samples/pixi-sample` and `samples/devenv-sample`. On devenv the project's own `jq` wins `PATH`, as designed. The e2e tests ran on the `test` row only; the harness has no pixi or devenv row, and the nix, flox and devbox rows weren't run. No skips.
+- [x] 6.2 Sample homebrew-core: install at least 50 popular CLI formulae. Record how many contain unsigned, certificate-signed or fat Mach-O files, need `install_name_tool`, or fail a post-install. Record the results in `docs/known-gaps.md`, and set the refusal list from them. 57 formulae, 121 bottles; 56 install, postgresql@17 is refused (`init_data_dir` isn't supported by zerobrew). No certificate-signed, fat, or unsigned executable file; no stub call. Results in `docs/known-gaps.md`, the five defects found in `docs/implementation-log.md`. The refusal list is unchanged.
+- [x] 6.3 Check that the runtime's redirect library loads in a re-signed binary and that a process it starts sees the sandbox's user (`getpwuid`, not only `$USER`). Measured with `bash` from a bottle, relocated to the prefix and re-signed: `~` with `HOME` unset gives the sandbox's home, `/bin/sh` is redirected, its child's `whoami` is `devcroft`; asserted in `tests/brew_signer_and_rollback.rs`.
+- [x] 6.4 Two sessions of one sandbox install at the same time. Both installs end complete and verified. Found that zerobrew plans installed kegs again and `execute` re-records them; the applet now drops them from the plan under the lock, so the second session reports `already installed`. Asserted in `tests/brew_signer_and_rollback.rs`.
 
 ## 7. Linux
 
@@ -59,9 +59,9 @@
 - [ ] 8.1 Decide published `zb_*` crates or a vendored copy (design D10). With a vendored copy, add it with an anchored entry to the `include` allowlist and check `cargo package --list`. Raise `rust-version` to 1.96 in the same commit as removing the gate.
 - [ ] 8.2 Remove the `research-brew` gate only after groups 6 and 7 pass. Regenerate `THIRD-PARTY-LICENSES.md` then (zerobrew enters the default tree), and add Homebrew's BSD-2-Clause notice (`LICENSE-HOMEBREW`, at the zerobrew repository's root, not inside the crates) through `scripts/license-texts/`.
 - [ ] 8.3 Documentation:
-  - `docs/invariants.md`: drop "research only" from the `brew:prefix` row.
-  - `docs/threat-model.md`: what the default `brew:network` hosts open (`ghcr.io` accepts pushes with a token), and the `[network] brew = false` opt-out.
-  - `docs/known-gaps.md`: the window between link and verification, the refused formats and the per-sandbox downloads.
-  - `docs/prior-art.md`: the in-place ad-hoc rehash, from lld and Zig's linker.
-  - `README.md`: one usage line and the `/opt/zb` prerequisite, each checked against the code.
-- [ ] 8.4 `docs/implementation-log.md`: record the spike's findings (the invisible `warn!`, the link refusal, the in-place overwrite kill, the static `liblzma`) and anything in this change that turned out wrong.
+  - [ ] `docs/invariants.md`: drop "research only" from the `brew:prefix` row (with 8.2).
+  - [x] `docs/threat-model.md`: what the default `brew:network` hosts open (`ghcr.io` accepts pushes with a token), and the `[network] brew = false` opt-out.
+  - [x] `docs/known-gaps.md`: the window between link and verification, the refused formats and the per-sandbox downloads.
+  - [x] `docs/prior-art.md`: the in-place ad-hoc rehash, from lld and Zig's linker.
+  - [ ] `README.md`: one usage line and the `/opt/zb` prerequisite, each checked against the code (with 8.2, once a published build has `brew`).
+- [x] 8.4 `docs/implementation-log.md`: record the spike's findings (the invisible `warn!`, the link refusal, the in-place overwrite kill, the static `liblzma`) and anything in this change that turned out wrong. Done: the spike entry, the store-entry retry bug, and the five defects the sample found.
