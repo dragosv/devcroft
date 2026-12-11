@@ -1,0 +1,16 @@
+[package]
+name = "zerobrew-signer-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Standalone: not a member of devcroft's workspace.
+[workspace]
+
+[dependencies]
+zb_io = { git = "https://github.com/zerobrewhq/zerobrew", rev = "52094783e2cc45fc01a3bdcf417f7c4a28bf0813" }
+zb_core = { git = "https://github.com/zerobrewhq/zerobrew", rev = "52094783e2cc45fc01a3bdcf417f7c4a28bf0813" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+sha2 = "0.10"
+sha1 = "0.10"
+libc = "0.2"
