@@ -251,7 +251,7 @@ fn host_compatible_executable_bytes(host: &HostPlatform) -> Vec<u8> {
             CpuArch::Aarch64 => object::macho::CPU_TYPE_ARM64,
             CpuArch::X86_64 => object::macho::CPU_TYPE_X86_64,
         };
-        let minos = (13u32 << 16) | 0;
+        let minos = 13u32 << 16; // 13.0 (major << 16 | minor)
         let cmdsize = 24u32;
         let mut b = Vec::with_capacity(32 + cmdsize as usize);
         b.extend_from_slice(&0xFEED_FACFu32.to_le_bytes());
@@ -296,7 +296,7 @@ fn ungranted_dep_executable_bytes(host: &HostPlatform) -> Vec<u8> {
             CpuArch::Aarch64 => object::macho::CPU_TYPE_ARM64,
             CpuArch::X86_64 => object::macho::CPU_TYPE_X86_64,
         };
-        let minos = (13u32 << 16) | 0;
+        let minos = 13u32 << 16; // 13.0 (major << 16 | minor)
         let build_cmdsize = 24u32;
         let dylib_path = b"/nix/store/fake/libfoo.dylib\0";
         let dylib_cmdsize = ((24 + dylib_path.len()).div_ceil(8) * 8) as u32;
@@ -398,6 +398,7 @@ fn write_tar_gz_bin_agent(bin_bytes: &[u8]) -> Vec<u8> {
     gz.finish().unwrap()
 }
 
+#[allow(clippy::too_many_arguments)] // one per recipe field the tests vary
 fn make_recipe_toml(
     name: &str,
     version: &str,

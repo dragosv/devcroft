@@ -536,13 +536,15 @@ min_os = "{os_ver}"
         ),
     ];
 
-    let mut uc_base = devcroft::config::UserConfig::default();
-    uc_base.agent = Some(devcroft::config::AgentSelectionConfig {
-        name: "fixture-cred".into(),
-        version: None,
-        auth: Some("api-key".into()),
-        strip_runtime_env: vec![],
-    });
+    let mut uc_base = devcroft::config::UserConfig {
+        agent: Some(devcroft::config::AgentSelectionConfig {
+            name: "fixture-cred".into(),
+            version: None,
+            auth: Some("api-key".into()),
+            strip_runtime_env: vec![],
+        }),
+        ..Default::default()
+    };
     uc_base
         .agent_credentials
         .insert("fixture-cred".into(), cred_cmd);

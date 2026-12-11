@@ -380,7 +380,7 @@ fn header_checks_refuse_escaping_entrypoint_fat_macho_minos_and_glibc_version_r(
     std::fs::create_dir_all(content.join("bin")).unwrap();
     std::fs::write(
         content.join("bin/fixture"),
-        synthetic_macho64(object::macho::CPU_TYPE_ARM64, (15 << 16) | 0),
+        synthetic_macho64(object::macho::CPU_TYPE_ARM64, 15 << 16), // minos 15.0 (major << 16 | minor)
     )
     .unwrap();
     let err = verify_object_headers(&content, &mac_res).unwrap_err();
@@ -684,7 +684,10 @@ fn synthetic_elf64_with_verneed(e_machine: u16, ver_str: &[u8]) -> Vec<u8> {
     out
 }
 
-fn build_tar_bytes(entries: &[(&[u8], u8, u32, &[u8], &[u8])]) -> Vec<u8> {
+/// One tar entry: name, type flag, mode, body, link name.
+type TarEntry<'a> = (&'a [u8], u8, u32, &'a [u8], &'a [u8]);
+
+fn build_tar_bytes(entries: &[TarEntry<'_>]) -> Vec<u8> {
     let mut out = Vec::new();
     for (name, kind, mode, body, linkname) in entries {
         let mut hdr = [0u8; 512];

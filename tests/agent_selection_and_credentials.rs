@@ -879,7 +879,7 @@ fn credential_command_execution_limits_and_cli_doctor_status() {
     let bad_from_cfg = Command::new(bin)
         .args(["up", "--recreate", "--yes", "--agent-from-config"])
         .env("HOME", &user_home)
-        .env("XDG_CONFIG_HOME", &dir.join("empty-xdg"))
+        .env("XDG_CONFIG_HOME", dir.join("empty-xdg"))
         .current_dir(&repo)
         .output()
         .unwrap();

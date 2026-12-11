@@ -286,7 +286,7 @@ fn ungranted_provider_dep_bytes(host: &HostPlatform, dep_path: &str) -> Vec<u8> 
             CpuArch::Aarch64 => object::macho::CPU_TYPE_ARM64,
             CpuArch::X86_64 => object::macho::CPU_TYPE_X86_64,
         };
-        let minos = (13u32 << 16) | 0;
+        let minos = 13u32 << 16; // 13.0 (major << 16 | minor)
         let build_cmdsize = 24u32;
         let mut dylib_bytes = dep_path.as_bytes().to_vec();
         dylib_bytes.push(0);

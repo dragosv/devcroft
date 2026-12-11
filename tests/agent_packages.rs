@@ -162,7 +162,7 @@ fn host_compatible_executable_bytes(host: &HostPlatform) -> Vec<u8> {
             CpuArch::Aarch64 => object::macho::CPU_TYPE_ARM64,
             CpuArch::X86_64 => object::macho::CPU_TYPE_X86_64,
         };
-        let minos = (13u32 << 16) | 0;
+        let minos = 13u32 << 16; // 13.0 (major << 16 | minor)
         let cmdsize = 24u32;
         let mut b = Vec::with_capacity(32 + cmdsize as usize);
         b.extend_from_slice(&0xFEED_FACFu32.to_le_bytes());

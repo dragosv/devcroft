@@ -1,7 +1,7 @@
 //! Host platform/libc detection and pre-download + post-extraction binary
 //! header/ABI checks (`add-agent-packages` Task 2.1).
 
-use std::ffi::{CStr, CString};
+use std::ffi::CStr;
 use std::path::{Path, PathBuf};
 
 use object::read::elf::{ElfFile64, FileHeader as _, ProgramHeader as _};
@@ -67,7 +67,7 @@ impl HostPlatform {
 
 #[cfg(target_os = "macos")]
 fn macos_product_version() -> Result<OsVersion, AgentPackageError> {
-    let name = CString::new("kern.osproductversion").expect("static cstr");
+    let name: &CStr = c"kern.osproductversion";
     let mut len: libc::size_t = 0;
     // SAFETY: querying the byte length of `kern.osproductversion` sysctl with null buffer.
     if unsafe {

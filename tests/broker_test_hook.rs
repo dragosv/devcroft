@@ -237,12 +237,11 @@ mod test_support_build {
 
         let deadline = Instant::now() + Duration::from_secs(10);
         let fake_port: u16 = loop {
-            if port_file.is_file() {
-                if let Ok(text) = fs::read_to_string(&port_file)
-                    && let Ok(p) = text.trim().parse()
-                {
-                    break p;
-                }
+            if port_file.is_file()
+                && let Ok(text) = fs::read_to_string(&port_file)
+                && let Ok(p) = text.trim().parse()
+            {
+                break p;
             }
             assert!(
                 Instant::now() < deadline,
