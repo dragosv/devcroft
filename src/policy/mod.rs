@@ -199,6 +199,10 @@ pub enum Origin {
     /// An opt-in, data-only host macOS SDK grant resolved by devcroft
     /// itself (`add-pixi-macos-sdkroot`, `remove-manifest-filesystem` D1).
     HostMacosSdk,
+    /// The sandbox's own Homebrew prefix `/opt/zb/<id>`, read-write
+    /// (`crate::brew_prefix`, research-only `research-brew` feature).
+    /// Never from a manifest or a provider.
+    BrewPrefix,
     /// A grant or host of the confined materialization context
     /// (`add-confined-materialization` C3): a host named by the lock
     /// (`materialization:<provider>`), or one a backend is measured to
@@ -240,6 +244,7 @@ impl<'de> serde::Deserialize<'de> for Origin {
             "identity" => Ok(Origin::Identity),
             "credential:broker" => Ok(Origin::CredentialBroker),
             "host:macos-sdk" => Ok(Origin::HostMacosSdk),
+            "brew:prefix" => Ok(Origin::BrewPrefix),
             t => match (
                 t.strip_prefix("manifest:"),
                 t.strip_prefix("provider:"),
@@ -292,6 +297,7 @@ impl std::fmt::Display for Origin {
             Origin::CredentialBroker => write!(f, "credential:broker"),
             Origin::Agent(recipe) => write!(f, "agent:{recipe}"),
             Origin::HostMacosSdk => write!(f, "host:macos-sdk"),
+            Origin::BrewPrefix => write!(f, "brew:prefix"),
             Origin::Runtime(generation) => write!(f, "runtime:gen-{generation}"),
             Origin::Materialization {
                 provider,
@@ -730,6 +736,14 @@ impl CompiledPolicy {
     pub fn with_macos_sdk_grant(mut self, path: impl Into<String>) -> Self {
         self.filesystem_read
             .push(AnnotatedValue::new(path, Origin::HostMacosSdk));
+        self
+    }
+
+    /// The sandbox's Homebrew prefix, read-write, with origin `brew:prefix`
+    /// (`crate::brew_prefix`). Read-write grants also allow exec.
+    pub fn with_brew_prefix(mut self, path: impl Into<String>) -> Self {
+        self.filesystem_allow
+            .push(AnnotatedValue::new(path, Origin::BrewPrefix));
         self
     }
 

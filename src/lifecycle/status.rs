@@ -486,6 +486,7 @@ mod tests {
                     runtime_host_libraries: Vec::new(),
                     local_temp: None,
                     macos_sdk_grant: None,
+                    brew_prefix: None,
                     host_shell_grants: Vec::new(),
                 },
             )

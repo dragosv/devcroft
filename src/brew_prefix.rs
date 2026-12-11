@@ -1,0 +1,266 @@
+//! The per-sandbox Homebrew prefix `/opt/zb/<id>` (research only).
+//!
+//! Compiled into a session's policy only behind the non-default
+//! `research-brew` feature, and only on macOS. A `brew` applet built on
+//! zerobrew relocates bottles into a prefix of at most 12 characters so
+//! every load-path rewrite fits in place. `/opt/zb/` plus a 4-character id
+//! is exactly 12.
+//!
+//! Measured on macOS 15.8.3 (the zerobrew signer spike): Seatbelt refuses an
+//! exec or a dyld load whose path passes through `/opt/zb/<id>` even when
+//! the link's target is inside the workspace grant. So the prefix is a real
+//! directory under `/opt/zb`, granted read-write with origin `brew:prefix`,
+//! and never a link into the workspace.
+//!
+//! The owner creates `/opt/zb` once (`sudo mkdir /opt/zb && sudo chown
+//! $USER /opt/zb`). Without it, `up` prints one warning and grants nothing.
+//!
+//! Not settled here: wiping the prefix on recreate or
+//! `rm`, reserving the id across generations, network, and the applet.
+
+use std::path::{Path, PathBuf};
+
+/// The directory every sandbox prefix lives in.
+pub const ROOT: &str = "/opt/zb";
+
+/// The file inside a prefix naming the sandbox that owns it.
+pub const OWNER_FILE: &str = ".devcroft-sandbox";
+
+/// Four characters from `[a-z2-7]`, derived from the project root and
+/// sandbox name: stable across `up`, distinct between sandboxes with
+/// probability 1 - 2^-20 per pair. A collision is detected by the owner
+/// file and refused, never shared.
+pub fn id(project_root: &Path, sandbox: &str) -> String {
+    use sha2::{Digest, Sha256};
+    const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
+    let mut h = Sha256::new();
+    h.update(project_root.as_os_str().as_encoded_bytes());
+    h.update([0u8]);
+    h.update(sandbox.as_bytes());
+    let digest = h.finalize();
+    let bits = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]);
+    (0..4)
+        .map(|i| ALPHABET[((bits >> (27 - 5 * i)) & 31) as usize] as char)
+        .collect()
+}
+
+/// What the owner file holds for this sandbox.
+fn owner_record(project_root: &Path, sandbox: &str) -> String {
+    format!("{}\n{sandbox}\n", project_root.display())
+}
+
+/// Why a prefix could not be prepared.
+#[derive(Debug)]
+pub enum PrefixError {
+    /// `/opt/zb` is absent: not an error, the feature is simply off here.
+    RootMissing,
+    /// Anything else, with the path named.
+    Refused(String),
+}
+
+/// Create or reuse `<root>/<id>` for this sandbox and return its path.
+///
+/// Refuses, naming the path, when `root` or the prefix is a symlink, is not
+/// owned by the current user, is writable by group or others, or belongs to
+/// another sandbox. `root` is a parameter only so tests can use a temporary
+/// directory; `up` passes [`ROOT`].
+pub fn prepare(root: &Path, project_root: &Path, sandbox: &str) -> Result<PathBuf, PrefixError> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+
+    let uid = nix_uid();
+    let check = |path: &Path| -> Result<(), PrefixError> {
+        let meta = std::fs::symlink_metadata(path)
+            .map_err(|e| PrefixError::Refused(format!("{}: {e}", path.display())))?;
+        if meta.file_type().is_symlink() {
+            return Err(PrefixError::Refused(format!(
+                "{} is a symlink; the brew prefix must be a real directory",
+                path.display()
+            )));
+        }
+        if !meta.is_dir() {
+            return Err(PrefixError::Refused(format!(
+                "{} is not a directory",
+                path.display()
+            )));
+        }
+        if meta.uid() != uid {
+            return Err(PrefixError::Refused(format!(
+                "{} is owned by uid {}, not by the current user (uid {uid})",
+                path.display(),
+                meta.uid()
+            )));
+        }
+        if meta.mode() & 0o022 != 0 {
+            return Err(PrefixError::Refused(format!(
+                "{} is writable by group or others (mode {:o})",
+                path.display(),
+                meta.mode() & 0o7777
+            )));
+        }
+        Ok(())
+    };
+
+    match std::fs::symlink_metadata(root) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(PrefixError::RootMissing),
+        _ => check(root)?,
+    }
+    let prefix = root.join(id(project_root, sandbox));
+    if prefix.as_os_str().len() > 12 && root == Path::new(ROOT) {
+        return Err(PrefixError::Refused(format!(
+            "{} is longer than 12 characters",
+            prefix.display()
+        )));
+    }
+    match std::fs::DirBuilder::new().mode(0o755).create(&prefix) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(PrefixError::Refused(format!("{}: {e}", prefix.display()))),
+    }
+    // After create: whatever is there now is what gets granted.
+    check(&prefix)?;
+
+    let owner = prefix.join(OWNER_FILE);
+    let want = owner_record(project_root, sandbox);
+    match std::fs::read_to_string(&owner) {
+        Ok(have) if have == want => {}
+        Ok(have) => {
+            return Err(PrefixError::Refused(format!(
+                "{} belongs to another sandbox ({}); remove it or rename this sandbox",
+                prefix.display(),
+                have.lines().collect::<Vec<_>>().join(", ")
+            )));
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            let empty = std::fs::read_dir(&prefix)
+                .map_err(|e| PrefixError::Refused(format!("{}: {e}", prefix.display())))?
+                .next()
+                .is_none();
+            if !empty {
+                return Err(PrefixError::Refused(format!(
+                    "{} is not empty and names no owner; remove it first",
+                    prefix.display()
+                )));
+            }
+            write_new(&owner, want.as_bytes())
+                .map_err(|e| PrefixError::Refused(format!("{}: {e}", owner.display())))?;
+        }
+        Err(e) => return Err(PrefixError::Refused(format!("{}: {e}", owner.display()))),
+    }
+    Ok(prefix)
+}
+
+/// Create `path` exclusively, never following a link planted there.
+fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .mode(0o644)
+        .open(path)?
+        .write_all(bytes)
+}
+
+fn nix_uid() -> u32 {
+    // SAFETY: getuid has no preconditions and cannot fail.
+    unsafe { libc::getuid() }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    /// A fresh 0755 directory per test, removed on drop.
+    struct Root(PathBuf);
+    impl Root {
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+    impl Drop for Root {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn root() -> Root {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static N: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "dc-brew-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Root(dir)
+    }
+
+    #[test]
+    fn id_is_four_chars_and_stable() {
+        let a = id(Path::new("/p"), "s");
+        assert_eq!(a.len(), 4);
+        assert_eq!(a, id(Path::new("/p"), "s"));
+        assert_ne!(a, id(Path::new("/p"), "t"));
+        assert_eq!(format!("{ROOT}/{a}").len(), 12);
+    }
+
+    #[test]
+    fn missing_root_is_not_an_error() {
+        let r = root();
+        let missing = r.path().join("absent");
+        assert!(matches!(
+            prepare(&missing, Path::new("/p"), "s"),
+            Err(PrefixError::RootMissing)
+        ));
+    }
+
+    #[test]
+    fn creates_then_reuses_own_prefix() {
+        let r = root();
+        let first = prepare(r.path(), Path::new("/p"), "s").unwrap();
+        std::fs::write(first.join("x"), b"").unwrap();
+        let again = prepare(r.path(), Path::new("/p"), "s").unwrap();
+        assert_eq!(first, again);
+    }
+
+    #[test]
+    fn refuses_another_sandboxs_prefix() {
+        let r = root();
+        let p = prepare(r.path(), Path::new("/p"), "s").unwrap();
+        std::fs::write(p.join(OWNER_FILE), "/q\nother\n").unwrap();
+        let err = prepare(r.path(), Path::new("/p"), "s").unwrap_err();
+        assert!(matches!(err, PrefixError::Refused(m) if m.contains("another sandbox")));
+    }
+
+    #[test]
+    fn refuses_unowned_non_empty_prefix() {
+        let r = root();
+        let p = r.path().join(id(Path::new("/p"), "s"));
+        std::fs::create_dir(&p).unwrap();
+        std::fs::write(p.join("stray"), b"").unwrap();
+        let err = prepare(r.path(), Path::new("/p"), "s").unwrap_err();
+        assert!(matches!(err, PrefixError::Refused(m) if m.contains("names no owner")));
+    }
+
+    #[test]
+    fn refuses_symlinked_prefix() {
+        let r = root();
+        let target = r.path().join("elsewhere");
+        std::fs::create_dir(&target).unwrap();
+        std::os::unix::fs::symlink(&target, r.path().join(id(Path::new("/p"), "s"))).unwrap();
+        let err = prepare(r.path(), Path::new("/p"), "s").unwrap_err();
+        assert!(matches!(err, PrefixError::Refused(m) if m.contains("symlink")));
+    }
+
+    #[test]
+    fn refuses_group_writable_root() {
+        let r = root();
+        std::fs::set_permissions(r.path(), std::fs::Permissions::from_mode(0o775)).unwrap();
+        let err = prepare(r.path(), Path::new("/p"), "s").unwrap_err();
+        assert!(matches!(err, PrefixError::Refused(m) if m.contains("group or others")));
+    }
+}

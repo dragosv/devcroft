@@ -594,6 +594,10 @@ pub struct Meta {
     /// devcroft itself (`add-pixi-macos-sdkroot`, `Origin::HostMacosSdk`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub macos_sdk_grant: Option<String>,
+    /// The sandbox's Homebrew prefix `/opt/zb/<id>`, granted read-write
+    /// with origin `brew:prefix` (`crate::brew_prefix`, `research-brew`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brew_prefix: Option<String>,
     /// What an older devcroft granted for the host's shell. Never written
     /// now; read so the first `up` after can say it is gone.
     #[serde(default)]
@@ -1174,6 +1178,7 @@ mod tests {
             runtime_host_libraries: Vec::new(),
             local_temp: None,
             macos_sdk_grant: None,
+            brew_prefix: None,
         };
         write_meta(&paths.meta, &meta).unwrap();
         assert_eq!(read_meta(&paths.meta).unwrap(), Some(meta));
@@ -1222,6 +1227,7 @@ mod tests {
             runtime_host_libraries: Vec::new(),
             local_temp: None,
             macos_sdk_grant: None,
+            brew_prefix: None,
         };
         write_meta(&paths.meta, &meta).unwrap();
         assert!(!paths.meta.with_extension("json.tmp").exists());

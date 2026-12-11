@@ -946,6 +946,7 @@ fn up_locked(
     let macos_sdk_grant = provider
         .macos_sdk_grant(project_root)
         .map_err(UpError::Provider)?;
+    let brew_prefix = brew_prefix_for(project_root, &manifest.sandbox.name)?;
 
     // Check `requires.runtime_env` against variables exported by the project's
     // provider (`resolution.env`), refusing unless the user listed them in
@@ -1291,6 +1292,7 @@ fn up_locked(
                 .as_ref()
                 .map(|p| p.to_string_lossy().into_owned()),
             macos_sdk_grant: macos_sdk_grant.clone(),
+            brew_prefix: brew_prefix.clone(),
             host_shell_grants: Vec::new(),
         },
     )?;
@@ -1309,10 +1311,34 @@ fn up_locked(
         proxy,
         tools.as_ref().map(|(origin, record)| (*origin, record)),
         macos_sdk_grant.as_deref(),
+        brew_prefix.as_deref(),
         &exe,
         &runtime_plan,
         prepared,
     )
+}
+
+/// The sandbox's Homebrew prefix (`crate::brew_prefix`): only in a build
+/// with the research-only `research-brew` feature, and only on macOS.
+/// Without `/opt/zb`, one warning and no grant; any other refusal fails
+/// `up` at layer `config`, naming the path.
+fn brew_prefix_for(project_root: &Path, sandbox: &str) -> Result<Option<String>, UpError> {
+    if !(cfg!(feature = "research-brew") && cfg!(target_os = "macos")) {
+        return Ok(None);
+    }
+    use crate::brew_prefix::{PrefixError, ROOT, prepare};
+    match prepare(Path::new(ROOT), project_root, sandbox) {
+        Ok(path) => Ok(Some(path.to_string_lossy().into_owned())),
+        Err(PrefixError::RootMissing) => {
+            eprintln!(
+                "devcroft: warning: brew prefix unavailable: {ROOT} does not exist \
+                 (fallback: no prefix is granted; create it once with \
+                 `sudo mkdir {ROOT} && sudo chown $USER {ROOT}`)"
+            );
+            Ok(None)
+        }
+        Err(PrefixError::Refused(why)) => Err(UpError::Config(format!("brew prefix: {why}"))),
+    }
 }
 
 /// The "network isolation is degraded" warning, emitted only when this
@@ -1540,6 +1566,7 @@ fn up_process(
     // the grant compiled here is the one `policy --render` reconstructs.
     tools: Option<(&'static str, &state::ToolsRecord)>,
     macos_sdk_grant: Option<&str>,
+    brew_prefix: Option<&str>,
     exe: &Path,
     runtime_plan: &crate::runtime::RuntimePlan,
     prepared: Option<&PreparedAgent>,
@@ -1819,6 +1846,10 @@ fn up_process(
         );
     let compiled = match macos_sdk_grant {
         Some(sdk) => compiled.with_macos_sdk_grant(sdk),
+        None => compiled,
+    };
+    let compiled = match brew_prefix {
+        Some(prefix) => compiled.with_brew_prefix(prefix),
         None => compiled,
     };
 

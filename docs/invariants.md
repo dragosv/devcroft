@@ -115,6 +115,7 @@ only `manifest:<key>`. devcroft writes the others:
 | `manifest:ssh.forward_agent` | The host SSH agent socket named by `SSH_AUTH_SOCK` when `[ssh] forward_agent = true` (the only manifest key that adds a filesystem rule) |
 | `provider:<name>` | A grant the environment provider declares |
 | `host:macos-sdk` | An opt-in, read-only, non-executable macOS SDK directory resolved by devcroft itself (`[env.pixi] macos_sdk`) |
+| `brew:prefix` | Research only (`research-brew` feature, macOS): the sandbox's own Homebrew prefix `/opt/zb/<id>`, read-write, when `/opt/zb` exists |
 | `baseline` | devcroft's fixed rules |
 | `allocated` | A port devcroft chose |
 | `trust-store` | The certificate-only CA bundle devcroft writes into the sandbox's artifact directory for the generation (never the host bundle file itself) |

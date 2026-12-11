@@ -4740,6 +4740,10 @@ fn compile_with_provider_grants(
         Some(sdk) => compiled.with_macos_sdk_grant(sdk.clone()),
         None => compiled,
     };
+    let compiled = match &meta.brew_prefix {
+        Some(prefix) => compiled.with_brew_prefix(prefix.clone()),
+        None => compiled,
+    };
     let compiled = match &meta.local_temp {
         Some(temp) => compiled.with_local_temp(std::path::Path::new(temp)),
         None => compiled,
