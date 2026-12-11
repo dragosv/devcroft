@@ -301,8 +301,13 @@ Embedded agent recipes are versioned in [agents/recipes/](../agents/recipes/) an
 ### OSC 7501 status
 
 - `osc7501_native = false` for `goose 1.62.0` and `opencode 2.5.1`.
-- Transport cases `T01`–`T10` and `T12` pass across `devcroft shell`, `ssh`, and `devcroft agent run` (tested via `tests/osc7501_transport.rs` and `tests/agent_osc7501.rs`).
-- Per `OSC-05`, devcroft forwards OSC 7501 frames unchanged and never fabricates a query reply, identity, or state on behalf of a silent or exiting packaged agent. Live `hc ls` transition measurement remains pending a qualified Level 5 harness emitting OSC 7501.
+- Transport cases `T01`–`T10` and `T12` pass across `devcroft shell`, `ssh`, and `devcroft agent run` (tested via `tests/osc7501_transport.rs` and `tests/agent_osc7501.rs`). On Linux aarch64 (2026-12-11, Landlock ABI 10), `agent_osc7501` passed 7 of 7 and `osc7501_transport` 10 of 10, with nothing skipped.
+- Per `OSC-05`, devcroft forwards OSC 7501 frames unchanged and never fabricates a query reply, identity, or state on behalf of a silent or exiting packaged agent.
+- Live `hc ls`, measured 2026-12-11 on Linux aarch64 (kernel 7.2.12 under OrbStack, Landlock ABI 10, herdr-core `hc` 0.1.23, `nix` provider, `network.default = "deny"`). The emitter was a probe, not a real agent:
+  - Through `devcroft shell`, and through `devcroft agent run` with a user recipe (`osc-probe`), the probe's query `\e]7501;?\e\\` got hc's 80-byte reply `\e]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\e\\` with no Enter pressed. `hc ls` showed `working` (turn 0), then `done` (turn 1), then `finished` (exit 0).
+  - A `state=blocked:kind=permission` report sent between `working` and `done` left the status at `working` in `hc ls`. devcroft relays reports unchanged (`T04`, `T05`), so this is how hc 0.1.23 displays the report.
+  - `OSC-05`: a binary that emits no OSC 7501, run through `agent run`, appeared only as `{"agent": "env", "state": "finished", "exit_code": 0}`, during the run and after it. devcroft added no identity or state.
+  - `fx 0.0.19` (`fx-linux-aarch64.tar.gz`) negotiated natively through `devcroft shell` and was listed as `fx … idle`. No model turn ran. `fx` ignores `FX_GATEWAY_BASE_URL` (the `broker-route` failure above), so `fake-llm` can't drive it. A real agent's state transition is still unmeasured (`support-osc7501-terminal` task 2.3).
 
 ### Shared-sandbox custody and retained state
 
