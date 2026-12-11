@@ -248,6 +248,38 @@ RUN set -eu; \
     && rm -rf "/tmp/${TARBALL}" /tmp/mise \
     && mise --version
 
+# herdr-core / `hc` (`support-osc7501-terminal` task 2.3 and
+# `add-agent-packages` task 3.4 live `hc ls` observation). Pinned release
+# tarball with per-architecture SHA-256 checksums from `latest.json`
+# rather than `releases.herdr.dev/core/install.sh` so rebuilds stay
+# pinned and verifiable. Only the `herdr-core` binary (symlinked as `hc`)
+# is kept.
+#
+# UNVERIFIED beyond this build step: both `linux-x86_64` and
+# `linux-aarch64` tarballs and checksums were downloaded and verified on
+# the host, but no container rebuild has executed this block.
+ARG HERDR_CORE_VERSION=0.1.23
+RUN set -eu; \
+    cd /tmp; \
+    case "$(dpkg --print-architecture)" in \
+        amd64) \
+            HC_ARCH=x86_64; \
+            HC_SHA256=c2779a183d8dae5183e08a3492b7fcb24e95d5da26386428365a884a9c02066d ;; \
+        arm64) \
+            HC_ARCH=aarch64; \
+            HC_SHA256=7ea2d4a3ed1d5b8b93331f72666aabf6e219dc73c1791a84ab4ff4a6ef93483d ;; \
+        *) echo "unsupported architecture: $(dpkg --print-architecture)" >&2; exit 1 ;; \
+    esac; \
+    TARBALL="herdr-core-linux-${HC_ARCH}.tar.gz"; \
+    curl -fsSLO "https://releases.herdr.dev/core/${HERDR_CORE_VERSION}/${TARBALL}"; \
+    printf '%s  %s\n' "${HC_SHA256}" "${TARBALL}" | sha256sum -c -; \
+    tar xzf "${TARBALL}" herdr-core \
+    && mv herdr-core /usr/local/bin/herdr-core \
+    && chmod +x /usr/local/bin/herdr-core \
+    && ln -s herdr-core /usr/local/bin/hc \
+    && rm -f "/tmp/${TARBALL}" \
+    && hc --version
+
 # Drop root. Not only lint hygiene: devcroft runs as an unprivileged user, so
 # a confinement spike executed as root would be measuring a process that does
 # not resemble the one being designed for. The official rust image already
