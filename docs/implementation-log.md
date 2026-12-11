@@ -1523,3 +1523,21 @@ write into the project. The test
 compiles the real materialization policy with the bundle in each location.
 It runs on both OSes, because the check isn't platform-specific. The fix
 hasn't been re-run on Linux with mise or pixi yet.
+
+**A failed brew install poisoned every retry of the same formula (2026-12-11).**
+`add-brew-package-layer` task 5.4 rolls back a failed install: it unlinks the
+plan's kegs, removes their records and deletes their directories. With the
+signer seam (`test-support`) set to `noop`, the install failed as designed,
+rolled back, and left `brew list` empty. A retry without the seam then
+failed with the same error: `libonig.5.dylib: 1 code page hash(es) do not
+match the file`. zerobrew relocates and signs a bottle once, when it
+publishes the bottle's store entry (`.zerobrew/store/<sha256>`). A later
+install clones that entry as it is, so the entry the broken signer left
+behind was reused. The rollback now also runs zerobrew's `gc` and deletes
+the plan's store entries. It needs both because `gc` only sees recorded
+entries, and an entry published before `execute` failed was never recorded.
+It keeps the downloaded blobs, which zerobrew checks against their sha256
+when it reuses them. `tests/brew_signer_and_rollback.rs` asserts that the
+store is empty after each failure and that the retry runs `jq`. That test
+needs `research-brew` and `test-support`, so default CI doesn't compile it.
+It ran on macOS 15.8.3 arm64 with the `test` row.

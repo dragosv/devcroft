@@ -1424,3 +1424,51 @@ isolates PID namespaces when available (see `doctor` and
 [the PID namespace section](#every-sandbox-shared-the-hosts-proc-fixed)).
 
 
+
+## brew's hosts are open to the whole sandbox, not only to `brew` (`add-brew-package-layer` D8, research build)
+
+Under the `research-brew` feature, a deny-default sandbox with a brew prefix
+allows three hosts with origin `brew:network`. They were measured on
+2026-12-11 on macOS 15.8.3 (arm64), with the proxy's denial log, by
+installing `jq` and `tree` from a sandbox that allowed nothing else:
+
+| Host | Why `brew install` needs it |
+|---|---|
+| `formulae.brew.sh` | Formula metadata (the JSON API) |
+| `ghcr.io` | Bottle manifests and the blob request |
+| `pkg-containers.githubusercontent.com` | The blob itself: `ghcr.io` answers the blob request with a redirect here, and the install fails without it |
+
+The list is the `HOSTS` constant in `src/brew_prefix.rs`. It has not been
+measured on Linux yet (task group 7).
+
+The rule is per sandbox, not per process. Any process in the sandbox can reach
+these hosts, and `ghcr.io` serves every public container image, not only
+Homebrew's bottles. A project that wants none of this sets
+`[network] brew = false`. Then no `brew:network` rule is compiled, and
+`brew install` exits 3, says the project turned brew's network off, and names
+the key. `policy --render` and `why --host` show the rules and their origin.
+
+## On macOS, a sandbox's trust bundle lacks roots the system keychain has
+
+On macOS, when the provider names no CA bundle, devcroft rebuilds the
+session's bundle (`SSL_CERT_FILE`, origin `trust-store`) from
+`/etc/ssl/cert.pem` (`src/trust_store.rs`). That file is the bundle macOS
+ships for LibreSSL, and it isn't the trust store Apple's own TLS uses. On
+macOS 15.8.3 (arm64), measured on 2026-12-11, it held 123 certificates. It
+had neither `SSL.com TLS ECC Root CA 2022` nor `AAA Certificate Services`.
+`SystemRootCertificates.keychain` has the first.
+
+As a result, a tool that verifies with OpenSSL against the session's bundle
+can't reach a host whose chain ends at one of the missing roots.
+`https://example.com` (Cloudflare, issued by SSL.com) failed this way with
+curl 8.23.0 and OpenSSL 4.1.1 from a Homebrew bottle:
+`unable to get local issuer certificate (20)`. `github.com` and
+`formulae.brew.sh` passed. LibreSSL's `openssl verify` reports the same
+error 20 for that chain and then prints `OK`, so the host's `/usr/bin/curl`
+isn't evidence that the bundle is complete.
+
+This gap predates the brew layer, and it affects closure tools too. The brew
+layer only made it visible (`tests/brew_trust_bundle.rs` uses `github.com`
+for that reason). Closing it means building the bundle from the keychain's
+trust settings instead of `/etc/ssl/cert.pem`. That changes `trust_store`'s
+inputs, so it needs its own change.
