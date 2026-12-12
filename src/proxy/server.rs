@@ -414,6 +414,31 @@ pub fn broker_route(
     }
 }
 
+/// **Test builds only.** When `DEVCROFT_TEST_BROKER_UPSTREAM` moves a
+/// route's upstream to loopback, `nono-proxy` no longer counts the route's
+/// real host among its route hosts, so a plain `CONNECT` to that host stops
+/// being refused and an agent that ignores its base URL reaches the real
+/// service in a test, past the broker, with no failure to show for it. This
+/// declarative route (no credential, no placeholder) keeps the real host a
+/// route host, so the `CONNECT` is refused with `403` as in a published
+/// build, where the upstream is the host itself.
+#[cfg(feature = "test-support")]
+pub fn test_origin_guard(
+    route: &crate::proxy::BrokerRoute,
+) -> Option<nono_proxy::config::RouteConfig> {
+    test_broker_upstream(&route.host)?;
+    Some(origin_guard(route))
+}
+
+#[cfg(feature = "test-support")]
+fn origin_guard(route: &crate::proxy::BrokerRoute) -> nono_proxy::config::RouteConfig {
+    nono_proxy::config::RouteConfig {
+        prefix: format!("{}-origin", route.prefix),
+        upstream: format!("https://{}", route.host),
+        ..Default::default()
+    }
+}
+
 /// One log line for an audit event, in the shape the proxy log has always
 /// had: `allow host=<h> port=<p>` or `refuse host=<h> port=<p> reason=<r>`.
 ///
@@ -818,6 +843,52 @@ mod tests {
             .collect();
         let proxy = start(allow, log_path.clone(), token.clone(), None, vec![route]).unwrap();
         (proxy, token, log_path)
+    }
+
+    /// The test seam moves a broker route's upstream to loopback, which
+    /// takes the real host out of `nono-proxy`'s route hosts. The guard puts
+    /// it back: a plain `CONNECT` to it is refused with 403, as in a
+    /// published build. Without the guard the same `CONNECT` is not.
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn the_origin_guard_keeps_a_redirected_hosts_connect_refused() {
+        let (upstream_port, ca, _heads) = tls_upstream("origin-guard");
+        let var = "DEVCROFT_TEST_BROKERED_ORIGIN_GUARD";
+        // SAFETY: a name no other test reads or writes.
+        unsafe { std::env::set_var(var, "the-real-secret") };
+        let decl = crate::proxy::BrokerRoute {
+            prefix: "broker0".into(),
+            host: "api.example".into(),
+            header: "authorization".into(),
+            env: "OPENAI_API_KEY".into(),
+            placeholder: None,
+            tls_ca: Some(ca.display().to_string()),
+            value: String::new(),
+        };
+        let connect = |guarded: bool| {
+            let mut route = broker_route(&decl, var);
+            route.upstream = format!("https://localhost:{upstream_port}");
+            let mut routes = vec![route];
+            if guarded {
+                routes.push(origin_guard(&decl));
+            }
+            let token = format!("token-origin-{guarded}");
+            let allow = vec!["localhost".to_owned(), "api.example".to_owned()];
+            let log = temp_log(&format!("origin-guard-{guarded}"));
+            let proxy = start(allow, log, token.clone(), None, routes).unwrap();
+            assert_eq!(proxy.loaded_routes(), 1, "the guard carries no credential");
+            exchange(
+                proxy.port,
+                &format!(
+                    "CONNECT api.example:443 HTTP/1.1\r\n{}\r\n\r\n",
+                    basic_auth_header(&token)
+                ),
+            )
+        };
+        let guarded = connect(true);
+        assert!(guarded.starts_with("HTTP/1.1 403"), "{guarded}");
+        let unguarded = connect(false);
+        assert!(!unguarded.starts_with("HTTP/1.1 403"), "{unguarded}");
     }
 
     fn post(port: u16, key: &str) -> String {

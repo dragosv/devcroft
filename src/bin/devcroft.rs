@@ -6902,6 +6902,10 @@ fn keeper_main(fd: RawFd, ssh_fd: RawFd) -> ! {
 /// which a `NetworkMode::ProxyOnly` self-restriction would itself deny.
 /// Never returns under normal operation.
 fn egress_proxy_main(port_fd: RawFd, unix_fd: RawFd) -> ! {
+    // Under `test-support`, a guard route per redirected broker route
+    // (`proxy::server::test_origin_guard`).
+    #[cfg(feature = "test-support")]
+    let mut origin_guards = Vec::new();
     // Brokered credentials, from stdin (`proxy::spawn_at` writes them and
     // closes it). **First, before any thread exists**: each value is put
     // in this process's environment for `nono-proxy`'s `env://` source,
@@ -6929,6 +6933,8 @@ fn egress_proxy_main(port_fd: RawFd, unix_fd: RawFd) -> ! {
             // SAFETY: single-threaded here; no thread has been started yet.
             unsafe { std::env::set_var(&var, value.as_str()) };
             routes.push((devcroft::proxy::server::broker_route(&b, &var), var));
+            #[cfg(feature = "test-support")]
+            origin_guards.extend(devcroft::proxy::server::test_origin_guard(&b));
             drop(zeroize::Zeroizing::new(b.value));
         }
         routes
@@ -6959,6 +6965,9 @@ fn egress_proxy_main(port_fd: RawFd, unix_fd: RawFd) -> ! {
 
     let (route_configs, credential_vars): (Vec<_>, Vec<_>) = routes.into_iter().unzip();
     let expected_routes = route_configs.len();
+    // Declarative, so never counted in `loaded_routes` (no credential).
+    #[cfg(feature = "test-support")]
+    let route_configs: Vec<_> = route_configs.into_iter().chain(origin_guards).collect();
     let proxy = match devcroft::proxy::server::start(
         allow,
         log_path,
