@@ -265,6 +265,29 @@ pub struct RequiresDecl {
     pub procfs: bool,
     pub loopback_any: bool,
     pub commands: Vec<String>,
+    /// Host system data the agent's runtime reads, by name from
+    /// [`SYSTEM_DATA`]; macOS platform tables only. Each becomes a read-only
+    /// grant with origin `agent:<recipe>`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub system_data: Vec<String>,
+}
+
+/// The closed list of host system data a recipe may name in
+/// `requires.<macos-platform>.system_data`, with the path each grants
+/// read-only. A recipe names data, never a path, so a user recipe can't
+/// widen the policy to an arbitrary host directory.
+///
+/// `icu`: the data file of `/usr/lib/libicucore.A.dylib`, which the baseline
+/// already grants. A runtime that links the system ICU (Bun, for one) fails
+/// in `Intl.Segmenter` without it.
+pub const SYSTEM_DATA: &[(&str, &str)] = &[("icu", "/usr/share/icu")];
+
+/// The path [`SYSTEM_DATA`] grants for `name`.
+pub fn system_data_path(name: &str) -> Option<&'static str> {
+    SYSTEM_DATA
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, path)| *path)
 }
 
 /// Broker declaration inside `[auth.<mode>.broker]`.
@@ -394,6 +417,8 @@ struct RawRequiresFields {
     loopback_any: bool,
     #[serde(default)]
     commands: Vec<String>,
+    #[serde(default)]
+    system_data: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -881,7 +906,7 @@ fn parse_requires(
     for (k, v) in table {
         if matches!(
             k.as_str(),
-            "runtime_env" | "procfs" | "loopback_any" | "commands"
+            "runtime_env" | "procfs" | "loopback_any" | "commands" | "system_data"
         ) {
             top_table.insert(k.clone(), v.clone());
         } else if v.is_table() {
@@ -930,11 +955,30 @@ fn validate_requires_fields(
             ));
         }
     }
+    if !raw.system_data.is_empty() && !ctx.starts_with("requires.macos-") {
+        return Err(cfg_err(
+            source,
+            format!("{ctx}.system_data is macOS-only: declare it under `[requires.macos-<arch>]`"),
+        ));
+    }
+    for name in &raw.system_data {
+        if system_data_path(name).is_none() {
+            let known: Vec<&str> = SYSTEM_DATA.iter().map(|(n, _)| *n).collect();
+            return Err(cfg_err(
+                source,
+                format!(
+                    "{ctx}.system_data entry {name:?} is not one devcroft grants (known: {})",
+                    known.join(", ")
+                ),
+            ));
+        }
+    }
     Ok(RequiresDecl {
         runtime_env: raw.runtime_env,
         procfs: raw.procfs,
         loopback_any: raw.loopback_any,
         commands: raw.commands,
+        system_data: raw.system_data,
     })
 }
 
@@ -1142,9 +1186,15 @@ impl LoadedRecipe {
                     merged_req.commands.push(cmd.clone());
                 }
             }
+            for name in &plat_req.system_data {
+                if !merged_req.system_data.contains(name) {
+                    merged_req.system_data.push(name.clone());
+                }
+            }
         }
         merged_req.runtime_env.sort();
         merged_req.commands.sort();
+        merged_req.system_data.sort();
 
         Ok(ResolvedRecipe {
             source: self.source.clone(),
@@ -1309,6 +1359,12 @@ impl ResolvedRecipe {
             feed_str_slice(&mut h, &st_keys);
         } else {
             h.update([0]);
+        }
+        // Fed only when declared, so a recipe without it keeps the
+        // fingerprint the previous release recorded.
+        if !self.requires.system_data.is_empty() {
+            h.update(b"system_data");
+            feed_str_slice(&mut h, &self.requires.system_data);
         }
 
         h.finalize().iter().map(|b| format!("{b:02x}")).collect()

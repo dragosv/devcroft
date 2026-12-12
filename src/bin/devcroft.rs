@@ -4858,6 +4858,7 @@ fn compile_with_provider_grants(
             compiled.with_agent(
                 devcroft::policy::leak_origin_name(&rec.recipe),
                 agent_content_dir.as_deref(),
+                &rec.resolved_recipe.requires.system_data,
                 &sandbox_home,
                 &rec.resolved_recipe.hosts,
                 &rec.resolved_recipe.launch_env,
@@ -4945,6 +4946,7 @@ fn fold_selected_agent_no_meta(
     compiled = compiled.with_agent(
         devcroft::policy::leak_origin_name(&resolved.name),
         None,
+        &resolved.requires.system_data,
         &sandbox_home,
         &resolved.hosts,
         &resolved.launch_env,

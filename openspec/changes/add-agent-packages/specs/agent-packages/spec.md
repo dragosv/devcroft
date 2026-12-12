@@ -358,6 +358,14 @@ SHALL produce one warning naming it. A recipe requiring `loopback_any` SHALL be
 refused at layer `config` unless the project manifest sets
 `network.loopback = "any"`.
 
+A recipe MAY name host system data its runtime reads in
+`[requires.<macos-platform>] system_data`, from a closed list devcroft owns
+(`icu`: `/usr/share/icu`, the data of the baseline's
+`/usr/lib/libicucore.A.dylib`). Each name SHALL become one read-only grant with
+origin `agent:<recipe>`. A name outside the list, a path, `system_data` in the
+top-level `[requires]` and `system_data` in a Linux table SHALL be refused at
+layer `config`. A recipe that declares none SHALL keep its recipe digest.
+
 #### Scenario: Bun harness on a Linux host without procfs
 - **WHEN** a recipe declaring `procfs = true` for Linux is selected on a Linux host where the sandbox has no private procfs
 - **THEN** `up` fails at layer `backend` naming the recipe and `procfs`
@@ -365,6 +373,14 @@ refused at layer `config` unless the project manifest sets
 #### Scenario: Linux procfs requirement does not refuse macOS
 - **WHEN** the same recipe is selected on `macos-arm64`, where `[requires.macos-arm64]` does not require `procfs`
 - **THEN** `up` does not fail on `procfs`
+
+#### Scenario: A Bun harness reads the system ICU data on macOS
+- **WHEN** a recipe declaring `system_data = ["icu"]` under `[requires.macos-arm64]` is selected on `macos-arm64`
+- **THEN** `policy --render` shows `/usr/share/icu` read-only with origin `agent:<recipe>`, `why` allows reading a file under it and refuses writing it, and the agent's `Intl.Segmenter` initializes
+
+#### Scenario: A recipe names a path or an unknown system datum
+- **WHEN** a recipe declares `system_data = ["/usr/share/icu"]`, `system_data = ["zoneinfo"]`, or `system_data` outside a macOS platform table
+- **THEN** the recipe is refused at layer `config`
 
 ### Requirement: Advertised support comes from a complete qualification record
 Each recipe version SHALL ship with a versioned qualification record. The

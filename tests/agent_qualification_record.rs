@@ -303,7 +303,7 @@ fn up_refuses_unqualified_embedded_recipes_and_agent_list_names_reasons() {
             let expected_probe = if recipe == "goose" {
                 "osc7501-transport"
             } else {
-                "sandbox-exec"
+                "broker-route"
             };
             assert!(
                 stderr.contains("unqualified") && stderr.contains(expected_probe),

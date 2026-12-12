@@ -77,6 +77,9 @@ interactive = ["opencode"]
 [recipes.requires.linux-aarch64]
 procfs = true
 
+[recipes.requires.macos-arm64]
+system_data = ["icu"]
+
 [recipes.auth.api-key.broker]
 host = "api.openai.com"
 header = "authorization"

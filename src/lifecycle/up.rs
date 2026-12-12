@@ -1678,6 +1678,7 @@ fn up_process(
             state::AgentMetaState::Selected(rec) => compiled.with_agent(
                 policy::leak_origin_name(&rec.recipe),
                 p.materialized.as_ref().map(|m| m.content_dir.as_path()),
+                &rec.resolved_recipe.requires.system_data,
                 &sandbox_home_for_policy,
                 &rec.resolved_recipe.hosts,
                 &rec.resolved_recipe.launch_env,

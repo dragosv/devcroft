@@ -1198,12 +1198,15 @@ impl CompiledPolicy {
     }
 
     /// Composes all rules for the selected agent package with origin `agent:<recipe>`:
-    /// its read-only immutable object (when materialized), sandbox `HOME` read-write
-    /// grant, active API hosts, and agent-only `[launch.env]` names.
+    /// its read-only immutable object (when materialized), the host system data
+    /// its recipe names (`requires.<platform>.system_data`, read-only), sandbox
+    /// `HOME` read-write grant, active API hosts, and agent-only `[launch.env]` names.
+    #[allow(clippy::too_many_arguments)]
     pub fn with_agent(
         mut self,
         recipe: &'static str,
         object_content_dir: Option<&std::path::Path>,
+        system_data: &[String],
         sandbox_home: &std::path::Path,
         hosts: &[String],
         launch_env: &std::collections::BTreeMap<String, String>,
@@ -1214,6 +1217,13 @@ impl CompiledPolicy {
                 dir.to_string_lossy().into_owned(),
                 origin.clone(),
             ));
+        }
+        for name in system_data {
+            // Recipe parsing already refused a name outside the closed list.
+            if let Some(path) = crate::agent_package::recipe::system_data_path(name) {
+                self.filesystem_read
+                    .push(AnnotatedValue::new(path.to_owned(), origin.clone()));
+            }
         }
         self.filesystem_allow.push(AnnotatedValue::new(
             sandbox_home.to_string_lossy().into_owned(),
@@ -1275,6 +1285,49 @@ impl CompiledPolicy {
 
 #[cfg(test)]
 mod tests {
+
+    /// A recipe's `system_data` becomes a read-only grant with the agent's
+    /// origin, and nothing else: `why` finds it readable, never writable.
+    #[test]
+    fn agent_system_data_is_read_only_with_the_agent_origin() {
+        let (manifest, _) = crate::config::parse("[sandbox]\nname = \"n\"\n").unwrap();
+        let home = std::path::Path::new("/p/.devcroft/n/home");
+        let compiled = compile(&manifest).with_agent(
+            "opencode",
+            None,
+            &["icu".to_owned()],
+            home,
+            &[],
+            &Default::default(),
+        );
+        let icu: Vec<_> = compiled
+            .filesystem_read
+            .iter()
+            .filter(|r| r.value == "/usr/share/icu")
+            .collect();
+        assert_eq!(icu.len(), 1);
+        assert_eq!(icu[0].origin.to_string(), "agent:opencode");
+        let check = |op| {
+            why_resolved(
+                &compiled,
+                std::path::Path::new("/usr/share/icu/icudt76l.dat"),
+                std::path::Path::new("/p"),
+                None,
+                op,
+            )
+            .allowed
+        };
+        assert!(check(Op::Read));
+        assert!(!check(Op::Write));
+        let without =
+            compile(&manifest).with_agent("opencode", None, &[], home, &[], &Default::default());
+        assert!(
+            !without
+                .filesystem_read
+                .iter()
+                .any(|r| r.value == "/usr/share/icu")
+        );
+    }
 
     /// Provisioning keeps the runtime filesystem and takes nothing of its
     /// network: not its allowlist, not its ports.

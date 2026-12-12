@@ -18,6 +18,9 @@ interactive = ["opencode"]
 [requires.linux-aarch64]
 procfs = true
 
+[requires.macos-arm64]
+system_data = ["icu"]
+
 [auth.api-key.broker]
 host = "api.openai.com"
 header = "authorization"

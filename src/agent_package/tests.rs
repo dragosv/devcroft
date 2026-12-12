@@ -783,3 +783,60 @@ fn build_zip_bytes(name: &str, data: &[u8], ext_attrs: u32, compress: bool) -> V
     out.extend_from_slice(&0u16.to_le_bytes());
     out
 }
+
+#[test]
+fn system_data_is_a_closed_macos_only_list_that_changes_the_digest() {
+    let base = minimal_valid_recipe_toml();
+    let user_src = RecipeSource::User("/tmp/system-data-recipe.toml".into());
+    let with = |table: &str| {
+        base.replace(
+            "[auth.api-key.broker]",
+            &format!("{table}\n\n[auth.api-key.broker]"),
+        )
+    };
+
+    // Declared for macOS: merged into the macOS resolution, absent on Linux.
+    let mac_only = with("[requires.macos-arm64]\nsystem_data = [\"icu\"]");
+    let loaded = parse_recipe(&mac_only, user_src.clone()).unwrap();
+    let mac = loaded.resolve("macos-arm64", None).unwrap();
+    assert_eq!(mac.requires.system_data, vec!["icu".to_owned()]);
+    assert!(
+        loaded
+            .resolve("linux-aarch64", None)
+            .unwrap()
+            .requires
+            .system_data
+            .is_empty()
+    );
+    assert_eq!(
+        super::recipe::system_data_path("icu"),
+        Some("/usr/share/icu")
+    );
+
+    // Declaring it changes the digest (a new policy); not declaring it keeps
+    // the digest the previous release recorded (the golden vector above).
+    let plain = parse_recipe(base, user_src.clone())
+        .unwrap()
+        .resolve("macos-arm64", None)
+        .unwrap();
+    assert_ne!(mac.recipe_digest(), plain.recipe_digest());
+    assert_eq!(mac.object_id(), plain.object_id());
+
+    // A name outside the closed list, a path, the top-level table and a
+    // Linux table are all refused at layer `config`.
+    for bad in [
+        "[requires.macos-arm64]\nsystem_data = [\"zoneinfo\"]",
+        "[requires.macos-arm64]\nsystem_data = [\"/usr/share/icu\"]",
+        "[requires.linux-aarch64]\nsystem_data = [\"icu\"]",
+    ] {
+        let err = parse_recipe(&with(bad), user_src.clone()).unwrap_err();
+        assert_eq!(err.layer(), "config", "{bad}: {err}");
+    }
+    let top = base.replace(
+        "runtime_env = [\"FIXTURE_RUNTIME\"]",
+        "runtime_env = [\"FIXTURE_RUNTIME\"]\nsystem_data = [\"icu\"]",
+    );
+    let err = parse_recipe(&top, user_src).unwrap_err();
+    assert_eq!(err.layer(), "config", "{err}");
+    assert!(err.to_string().contains("macOS-only"), "{err}");
+}
