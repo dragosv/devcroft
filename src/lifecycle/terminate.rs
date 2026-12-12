@@ -191,6 +191,11 @@ fn stop_if_running(paths: &StatePaths) -> io::Result<()> {
     // probe health through the way the keeper does; its pidfile alone is
     // the only record of it.
     state::terminate_and_wait(&paths.proxy_pidfile, GRACE_PERIOD);
+    // A process that left its session's process group (a daemon that
+    // called `setsid`) outlives the keeper where there is no PID namespace
+    // to end it; `stray` finds it by the mark the keeper's environment
+    // carried.
+    super::stray::stop(&paths.root, GRACE_PERIOD);
     Ok(())
 }
 

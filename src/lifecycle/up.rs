@@ -848,6 +848,7 @@ fn up_locked(
         // env, so reusing it here would silently ignore that change
         // until the next full `down`.
         state::terminate_and_wait(&paths.proxy_pidfile, TERMINATE_GRACE_PERIOD);
+        super::stray::stop(&paths.root, TERMINATE_GRACE_PERIOD);
         state::clear_runtime_state(paths)?;
         // A recreated sandbox does not start out needing attention
         // (`agent-attention`): what the last one's agent said was about
@@ -887,6 +888,8 @@ fn up_locked(
                 // `tests/egress_proxy_e2e.rs` now has the one that would
                 // have.
                 state::terminate_and_wait(&paths.proxy_pidfile, TERMINATE_GRACE_PERIOD);
+                // What the dead keeper's sessions left running outside it.
+                super::stray::stop(&paths.root, TERMINATE_GRACE_PERIOD);
                 state::clear_runtime_state(paths)?;
                 UpOutcome::Recovered
             }
@@ -3431,6 +3434,9 @@ fn spawn_keeper(
             }
             .vars(),
         )
+        // Inherited by every process the sandbox starts, so `down` can find
+        // one that left its session's process group (`stray`).
+        .env(super::stray::MARK_VAR, super::stray::mark(&paths.root))
         .stdin(Stdio::null())
         .stdout(log.try_clone()?)
         .stderr(log);

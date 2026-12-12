@@ -641,6 +641,30 @@ pty session passes; with the rule commented out the same test fails at the
 spawn. Granting all of `/dev` would have been the far larger widening this
 entry warned against, and was not needed.
 
+## A daemon outlived `down` on macOS — fixed, with limits
+
+Measured on `macos-arm64` (macOS 15.8.3, Seatbelt, 2026-12-12): opencode
+2.5.1's `opencode service start` leaves `opencode serve --service` running
+after the session that started it, and it kept running after `down` and
+`up --recreate`. It calls `setsid`, so it was in no session's process group
+and the keeper's `kill(-pgid, …)` missed it. On Linux the sandbox's PID
+namespace ends it with the keeper, where the host allows one.
+
+macOS has no PID namespace and no subreaper. The keeper now carries
+`DEVCROFT_SANDBOX_ID` (a hash of the sandbox's state directory) in its
+environment, and every process the sandbox starts inherits it. `down`,
+`rm`, `up --recreate` and stale-keeper recovery read the initial
+environment of each of your processes (`sysctl(KERN_PROCARGS2)`) once the
+keeper has stopped, and end those that carry the mark: SIGTERM, then
+SIGKILL after the grace period. A process that left its session but not
+the sandbox's lifetime is still yours until then: `exec` ending doesn't
+stop it.
+
+What the search can't find: a process that re-executed itself with an
+environment without the mark, and a SIP-protected binary, whose
+environment the kernel withholds. On Linux without a PID namespace
+(`doctor` says which), nothing ends such a process yet.
+
 ## `network.ports` is all-or-nothing on macOS
 
 `network.ports` is documented as an allowlist: the sandbox may listen on the

@@ -16,6 +16,8 @@ pub mod hooks;
 pub(crate) mod materialize;
 pub mod ports;
 mod state;
+// `down`'s search for what a sandbox left outside its process groups.
+mod stray;
 // `pub(crate)` for the same reason `up` is: `test_support` re-exports one
 // seam function out of it under the `test-support` feature.
 pub(crate) mod status;

@@ -85,6 +85,17 @@ reusing that number for something devcroft never spawned.
 - **THEN** sessions receive SIGTERM, then SIGKILL after the grace period,
   and the keeper exits last
 
+#### Scenario: A daemon left its session's process group
+- **WHEN** a session started a process that called `setsid` and was
+  reparented away from the keeper, and the user runs `down`, `rm` or
+  `up --recreate`
+- **THEN** that process is terminated too, SIGTERM then SIGKILL after the
+  grace period: on Linux by the sandbox's PID namespace where the host
+  allows one, on macOS by the sandbox mark (`DEVCROFT_SANDBOX_ID`) every
+  process inherits from the keeper's environment
+- **AND** a process carrying another sandbox's mark, or none, is not
+  signaled
+
 #### Scenario: A recorded pid has since been reused
 - **WHEN** the keeper (or the egress proxy) named in a sandbox's pidfile
   has died, and the kernel has since reused that pid for an unrelated
