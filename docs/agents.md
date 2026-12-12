@@ -294,7 +294,7 @@ Embedded agent recipes are versioned in [agents/recipes/](../agents/recipes/) an
 - `devcroft up` refuses any embedded recipe/version/platform/launch/auth combination whose row in `agents/qualification-record.toml` has missing, `skipped`, `unknown`, `fail`, or `drift` mandatory probes.
 - Current embedded status on `macos-arm64` (`api-key`, `agent run`):
   - `goose 1.62.0`: `unqualified` — passed `artifact-integrity`, `header-abi`, `readonly-object`, `path-unchanged`, `sandbox-exec`, `broker-route` (against Level 4 `fake-llm`), and `workspace-edit-test` (against Level 4 `fake-llm`), while `osc7501-transport` is `skipped` and Level 5 live named-provider qualification + `linux-aarch64` runs are pending.
-  - `opencode 2.5.1`: `unqualified` — passes `sandbox-exec` since its recipe declares `system_data = ["icu"]` (Bun's `Intl.Segmenter` reads `/usr/share/icu`). Fails `broker-route`: its openai provider ignores `OPENAI_BASE_URL`, and the proxy refuses the direct `CONNECT api.openai.com:443`. `workspace-edit-test` and `osc7501-transport` are `skipped`.
+  - `opencode 2.5.1`: `unqualified` — passes `sandbox-exec` since its recipe declares `system_data = ["icu"]` (Bun's `Intl.Segmenter` reads `/usr/share/icu`). Its openai provider ignores `OPENAI_BASE_URL`, so the recipe sets the provider's `baseURL` through `OPENCODE_CONFIG_CONTENT`. `broker-route` hasn't been re-measured through `agent run`, which can't start on macOS: unless its background service was started first on a fixed port, `opencode` starts a private server with `serve --stdio --port 0`, an ephemeral loopback port a macOS sandbox refuses ([known gap](known-gaps.md#networkloopback--any-is-linux-only)). `broker-route`, `workspace-edit-test` and `osc7501-transport` are `skipped`.
   - `fx 0.0.19` (comparator row): `unqualified` — fails `broker-route` because it bypasses `FX_GATEWAY_BASE_URL` with direct `CONNECT ai-gateway.vercel.sh:443`.
   - `linux-aarch64`: no qualifying rows recorded yet.
 
@@ -338,7 +338,7 @@ from [agents/qualification-record.toml](../agents/qualification-record.toml).
 <!-- qualification-record:start -->
 | Recipe | Version | Artifact digest | devcroft | Backend | Platform | Launch | Auth | Verdict | Non-passing probes |
 |---|---|---|---|---|---|---|---|---|---|
-| opencode | 2.5.1 | `sha256:f24bb` | 0.0.1 | seatbelt macos-15.8.3 | macos-arm64 | `agent run` | `api-key` | unqualified | mandatory probe broker-route has status fail; mandatory probe workspace-edit-test has status skipped; mandatory probe osc7501-transport has status skipped |
+| opencode | 2.5.1 | `sha256:f24bb` | 0.0.1 | seatbelt macos-15.8.3 | macos-arm64 | `agent run` | `api-key` | unqualified | mandatory probe broker-route has status skipped; mandatory probe workspace-edit-test has status skipped; mandatory probe osc7501-transport has status skipped |
 | goose | 1.62.0 | `sha256:cf716` | 0.0.1 | seatbelt macos-15.8.3 | macos-arm64 | `agent run` | `api-key` | unqualified | mandatory probe osc7501-transport has status skipped |
 | fx | 0.0.19 | `sha256:851a5` | 0.0.1 | seatbelt macos-15.8.3 | macos-arm64 | `agent run` | `api-key` | unqualified | mandatory probe broker-route has status fail; mandatory probe workspace-edit-test has status skipped; mandatory probe osc7501-transport has status skipped |
 <!-- qualification-record:end -->

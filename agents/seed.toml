@@ -74,6 +74,11 @@ opencode = "2.5.1"
 [recipes.entrypoints]
 interactive = ["opencode"]
 
+# opencode's openai provider ignores OPENAI_BASE_URL and CONNECTs to
+# api.openai.com, which the proxy refuses. Its config takes {env:…}.
+[recipes.launch.env]
+OPENCODE_CONFIG_CONTENT = '{"provider":{"openai":{"options":{"baseURL":"{env:OPENAI_BASE_URL}/v1"}}}}'
+
 [recipes.requires.linux-aarch64]
 procfs = true
 

@@ -687,6 +687,21 @@ The consequence: Antigravity does not run in a devcroft sandbox on macOS.
 What would change that is a flag in `agy` that fixes its language server's
 ports. None exists in 1.4.1 or 1.5.6.
 
+opencode 2.5.1 hits the same limit on macOS (measured 2026-12-12). When its
+background service isn't running, `opencode run` and its interface start a
+private server with `serve --stdio --port 0`, a port the kernel picks; `--stdio`
+carries only the readiness report, and the server has no Unix-socket mode. With
+no port declared, the bind is refused (`Failed to start server. Is port 0 in
+use?`). With one port declared, the bind succeeds, because Seatbelt can't scope
+a listen to a port, but the client's connect to that ephemeral port is refused
+(`EPERM`). The background service takes a fixed port: with
+`network.ports = [4096]`, `opencode service set port 4096` and
+`opencode service start` before `opencode run`, the run reached OpenAI through
+the broker with the host's key. That isn't how `agent run` starts the agent,
+the service outlives the session until `opencode service stop`, and on macOS
+one declared port opens every port to listening on the host's shared loopback.
+So the opencode recipe stays unqualified on `macos-arm64`.
+
 ## MariaDB's installer cannot look up the host name in a macOS sandbox
 
 `mariadb-install-db` stops: `Neither host '<name>.local' nor 'localhost' could

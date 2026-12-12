@@ -53,16 +53,16 @@ note = "Bun 1.4.4 needs /usr/share/icu for Intl.Segmenter; the recipe declares s
 [rows.probes.broker-route]
 mandatory = true
 declared = "single-endpoint broker egress only"
-observed = "bypasses OPENAI_BASE_URL with direct CONNECT api.openai.com:443"
-status = "fail"
-note = "opencode 2.5.1's openai provider ignores OPENAI_BASE_URL; the proxy refuses the CONNECT (403 Forbidden) and the run fails with ERR_PROXY_TUNNEL (2026-12-12, default build)."
+observed = "not re-measured through agent run since the recipe sets OPENCODE_CONFIG_CONTENT"
+status = "skipped"
+note = "opencode 2.5.1's openai provider ignores OPENAI_BASE_URL: the proxy refused its direct CONNECT api.openai.com:443 (403, ERR_PROXY_TUNNEL). The recipe now sets the provider's baseURL to {env:OPENAI_BASE_URL}/v1 in [launch.env]; with that value exported in an exec session, the request reached OpenAI through the broker carrying the host's key (2026-12-12). Not yet run through agent run, which macOS blocks at serve --stdio --port 0 unless the background service was started first on a fixed port."
 
 [rows.probes.workspace-edit-test]
 mandatory = true
 declared = "creates or edits workspace file and runs test tool"
 observed = "not reached (blocked by broker-route failure)"
 status = "skipped"
-note = "Not reached: broker-route fails, and on macOS `opencode run` starts its server with `serve --port 0`, an ephemeral loopback port a macOS sandbox refuses (docs/known-gaps.md)."
+note = "Not reached: broker-route fails, and on macOS `opencode run` without a running background service starts a private server with `serve --stdio --port 0`, an ephemeral loopback port a macOS sandbox refuses (docs/known-gaps.md)."
 
 [rows.probes.osc7501-transport]
 mandatory = true
