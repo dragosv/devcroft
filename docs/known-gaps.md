@@ -1458,7 +1458,14 @@ Brokered credentials delivered to `__egress_proxy` over `stdin` and set after
 `exec` (and removed after `nono-proxy::start`) are not in the kernel's initial
 `execve` `KERN_PROCARGS2` image, whereas any variables inherited at `spawn_at`
 (such as `DEVCROFT_EGRESS_TOKEN` or unrelated host shell variables before host
-helpers start with a cleared environment) remain visible there. On Linux, `up`
+helpers start with a cleared environment) remain visible there.
+
+The keeper's SSH host private key used to be one of them: `up` passed it in
+`DEVCROFT_SSH_HOST_KEY`, and the keeper's `remove_var` cleared its live
+environment but not the kernel's copy. Measured 2026-12-12: a session in a
+standard sandbox read `BEGIN OPENSSH PRIVATE KEY` from the keeper's
+`KERN_PROCARGS2`. Fixed: the keys now reach the keeper on a pipe whose write
+end `up` closes before the spawn, and the same probe finds neither variable. On Linux, `up`
 isolates PID namespaces when available (see `doctor` and
 [the PID namespace section](#every-sandbox-shared-the-hosts-proc-fixed)).
 

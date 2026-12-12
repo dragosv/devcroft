@@ -26,8 +26,8 @@ use crate::keeper::session::SessionBackend;
 
 /// The keeper-side half of task 6.1's key handoff: `up` (host-side,
 /// unrestricted) generates the host key and resolves the client's
-/// authorized public key, then passes both down as OpenSSH-PEM text over
-/// `DEVCROFT_SSH_HOST_KEY`/`DEVCROFT_SSH_AUTHORIZED_KEY` — the keeper
+/// authorized public key, then passes both down as OpenSSH-PEM text on a
+/// pipe (`lifecycle::ssh_key_pipe`) — the keeper
 /// cannot read either back off disk itself, since both live under
 /// `policy::DEVCROFT_DATA_DIR`, which is baseline-denied even to the
 /// keeper's own sandboxed process. Starts the server on its own thread
@@ -36,12 +36,12 @@ use crate::keeper::session::SessionBackend;
 /// rather than propagated, so a broken ssh handoff degrades to "no ssh
 /// for this sandbox" instead of taking the whole keeper down — exec/shell
 /// must keep working regardless.
-/// The key material is taken by value rather than read here, because the
-/// keeper must remove both variables from its own environment *before* it
-/// spawns a single thread — sessions inherit that environment, so a host
-/// private key left in it is readable by the very workload the sandbox
-/// confines (`own-sandbox-environment`). `keeper_main` does the reading and
-/// the removal in its single-threaded prologue and hands the values down.
+/// The key material is taken by value rather than read here: `keeper_main`
+/// reads the pipe once, in its single-threaded prologue, and hands the
+/// values down. It used to travel in the keeper's environment, which
+/// sessions inherit and which macOS lets another process read
+/// (`KERN_PROCARGS2`), so the workload the sandbox confines could read the
+/// host private key (`own-sandbox-environment`).
 pub fn start(
     listener: std::os::unix::net::UnixListener,
     backend: Arc<dyn SessionBackend>,

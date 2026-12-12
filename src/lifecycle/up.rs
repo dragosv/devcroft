@@ -2927,7 +2927,7 @@ fn prepare_services(
 /// helper and `spawn_keeper` add. Named one by one rather than by prefix,
 /// since a project may name its own variables `DEVCROFT_*` (this repository's
 /// tests do) and a fleet task's process is meant to see `DEVCROFT_TASK`.
-const KEEPER_INTERNAL: [&str; 21] = [
+const KEEPER_INTERNAL: [&str; 19] = [
     crate::runtime::redirect::KEEPER_LIB_VAR,
     crate::runtime::redirect::KEEPER_EXEC_LOG_VAR,
     crate::runtime::redirect::KEEPER_NS_VAR,
@@ -2935,8 +2935,6 @@ const KEEPER_INTERNAL: [&str; 21] = [
     crate::runtime::redirect::KEEPER_TEMP_GRANTS,
     crate::runtime::redirect::KEEPER_USER_VAR,
     "DEVCROFT_CAPABILITY_PLAN",
-    "DEVCROFT_SSH_HOST_KEY",
-    "DEVCROFT_SSH_AUTHORIZED_KEY",
     "DEVCROFT_SHELL",
     "DEVCROFT_START_SERVICES",
     "DEVCROFT_SANDBOX_NAME",
@@ -3158,8 +3156,6 @@ pub struct KeeperEnv<'a> {
     /// Keys activation removed, which must not reach the keeper.
     pub unset: &'a [String],
     pub plan: &'a policy::CapabilityPlan,
-    pub ssh_host_key_pem: &'a str,
-    pub ssh_authorized_key_pem: &'a str,
     pub shell: &'a Path,
     /// The sandbox name when services should start, `None` otherwise.
     pub services: Option<&'a str>,
@@ -3177,8 +3173,6 @@ impl KeeperEnv<'_> {
             env,
             unset,
             plan,
-            ssh_host_key_pem,
-            ssh_authorized_key_pem,
             shell,
             services,
             hooks,
@@ -3216,12 +3210,6 @@ impl KeeperEnv<'_> {
                 "DEVCROFT_CAPABILITY_PLAN",
                 serde_json::to_string(plan).expect("CapabilityPlan serialization is infallible"),
             )
-            // ssh spec's key handoff (task 6.1): the keeper can't read either
-            // key back off disk itself (see the call site's comment), so both
-            // travel as env vars, same trust boundary the resolved provider
-            // environment above already crosses this way.
-            .env("DEVCROFT_SSH_HOST_KEY", ssh_host_key_pem)
-            .env("DEVCROFT_SSH_AUTHORIZED_KEY", ssh_authorized_key_pem)
             // The absolute shell `up` resolved out of this sandbox's closure
             // (`crate::shell`). The keeper starts SSH login sessions with it;
             // a bare `sh` would PATH-resolve to the host's, which the
@@ -3332,6 +3320,20 @@ struct SshHandoff<'a> {
     authorized_key_pem: &'a str,
 }
 
+/// A pipe's read end holding the keeper's SSH key material, `host` and
+/// `authorized` separated by a NUL, its write end already closed. The keeper
+/// reads it once, before it starts anything (`keeper_main`). Both ends are
+/// close-on-exec here; the spawn clears the flag in the keeper alone.
+pub fn ssh_key_pipe(host: &str, authorized: &str) -> io::Result<std::os::fd::OwnedFd> {
+    let (read, write) = pipe()?;
+    // A few kilobytes at most, inside any pipe's buffer, so this can't block.
+    let mut write = std::fs::File::from(write);
+    std::io::Write::write_all(&mut write, host.as_bytes())?;
+    std::io::Write::write_all(&mut write, b"\0")?;
+    std::io::Write::write_all(&mut write, authorized.as_bytes())?;
+    Ok(read)
+}
+
 /// Execs the keeper binary directly — no `nono wrap` prefix
 /// (`use-nono-library`; lifecycle spec: "The keeper restricts itself with
 /// no intermediate process"). The keeper applies `plan` to itself as its
@@ -3423,8 +3425,6 @@ fn spawn_keeper(
                 env,
                 unset,
                 plan,
-                ssh_host_key_pem: ssh.host_key_pem,
-                ssh_authorized_key_pem: ssh.authorized_key_pem,
                 shell,
                 services,
                 hooks,
@@ -3492,6 +3492,11 @@ fn spawn_keeper(
             serde_json::to_string(overlay).expect("EnvOverlay serializes"),
         );
     }
+    // The SSH keys, on a pipe rather than in the environment: on macOS a
+    // process can read another's initial environment (`KERN_PROCARGS2`),
+    // and removing a variable after exec doesn't change it. Measured: a
+    // session read `BEGIN OPENSSH PRIVATE KEY` out of the keeper's.
+    let keys = ssh_key_pipe(ssh.host_key_pem, ssh.authorized_key_pem)?;
     let confinement = Confinement {
         isolate_filesystem,
         isolate_network,
@@ -3519,6 +3524,7 @@ fn spawn_keeper(
                 "__keeper".to_owned(),
                 first.to_string(),
                 (first + 1).to_string(),
+                (first + 2).to_string(),
             ],
             plan,
             &confinement,
@@ -3527,6 +3533,7 @@ fn spawn_keeper(
             vec![
                 dup_fd(listener.as_raw_fd())?,
                 dup_fd(ssh.listener.as_raw_fd())?,
+                keys,
             ],
         )?;
         // PID 1's host pid: `down` signals it, and it forwards the signal to
@@ -3536,7 +3543,15 @@ fn spawn_keeper(
     // Inherited by the keeper alone: the flag is cleared in the forked
     // child, never in this process (see the comment at the listeners'
     // creation in `up_process`).
-    pass_fds(&mut cmd, &[listener.as_raw_fd(), ssh.listener.as_raw_fd()]);
+    cmd.arg(keys.as_raw_fd().to_string());
+    pass_fds(
+        &mut cmd,
+        &[
+            listener.as_raw_fd(),
+            ssh.listener.as_raw_fd(),
+            keys.as_raw_fd(),
+        ],
+    );
     confine_on_exec(&mut cmd, confinement);
 
     let child = cmd.spawn()?;
@@ -3644,8 +3659,6 @@ fn run_provisioning(
                 env: &env,
                 unset,
                 plan: &plan,
-                ssh_host_key_pem: "",
-                ssh_authorized_key_pem: "",
                 shell,
                 services: None,
                 hooks: &hooks,
@@ -4479,8 +4492,6 @@ mod tests {
             env: &env,
             unset: &[],
             plan: &plan,
-            ssh_host_key_pem: "k",
-            ssh_authorized_key_pem: "k",
             shell: Path::new("/nix/store/x-bash/bin/sh"),
             services: Some("t"),
             hooks: &hooks,
@@ -4512,8 +4523,6 @@ mod tests {
                 env,
                 unset,
                 plan: &plan,
-                ssh_host_key_pem: "",
-                ssh_authorized_key_pem: "",
                 shell,
                 services: None,
                 hooks: &[],

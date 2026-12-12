@@ -519,12 +519,12 @@ impl Supervisor {
             .cloned()
             .collect();
 
+        // Off the environment, as `up` passes them (`lifecycle::ssh_key_pipe`).
+        let keys = crate::lifecycle::ssh_key_pipe(&host_key, &launch.authorized_key_pem)?;
         let env = crate::lifecycle::KeeperEnv {
             env: &provider_env,
             unset: &launch.unset,
             plan: &plan,
-            ssh_host_key_pem: &host_key,
-            ssh_authorized_key_pem: &launch.authorized_key_pem,
             shell: &launch.shell,
             // The keeper finds the config by this name under the workspace.
             services: (!launch.services.is_empty()).then_some(id),
@@ -570,6 +570,8 @@ impl Supervisor {
                 "__keeper".into(),
                 first.to_string(),
                 (first + 1).to_string(),
+                // After the ingress sockets, which are numbered from `first + 2`.
+                (first + 2 + ingress_fds.len() as std::os::fd::RawFd).to_string(),
             ],
             env,
             cwd: Some(inside.clone()),
@@ -596,6 +598,7 @@ impl Supervisor {
             inherit: [control.into(), ssh.into()]
                 .into_iter()
                 .chain(ingress_fds)
+                .chain([keys])
                 .collect(),
             // Every helper has its read end by now. Moved, not copied: once
             // PID 1 has it, this process must hold no writer, or a helper

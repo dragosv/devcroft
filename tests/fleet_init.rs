@@ -502,7 +502,8 @@ fn the_keeper_runs_as_the_agents_command_and_serves_sessions() {
         .to_capability_plan();
 
     // Exactly the environment `up` gives its keeper, from the same
-    // function, with real SSH key material so the SSH server starts too.
+    // function, and real SSH key material on the same pipe, so the SSH
+    // server starts too.
     let keys = dirs.0.parent().unwrap().join("keys");
     std::fs::create_dir(&keys).unwrap();
     let lf = russh::keys::ssh_key::LineEnding::LF;
@@ -519,8 +520,6 @@ fn the_keeper_runs_as_the_agents_command_and_serves_sessions() {
         env: &provider_env,
         unset: &[],
         plan: &plan,
-        ssh_host_key_pem: &host_key,
-        ssh_authorized_key_pem: &authorized,
         shell: Path::new("/usr/bin/sh"),
         services: None,
         hooks: &[],
@@ -545,6 +544,7 @@ fn the_keeper_runs_as_the_agents_command_and_serves_sessions() {
             "__keeper".into(),
             first.to_string(),
             (first + 1).to_string(),
+            (first + 2).to_string(),
         ],
         env,
         cwd: Some(dirs.0.clone()),
@@ -566,7 +566,11 @@ fn the_keeper_runs_as_the_agents_command_and_serves_sessions() {
     let stdio = Stdio {
         stdout: None,
         stderr: Some(log_w.into()),
-        inherit: vec![control.into(), ssh.into()],
+        inherit: vec![
+            control.into(),
+            ssh.into(),
+            devcroft::lifecycle::ssh_key_pipe(&host_key, &authorized).unwrap(),
+        ],
         lifeline: None,
         report: None,
     };

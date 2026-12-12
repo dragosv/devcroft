@@ -38,7 +38,8 @@ fn main() {
                 .get(3)
                 .and_then(|s| s.parse().ok())
                 .expect("__keeper requires an ssh-socket fd argument");
-            keeper_main(fd, ssh_fd);
+            let keys_fd: Option<RawFd> = args.get(4).and_then(|s| s.parse().ok());
+            keeper_main(fd, ssh_fd, keys_fd);
         }
         // Hidden, like `__keeper`: `doctor`'s listening-socket probe
         // re-execs into this so the irreversible restriction lands in a
@@ -6536,8 +6537,6 @@ fn provision_main() -> ! {
     // SAFETY: single-threaded until the relay thread below.
     unsafe {
         for internal in [
-            "DEVCROFT_SSH_HOST_KEY",
-            "DEVCROFT_SSH_AUTHORIZED_KEY",
             "DEVCROFT_SANDBOX_HOME",
             "DEVCROFT_PROXY_RELAY_FD",
             devcroft::lifecycle::ACTIVATION_FD_ENV,
@@ -6664,7 +6663,7 @@ fn materialize_main() -> ! {
     }
 }
 
-fn keeper_main(fd: RawFd, ssh_fd: RawFd) -> ! {
+fn keeper_main(fd: RawFd, ssh_fd: RawFd, keys_fd: Option<RawFd>) -> ! {
     // Bound *before* `self_restrict`, and this is the one thing that has
     // to happen first. A network-isolated sandbox reaches the host's
     // egress proxy through a unix socket (the only thing that crosses a
@@ -6687,11 +6686,10 @@ fn keeper_main(fd: RawFd, ssh_fd: RawFd) -> ! {
     // Landlock/Seatbelt restrictions apply to the calling process and are
     // inherited by every child it spawns afterward — hooks, services,
     // sessions — so nothing project-supplied can start before this runs.
-    // **Read the secrets and remove them before anything spawns a thread.**
-    // Sessions inherit the keeper's environment, so a host *private* key left
-    // there is readable by the workload this sandbox exists to confine —
-    // measured: `env` inside a sandbox printed `DEVCROFT_SSH_HOST_KEY`
-    // containing `BEGIN OPENSSH PRIVATE KEY` (`own-sandbox-environment`).
+    // **Read the internals and remove them before anything spawns a thread.**
+    // Sessions inherit the keeper's environment. The SSH host key used to
+    // travel in it, and `env` inside a sandbox printed it
+    // (`own-sandbox-environment`); it now comes on a pipe (below).
     //
     // Here rather than in `ssh::start`, and by value rather than by lookup,
     // because `remove_var` is only sound while this process is
@@ -6705,9 +6703,18 @@ fn keeper_main(fd: RawFd, ssh_fd: RawFd) -> ! {
     let provisioned_overlay = std::env::var(devcroft::lifecycle::ACTIVATION_OVERLAY_ENV)
         .ok()
         .map(|json| serde_json::from_str::<devcroft::keeper::EnvOverlay>(&json));
-    let ssh_keys = std::env::var("DEVCROFT_SSH_HOST_KEY")
-        .ok()
-        .zip(std::env::var("DEVCROFT_SSH_AUTHORIZED_KEY").ok());
+    // On a pipe `up` wrote and closed (`lifecycle::ssh_key_pipe`), never in
+    // the environment: on macOS another process can read this one's initial
+    // environment (`KERN_PROCARGS2`), and removing a variable doesn't change
+    // it. Measured: a session read the host key out of the keeper's.
+    let ssh_keys = keys_fd.and_then(|fd| {
+        // SAFETY: an fd `up` passed this process for this purpose, read once.
+        let mut keys = unsafe { <std::fs::File as std::os::fd::FromRawFd>::from_raw_fd(fd) };
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut keys, &mut text).ok()?;
+        let (host, authorized) = text.split_once('\0')?;
+        Some((host.to_owned(), authorized.to_owned()))
+    });
     if let Ok(raw) = std::env::var("DEVCROFT_PROTECTED_BROKER_VARS") {
         let protected: Vec<String> = raw
             .split(',')
@@ -6719,8 +6726,6 @@ fn keeper_main(fd: RawFd, ssh_fd: RawFd) -> ! {
     // SAFETY: no thread has been spawned yet in this process — the relay
     // spawn below is the first, and `self_restrict` spawns none.
     unsafe {
-        std::env::remove_var("DEVCROFT_SSH_HOST_KEY");
-        std::env::remove_var("DEVCROFT_SSH_AUTHORIZED_KEY");
         std::env::remove_var("DEVCROFT_SANDBOX_HOME");
         std::env::remove_var("DEVCROFT_ACTIVATION_PROVISIONED");
         std::env::remove_var("DEVCROFT_PROTECTED_BROKER_VARS");
