@@ -89,7 +89,8 @@ without weakening the boundary.
   - `zb_io` and `zb_core` as a git dependency pinned to a revision.
     `cargo publish` refuses git dependencies, so delivery needs either published
     crates or a vendored copy. That's an open decision in `design.md`.
-  - zerobrew builds with Rust 1.96, and devcroft's `rust-version` is 1.95.
+  - zerobrew builds with Rust 1.96. devcroft's `rust-version` was raised to
+    1.96 ahead of the gate's removal (owner, 2026-12-12).
   - `THIRD-PARTY-LICENSES.md` gains zerobrew (MIT/Apache-2.0) and Homebrew's
     BSD-2-Clause notice.
 - **Host prerequisite:** the owner creates `/opt/zb` once

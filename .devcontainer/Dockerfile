@@ -1,9 +1,9 @@
 # Linux/Landlock environment for task 1.1 — the half of the phase-1 spike
 # that cannot run on a macOS host.
 #
-# Matches the workspace rust-version of both devcroft and nono (1.95); cargo
+# Matches devcroft's rust-version (1.96; nono needs 1.95); cargo
 # is here to build devcroft itself, not nono.
-FROM rust:1.95-bookworm
+FROM rust:1.96-bookworm
 
 # The official image installs the minimal profile (rustc/cargo only, no
 # clippy/rustfmt). devcontainer.json runs rust-analyzer with

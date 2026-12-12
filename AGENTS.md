@@ -5,7 +5,7 @@ this file. Code comments that cite "CLAUDE.md's <rule>" mean the rules named in
 the following sections. The reasoning and measurements behind each rule are in
 [docs/invariants.md](docs/invariants.md).
 
-devcroft is a Rust CLI (edition 2024, `rust-version` 1.95) that runs
+devcroft is a Rust CLI (edition 2024, `rust-version` 1.96) that runs
 development workloads and coding agents in sandboxes. The process backend links
 the nono library (Landlock on Linux, Seatbelt on macOS) and shares the host
 kernel. It protects against accidents, not hostile code.

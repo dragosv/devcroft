@@ -56,7 +56,7 @@
 
 ## 8. Delivery and documentation
 
-- [ ] 8.1 Decide published `zb_*` crates or a vendored copy (design D10). With a vendored copy, add it with an anchored entry to the `include` allowlist and check `cargo package --list`. Raise `rust-version` to 1.96 in the same commit as removing the gate.
+- [x] 8.1 Decide published `zb_*` crates or a vendored copy (design D10). Deferred by the owner (2026-12-12): no crates.io release yet, so zerobrew stays a git dependency pinned to a revision. The choice is made when a crates.io release is planned, and `prepare-v1-release` 2.5 keeps refusing that publish until then.
 - [ ] 8.2 Remove the `research-brew` gate only after groups 6 and 7 pass. Regenerate `THIRD-PARTY-LICENSES.md` then (zerobrew enters the default tree), and add Homebrew's BSD-2-Clause notice (`LICENSE-HOMEBREW`, at the zerobrew repository's root, not inside the crates) through `scripts/license-texts/`.
 - [ ] 8.3 Documentation:
   - [ ] `docs/invariants.md`: drop "research only" from the `brew:prefix` row (with 8.2).

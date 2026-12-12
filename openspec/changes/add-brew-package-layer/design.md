@@ -266,8 +266,16 @@ database or an environment variable.
   - a vendored copy under `vendor/` with its licenses, added to the `include`
     allowlist.
 
-  This is an open question.
-- **MSRV:** it moves to 1.96 when the gate is removed.
+  **Deferred (owner, 2026-12-12):** devcroft isn't published on crates.io
+  yet, and that isn't critical. zerobrew stays a git dependency pinned to a
+  revision, and the choice is made when a crates.io release is planned.
+  Neither option is free: `cargo publish` refuses a path dependency without
+  a published version as it refuses a git one, so a vendored copy (or a git
+  submodule) would have to compile as modules of the devcroft crate itself
+  (about 30,000 lines in `zb_io` and `zb_core` at the pinned revision, and
+  their roughly 27 dependencies moved into devcroft's manifest).
+- **MSRV:** 1.96, raised before the gate's removal (owner, 2026-12-12), so
+  the feature build needs no `+1.96.0` override.
 
 ### D11. Ships in 1.0
 `brew` is part of 1.0, on macOS and Linux (owner's decision, 2026-12-11).
@@ -276,7 +284,9 @@ that section to name `brew` as the one feature 1.0 adds (task 2.3), and adds
 it to `prepare-v1-release`'s stable surface and release gate (task 1.2).
 Two consequences:
 - **Qualification:** groups 6 and 7 become part of the 1.0 gate.
-- **Delivery:** the decision in D10 must be settled before the 1.0 release.
+- **Delivery:** the D10 decision must be settled before a crates.io release,
+  not before 1.0. 1.0 ships from source and release builds, where a git
+  dependency is allowed (owner, 2026-12-12).
 
 *Alternative:* a release after 1.0. Rejected by the owner: `brew` is the
 familiarity 1.0 is meant to have.
@@ -319,7 +329,7 @@ familiarity 1.0 is meant to have.
 ## Open Questions
 
 - **Delivery before crates.io:** published `zb_*` crates or a vendored copy
-  (D10).
+  (D10). Deferred until a crates.io release is planned.
 - **Linux prefix:** the path and glibc floor, and whether x86_64 needs a new
   loader grant (D3).
 - **Post-install failures other than `ca-certificates`:** roll back or keep as

@@ -9,7 +9,7 @@ package correct. For code locations and the rules every change must keep, see
 ## Set up a checkout
 
 You need a Rust toolchain that meets `rust-version` in [Cargo.toml](Cargo.toml),
-currently 1.95. Build from the repository root:
+currently 1.96. Build from the repository root:
 
 ```sh
 cargo build --locked

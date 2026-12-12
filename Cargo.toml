@@ -9,12 +9,13 @@ name = "devcroft"
 # See `docs/roadmap.md` for when 0.1.0 gets cut.
 version = "0.0.1"
 edition = "2024"
-# Edition 2024 needs 1.85; nono 0.82 needs 1.95, and a declared floor below
+# Edition 2024 needs 1.85; nono 0.82 needs 1.95; zerobrew (`research-brew`,
+# `add-brew-package-layer`) needs 1.96. A declared floor below
 # a dependency's is a lie cargo only catches at resolve time on the old
 # toolchain. Stated explicitly so a too-old toolchain reports that rather
 # than failing with syntax errors deep in the build. Matches
 # .devcontainer/Dockerfile.
-rust-version = "1.95"
+rust-version = "1.96"
 description = "Isolated, reproducible development environments built on OS-level sandboxing (Landlock/Seatbelt), each reachable over SSH"
 license = "Apache-2.0"
 repository = "https://github.com/dragosv/devcroft"

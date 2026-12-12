@@ -49,7 +49,7 @@ uses, and it buys three things:
 
 ## Install
 
-You need Rust 1.95 or later and an environment provider: flox, nix, devbox,
+You need Rust 1.96 or later and an environment provider: flox, nix, devbox,
 devenv, mise or pixi. devcroft isn't on
 crates.io yet:
 
