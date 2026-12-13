@@ -1,7 +1,8 @@
 //! Content-addressed agent artifact store (`~/.local/share/devcroft-artifacts/agents`),
 //! explicit install pins, store leases, and garbage-collection sweeps.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -14,7 +15,7 @@ use super::abi::{HostPlatform, check_host_compatibility, verify_object_headers};
 use super::catalog::Catalog;
 use super::extract::{ExtractLimits, extract_artifact, verify_extracted_tree};
 use super::fetch::{FetchLimits, download_verified};
-use super::recipe::{ArtifactDecl, RecipeSource, ResolvedRecipe};
+use super::recipe::{ArtifactDecl, MacosSignature, RecipeSource, ResolvedRecipe};
 use crate::provider::artifacts;
 
 /// Subdirectory inside the agent store holding explicit `agent install` pins.
@@ -175,6 +176,10 @@ impl AgentStore {
 
         let mut sorted_artifacts: Vec<ArtifactDecl> = resolved.artifacts.clone();
         sorted_artifacts.sort();
+        // Which artifact's signing policy each extracted inode belongs to: a
+        // hard link from one artifact into another's file shares the bytes,
+        // and re-signing in place would change the other artifact.
+        let mut owners: BTreeMap<(u64, u64), Option<MacosSignature>> = BTreeMap::new();
         for (idx, art) in sorted_artifacts.iter().enumerate() {
             let payload_path = downloads_dir.join(format!("artifact-{idx}.bin"));
             download_verified(
@@ -185,14 +190,38 @@ impl AgentStore {
                 opts.custom_roots.clone(),
             )?;
             // Artifacts never overwrite each other's files (extraction
-            // creates every file new), so what appears now is this one's.
-            let before = match art.macos_signature {
-                Some(_) => Some(regular_files(&stage_content)?),
-                None => None,
-            };
+            // creates every file new), so the names that appear now are
+            // this one's; a hard link among them may still share an earlier
+            // artifact's inode.
+            let before = regular_files(&stage_content)?;
             extract_artifact(art, &payload_path, &stage_content, opts.extract_limits)?;
-            if let Some(before) = before {
-                resign_artifact(art, &stage_content, &before)?;
+            let added: Vec<PathBuf> = regular_files(&stage_content)?
+                .difference(&before)
+                .cloned()
+                .collect();
+            let mut inodes = Vec::with_capacity(added.len());
+            for path in &added {
+                let meta = std::fs::symlink_metadata(path)
+                    .map_err(|e| AgentPackageError::Provider(format!("{}: {e}", path.display())))?;
+                let inode = (meta.dev(), meta.ino());
+                if let Some(owner) = owners.get(&inode)
+                    && *owner != art.macos_signature
+                {
+                    return Err(AgentPackageError::Provider(format!(
+                        "artifact `{}`: `{}` is a hard link to a file of another artifact with a \
+                         different macos_signature; re-signing it would change that artifact's \
+                         bytes",
+                        art.url,
+                        path.strip_prefix(&stage_content).unwrap_or(path).display()
+                    )));
+                }
+                inodes.push(inode);
+            }
+            if art.macos_signature.is_some() {
+                resign_artifact(art, &stage_content, &added)?;
+            }
+            for inode in inodes {
+                owners.entry(inode).or_insert(art.macos_signature);
             }
         }
 
@@ -214,7 +243,7 @@ impl AgentStore {
                 content_dir.display()
             )));
         }
-        if let Err(e) = artifacts::read_only(&content_dir) {
+        if let Err(e) = seal_canonical(&content_dir) {
             let _ = artifacts::remove_object(&object_dir);
             return Err(AgentPackageError::Provider(format!(
                 "{}: {e}",
@@ -547,10 +576,10 @@ fn regular_files(root: &Path) -> Result<BTreeSet<PathBuf>, AgentPackageError> {
 fn resign_artifact(
     art: &ArtifactDecl,
     stage: &Path,
-    before: &BTreeSet<PathBuf>,
+    added: &[PathBuf],
 ) -> Result<(), AgentPackageError> {
     let mut signed = 0usize;
-    for path in regular_files(stage)?.difference(before) {
+    for path in added {
         let rel = path.strip_prefix(stage).unwrap_or(path);
         match crate::macho::adhoc::sign_file(path) {
             Ok(Some(s)) => signed += s.slices + s.kept,
@@ -572,6 +601,30 @@ fn resign_artifact(
         )));
     }
     Ok(())
+}
+
+/// Seals a published object with modes that don't depend on the process's
+/// `umask`, since the receipt digest covers every mode: directories `0555`,
+/// files `0555` when the archive marked them executable and `0444`
+/// otherwise; symlinks untouched. Children first, so a directory loses its
+/// write bit last.
+fn seal_canonical(path: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() {
+        return Ok(());
+    }
+    let mode = if meta.is_dir() {
+        for entry in std::fs::read_dir(path)? {
+            seal_canonical(&entry?.path())?;
+        }
+        0o555
+    } else if meta.permissions().mode() & 0o111 != 0 {
+        0o555
+    } else {
+        0o444
+    };
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
 }
 
 fn now_unix() -> u64 {

@@ -677,31 +677,11 @@ fn prepare_agent_before_lock(
         .map_err(map_agent_pkg_err)?;
     crate::agent_package::verify_agent_executable_grants(&mat.content_dir, resolved_recipe)
         .map_err(map_agent_pkg_err)?;
-    // A qualified row names the bytes it measured: for a re-signed object,
-    // the store receipt must be the row's `object_digest`
-    // (`add-agent-adhoc-resign` D5), checked before any teardown.
-    if rec.source == crate::agent_package::recipe::RecipeSource::Embedded.display_label()
-        && resolved_recipe.resigns()
-    {
-        let receipt = mat.object_dir.join(crate::provider::artifacts::RECEIPT);
-        let digest = std::fs::read_to_string(&receipt).map_err(|e| {
-            UpError::Provider(ProviderError::ResolutionFailed(format!(
-                "{}: {e}",
-                receipt.display()
-            )))
-        })?;
-        crate::agent_qualification::QualificationRecord::embedded()
-            .map_err(|e| UpError::Config(format!("reading qualification record: {e}")))?
-            .check_object_digest(
-                &rec.recipe,
-                &rec.resolved_version,
-                &resolved_recipe.platform,
-                crate::agent_qualification::LaunchPath::AgentRun,
-                &rec.auth_mode,
-                &format!("sha256:{}", digest.trim()),
-            )
-            .map_err(UpError::Config)?;
-    }
+    // A re-signed object must be the one its qualification row measured
+    // (`add-agent-adhoc-resign` D5), checked before any teardown; `agent
+    // run` makes the same check.
+    crate::agent_package::check_qualified_object(rec, &mat.object_dir)
+        .map_err(map_agent_pkg_err)?;
     if agent_opts.flags.drop_auth_state
         && let Some(tr) = &sel_outcome.auth_transition
     {
@@ -732,13 +712,12 @@ fn prepare_agent_before_lock(
 }
 
 /// The one line `up` prints for an agent whose object is re-signed
-/// (`add-agent-adhoc-resign` D6), once the start can no longer fail on a
-/// check, beside the agent's egress line and on the same stream.
+/// (`add-agent-adhoc-resign` D6): once the sandbox is up, from the recorded
+/// recipe, so it also appears when it was already up and never on a failed
+/// start.
 fn print_resign_disclosure(p: &PreparedAgent) {
-    if let Some(line) = p
-        .materialized
-        .as_ref()
-        .and_then(|m| m.resolved.resign_disclosure())
+    if let state::AgentMetaState::Selected(ref rec) = p.next_state
+        && let Some(line) = rec.resolved_recipe.resign_disclosure()
     {
         println!("devcroft: note: {line}");
     }
@@ -1239,7 +1218,6 @@ fn up_locked(
                 p.active_hosts.join(", ")
             );
         }
-        print_resign_disclosure(p);
         let active_recipe = match &p.next_state {
             state::AgentMetaState::Selected(rec) => Some(rec.recipe.as_str()),
             _ => None,
@@ -1359,7 +1337,7 @@ fn up_locked(
         },
     )?;
 
-    up_process(
+    let outcome = up_process(
         provider,
         manifest,
         project_root,
@@ -1378,7 +1356,11 @@ fn up_locked(
         &exe,
         &runtime_plan,
         prepared,
-    )
+    )?;
+    if let Some(p) = prepared {
+        print_resign_disclosure(p);
+    }
+    Ok(outcome)
 }
 
 /// The sandbox's Homebrew prefix (`crate::brew_prefix`): only in a build

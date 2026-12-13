@@ -438,3 +438,58 @@ fn the_re_signed_object_must_be_the_one_the_row_measured() {
         .unwrap_err();
     assert!(err.contains("none recorded"), "{err}");
 }
+
+/// `agent run` makes `up`'s object check too (`add-agent-adhoc-resign` D5):
+/// with the keeper up and the object found in the store (or rebuilt), an
+/// embedded re-signing recipe whose receipt no qualified row measured is
+/// refused at layer `config` before the agent starts. A user copy of the
+/// same recipe isn't gated by the record (the control).
+#[test]
+fn agent_run_refuses_a_re_signed_object_no_row_measured() {
+    use devcroft::agent_package::catalog::Catalog;
+    use devcroft::agent_package::recipe::RecipeSource;
+    use devcroft::agent_package::store::AgentStore;
+    use devcroft::agent_package::{check_qualified_object, ensure_recorded_materialized};
+    use devcroft::lifecycle::RecordedAgent;
+
+    let resolved = Catalog::load()
+        .unwrap()
+        .find("claude-code", Some("2.1.332"))
+        .unwrap()
+        .resolve("macos-arm64", None)
+        .unwrap();
+    assert!(resolved.resigns());
+    let dir = std::env::temp_dir().join(format!("dc-qual-run-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = AgentStore::open_at(dir.join("store"));
+    let object_id = resolved.object_id();
+    let object_dir = store.root().join(&object_id);
+    let exe = object_dir
+        .join("content")
+        .join(&resolved.entrypoints.interactive[0]);
+    std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    std::fs::write(&exe, b"not the measured bytes").unwrap();
+    std::fs::write(object_dir.join("complete.sha256"), "0".repeat(64)).unwrap();
+    let mut recorded = RecordedAgent {
+        recipe: "claude-code".to_owned(),
+        requested_version: None,
+        resolved_version: "2.1.332".to_owned(),
+        recipe_digest: resolved.recipe_digest(),
+        resolved_recipe: resolved,
+        auth_mode: "api-key".to_owned(),
+        source: RecipeSource::Embedded.display_label(),
+        selection_provenance: "[agent]".to_owned(),
+        protocol_version: 1,
+        object_id,
+    };
+
+    let err = ensure_recorded_materialized(&store, &recorded, &Default::default())
+        .err()
+        .expect("an unmeasured re-signed object is refused");
+    assert_eq!(err.layer(), "config", "{err}");
+    assert!(err.to_string().contains(&"0".repeat(64)), "{err}");
+
+    recorded.source = RecipeSource::User(dir.join("claude-code.toml")).display_label();
+    check_qualified_object(&recorded, &object_dir).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+}

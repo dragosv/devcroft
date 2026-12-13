@@ -10,16 +10,20 @@ own signer and no host tool. An image already signed ad-hoc without the
 hardened runtime and without a certificate (what a linker writes) SHALL be
 kept as it is. The new signature SHALL carry no entitlements, no certificate
 and no team identifier. The result SHALL be a pure function of the verified
-bytes. Universal (fat) Mach-O stays refused by the header check, as for any
-agent artifact.
+bytes, and the object's receipt SHALL NOT depend on the `umask` of the
+process that built it: the published object's modes are canonical
+(directories and executables `0555`, other files `0444`). Universal (fat)
+Mach-O stays refused by the header check, as for any agent artifact.
 
 The following SHALL fail, publishing nothing: the field on a Linux artifact
 or with another value (layer `config`); and, at materialization (layer
 `provider`), a declared artifact that yields no signable image, and an image
 the signer can't re-sign in place: unsigned, a signature that doesn't end
 the file, an executable without `__TEXT`, or a new signature that wouldn't
-fit. An artifact without the field SHALL be published as downloaded, and its
-recipe SHALL keep its `object_id` and `recipe_digest`.
+fit; and a hard link from one artifact into a file of another artifact with
+a different `macos_signature`, refused before anything is modified. An
+artifact without the field SHALL be published as downloaded, and its recipe
+SHALL keep its `object_id` and `recipe_digest`.
 
 #### Scenario: The redirect reaches a hardened vendor binary
 - **WHEN** the `claude-code` recipe, declaring `macos_signature = "adhoc"`, is
@@ -43,6 +47,17 @@ recipe SHALL keep its `object_id` and `recipe_digest`.
 - **THEN** the executable is re-signed, the dylib is kept byte for byte, and
   the object is published
 
+#### Scenario: The umask doesn't change the receipt
+- **WHEN** the same declared artifact is materialized under `umask 022` and
+  under `umask 077`
+- **THEN** both objects have the same receipt
+
+#### Scenario: A hard link into an artifact that doesn't re-sign
+- **WHEN** a recipe's re-signing artifact holds a hard link to a file that an
+  earlier artifact of the recipe, without `macos_signature`, extracted
+- **THEN** materialization fails at layer `provider` naming the link, the
+  earlier artifact's bytes are unchanged, and nothing is published
+
 #### Scenario: Declared where it can't apply
 - **WHEN** a recipe declares `macos_signature = "adhoc"` on a
   `linux-aarch64` artifact, or `macos_signature = "developer-id"`
@@ -52,15 +67,18 @@ recipe SHALL keep its `object_id` and `recipe_digest`.
 `agent list` SHALL mark a recipe that re-signs on a platform as re-signed
 there, on any host. Exactly one line SHALL name the recipe, say that the
 vendor's signature and the hardened runtime were removed, and why: from `up`
-once its checks have passed, including when the sandbox is already up; from
+once the sandbox is up, including when it already was, and never from an
+`up` that fails; from
 `agent install` when it publishes the object; and from `agent run` when it
 materializes the object again. The qualification record SHALL keep the
 published `artifact_digest`. When any artifact of the recipe on a row's
 platform declares `macos_signature = "adhoc"`, the row SHALL carry
 `object_digest`, the store receipt of the whole re-signed object; a row
-without it SHALL NOT qualify that recipe. For an embedded recipe, `up` SHALL
-refuse at layer `config`, before teardown, an object whose receipt isn't the
-`object_digest` of a qualified row. This amends `add-agent-packages`'
+without it SHALL NOT qualify that recipe. For an embedded recipe, an object
+whose receipt isn't the `object_digest` of a qualified row SHALL be refused
+at layer `config` by the same check in `up`, before teardown, and in
+`agent run`, before the agent starts, whether the object was found in the
+store or built again. This amends `add-agent-packages`'
 qualification-record requirement.
 
 #### Scenario: agent list
@@ -77,3 +95,16 @@ qualification-record requirement.
   `up` materializes has a different receipt (the signer changed)
 - **THEN** `up` fails at layer `config`, naming both digests, and the running
   sandbox is unchanged
+
+#### Scenario: The object is rebuilt while the keeper is up
+- **WHEN** the sandbox is up with a re-signing embedded recipe, its object is
+  removed from the store, and `agent run` builds it again with a signer that
+  writes different bytes
+- **THEN** `agent run` fails at layer `config`, naming both digests, and the
+  agent doesn't start
+
+#### Scenario: The disclosure line
+- **WHEN** `up` starts a sandbox with a re-signing recipe, then runs again on
+  the healthy sandbox, then fails on another sandbox before its keeper starts
+- **THEN** the first two print the line once each and the failed one prints
+  none

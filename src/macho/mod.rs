@@ -337,10 +337,34 @@ fn write_back(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
         let restored = std::fs::set_permissions(path, perms);
         return written.and(restored).map_err(|e| e.to_string());
     }
-    let mut tmp = path.as_os_str().to_owned();
-    tmp.push(".devcroft-sign");
-    let tmp = std::path::PathBuf::from(tmp);
-    let written = std::fs::write(&tmp, data)
+    // A fresh name, created exclusively: an existing file of that name (a
+    // member of the same archive) is never truncated, and only the file this
+    // call created is ever removed.
+    let (tmp, mut file) = {
+        let mut attempt = 0;
+        loop {
+            let mut name = path.as_os_str().to_owned();
+            name.push(format!(
+                ".devcroft-sign.{}.{:016x}",
+                std::process::id(),
+                rand::random::<u64>()
+            ));
+            let tmp = std::path::PathBuf::from(name);
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)
+            {
+                Ok(f) => break (tmp, f),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 8 => {
+                    attempt += 1;
+                }
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+    };
+    let written = std::io::Write::write_all(&mut file, data)
+        .and_then(|()| file.sync_data())
         .and_then(|()| std::fs::set_permissions(&tmp, perms))
         .and_then(|()| std::fs::rename(&tmp, path));
     if let Err(e) = written {

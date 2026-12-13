@@ -178,6 +178,7 @@ pub fn ensure_recorded_materialized(
         .first()
         .map(|rel| content_dir.join(rel));
     if content_dir.is_dir() && expected_exe.as_ref().is_some_and(|p| p.exists()) {
+        check_qualified_object(recorded, &store.root().join(&recorded.object_id))?;
         return Ok((content_dir, None));
     }
 
@@ -186,11 +187,49 @@ pub fn ensure_recorded_materialized(
         recorded.recipe, recorded.resolved_version
     );
     let mat = store.materialize(recorded.resolved_recipe.clone(), opts)?;
+    check_qualified_object(recorded, &mat.object_dir)?;
     if let Some(line) = recorded.resolved_recipe.resign_disclosure() {
         eprintln!("devcroft: note: {line}");
     }
     let dir = mat.content_dir.clone();
     Ok((dir, Some(mat)))
+}
+
+/// A qualified row names the bytes it measured: for an embedded recipe whose
+/// object is re-signed, the object's store receipt must be the
+/// `object_digest` of a qualified row (`add-agent-adhoc-resign` D5). `up`
+/// and `agent run` both call this before the agent can start, whether the
+/// object was just built or found in the store. A user recipe isn't gated by
+/// the record, and one that doesn't re-sign has nothing to compare.
+///
+/// # Errors
+///
+/// [`AgentPackageError::Config`] naming both digests when they differ, or
+/// the record can't be read; [`AgentPackageError::Provider`] when the
+/// receipt can't be read.
+pub fn check_qualified_object(
+    recorded: &RecordedAgent,
+    object_dir: &Path,
+) -> Result<(), AgentPackageError> {
+    if recorded.source != super::recipe::RecipeSource::Embedded.display_label()
+        || !recorded.resolved_recipe.resigns()
+    {
+        return Ok(());
+    }
+    let receipt = object_dir.join(crate::provider::artifacts::RECEIPT);
+    let digest = std::fs::read_to_string(&receipt)
+        .map_err(|e| AgentPackageError::Provider(format!("{}: {e}", receipt.display())))?;
+    crate::agent_qualification::QualificationRecord::embedded()
+        .map_err(|e| AgentPackageError::Config(format!("reading qualification record: {e}")))?
+        .check_object_digest(
+            &recorded.recipe,
+            &recorded.resolved_version,
+            &recorded.resolved_recipe.platform,
+            crate::agent_qualification::LaunchPath::AgentRun,
+            &recorded.auth_mode,
+            &format!("sha256:{}", digest.trim()),
+        )
+        .map_err(AgentPackageError::Config)
 }
 
 /// Resolves the recorded recipe's interactive `argv` to an absolute executable

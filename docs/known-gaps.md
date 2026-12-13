@@ -531,8 +531,8 @@ a prompt needs neither `automation.apple-events` nor `device.audio-input`.
 `add-agent-adhoc-resign` re-signs such an agent after its published digest
 verifies. A recipe artifact declares it with `macos_signature = "adhoc"`;
 `agent list` marks the recipe, and `up`, `agent install` and `agent run`
-print one line saying so. For an embedded recipe, `up` also refuses an object
-whose digest isn't the one its qualification row measured. In a
+print one line saying so. For an embedded recipe, `up` and `agent run` also
+refuse an object whose digest isn't the one its qualification row measured. In a
 sandbox (2026-12-13, `agent run`), a literal `/bin/sh -c` that Claude Code
 starts directly ran the sandbox's shell when re-signed, and failed with
 `EPERM` on the vendor's signature ([agents.md](agents.md)). Three

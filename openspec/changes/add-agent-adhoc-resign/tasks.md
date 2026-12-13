@@ -34,3 +34,12 @@
 - [x] 6.4 Print the disclosure after `up`'s checks, also when already up, and from `agent install` and `agent run` re-materialization (design D6).
 - [x] 6.5 Spec, proposal and design: signable images instead of "every Mach-O", no thin-and-fat promise for agents, `object_digest` per platform object, the Keychain consequence as inferred, the threat nuance (library validation already off for Claude Code, one host user on macOS, Mode 2 a design), `--file-only` unaffected. Docs updated to match.
 - [x] 6.6 Run the store test on every host with a synthetic macOS platform instead of gating it on macOS.
+
+## 7. Second review
+
+- [x] 7.1 Run the D5 check in `agent run` too, on an object found in the store and on one rebuilt (`check_qualified_object`, shared with `up`). Test that a found object no row measured is refused at layer `config`, and that a user copy isn't gated.
+- [x] 7.2 Seal the published object with canonical modes so the receipt doesn't depend on the `umask`. Test receipts from two child processes under `022` and `077`.
+- [x] 7.3 Refuse a hard link from one artifact into another's file when their `macos_signature` differ, before re-signing. Test the refusal and a same-policy control whose vendor bytes are unchanged.
+- [x] 7.4 Create the signer's temporary exclusively under a random name. Test that a member named like the old fixed temporary keeps its name and content, and nothing is left behind.
+- [x] 7.5 Print `up`'s disclosure from the recorded recipe after the keeper started and on the already-up path (it was missing there and printed before the keeper could still fail). No CLI test counts the lines: `up`'s agent tests run in-process, where libtest captures stdout, and a CLI run needs a Seatbelt keeper and a local TLS artifact server the binary can trust.
+- [x] 7.6 Check `__TEXT` before keeping an image that is already ad-hoc. Test an ad-hoc executable without `__TEXT` is refused and an ad-hoc dylib without it is kept.

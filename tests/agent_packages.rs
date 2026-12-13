@@ -905,3 +905,196 @@ fn a_declared_macos_artifact_is_re_signed_ad_hoc_reproducibly_after_verification
     assert_eq!(published(&store), 0);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A tar entry: `typeflag` `b'0'` for a file with `body`, `b'1'` for a hard
+/// link to `link`.
+fn tar_entry(name: &[u8], typeflag: u8, body: &[u8], link: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut hdr = [0u8; 512];
+    hdr[..name.len()].copy_from_slice(name);
+    hdr[100..108].copy_from_slice(b"0000755\0");
+    hdr[108..116].copy_from_slice(b"0000000\0");
+    hdr[116..124].copy_from_slice(b"0000000\0");
+    let sz = format!("{:011o}\0", body.len());
+    hdr[124..136].copy_from_slice(sz.as_bytes());
+    hdr[136..148].copy_from_slice(b"00000000000\0");
+    hdr[148..156].fill(b' ');
+    hdr[156] = typeflag;
+    hdr[157..157 + link.len()].copy_from_slice(link);
+    hdr[257..263].copy_from_slice(b"ustar\0");
+    hdr[263..265].copy_from_slice(b"00");
+    let sum: u32 = hdr.iter().map(|&b| u32::from(b)).sum();
+    hdr[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    out.extend_from_slice(&hdr);
+    out.extend_from_slice(body);
+    out.extend(std::iter::repeat_n(0u8, (512 - body.len() % 512) % 512));
+    out
+}
+
+fn tar_gz(entries: &[Vec<u8>]) -> Vec<u8> {
+    let mut tar: Vec<u8> = entries.concat();
+    tar.extend_from_slice(&[0u8; 1024]);
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    enc.write_all(&tar).unwrap();
+    enc.finish().unwrap()
+}
+
+fn synthetic_macos_host() -> HostPlatform {
+    HostPlatform {
+        platform_id: "macos-arm64".to_owned(),
+        arch: CpuArch::Aarch64,
+        os_version: OsVersion::parse("15.0").unwrap(),
+        linux_libc: None,
+    }
+}
+
+/// `add-agent-adhoc-resign` review: a hard link from a re-signing artifact
+/// into a file of an artifact that doesn't re-sign shares its inode, so
+/// signing in place would change the other artifact's bytes. It is refused
+/// before anything is modified; the same link between two artifacts with
+/// the same policy (the control) publishes, the vendor bytes unchanged.
+#[test]
+fn a_hard_link_across_artifacts_with_different_signing_is_refused() {
+    let dir = scratch("adhoc-hardlink");
+    let tls = tls_fixture();
+    let host = synthetic_macos_host();
+    let vendor = hardened_vendor_macho(&host);
+    let plain = tar_gz(&[tar_entry(b"lib/vendor", b'0', &vendor, b"")]);
+    let linked = tar_gz(&[tar_entry(b"bin/agent", b'1', b"", b"lib/vendor")]);
+    let (plain_sha, linked_sha) = (sha256_hex(&plain), sha256_hex(&linked));
+    let (p, l) = (plain.clone(), linked.clone());
+    let port = spawn_https_server(&tls, move |path| {
+        ServerBehavior::Bytes(if path.contains("a-plain") {
+            p.clone()
+        } else {
+            l.clone()
+        })
+    });
+    let opts = MaterializeOptions {
+        custom_roots: Some(Arc::clone(&tls.roots)),
+        host: Some(host.clone()),
+        ..MaterializeOptions::default()
+    };
+    let recipe = |declared: bool| {
+        let base = recipe_toml_for_host(
+            "linked-agent",
+            "1.0.0",
+            &format!("https://127.0.0.1:{port}/a-plain.tar.gz"),
+            &plain_sha,
+            &host,
+        );
+        let second = format!(
+            "[[platforms.{plat}.artifacts]]\nurl = \"https://127.0.0.1:{port}/b-linked.tar.gz\"\n\
+             sha256 = \"sha256:{linked_sha}\"\nlayout = \"archive\"\narchive_format = \"tar.gz\"\n\
+             arch = \"aarch64\"\nmin_os = \"13.0\"\n{sig}",
+            plat = host.platform_id,
+            sig = if declared {
+                "macos_signature = \"adhoc\"\n"
+            } else {
+                ""
+            },
+        );
+        parse_recipe(&format!("{base}\n{second}"), RecipeSource::Embedded)
+            .unwrap()
+            .resolve(&host.platform_id, None)
+            .unwrap()
+    };
+
+    let store = AgentStore::open_at(dir.join("store-mixed"));
+    let err = store.materialize(recipe(true), &opts).err().unwrap();
+    assert_eq!(err.layer(), "provider", "{err}");
+    assert!(err.to_string().contains("hard link"), "{err}");
+    assert!(
+        store.list_entries().unwrap().iter().all(|e| !e.published),
+        "nothing published"
+    );
+
+    let store = AgentStore::open_at(dir.join("store-same"));
+    let mat = store.materialize(recipe(false), &opts).unwrap();
+    assert_eq!(
+        std::fs::read(mat.content_dir.join("lib/vendor")).unwrap(),
+        vendor
+    );
+    drop(mat);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// The receipt covers every mode, so it must not depend on the `umask` of
+/// the process that materialized the object. Runs the materialization in
+/// two child processes of this test binary, under `022` and `077`, and
+/// compares their receipts.
+#[test]
+fn the_receipt_does_not_depend_on_the_umask() {
+    let exe = std::env::current_exe().unwrap();
+    let digest = |mask: &str| {
+        let out = Command::new(&exe)
+            .args([
+                "--exact",
+                "umask_child_materializes_a_re_signed_object",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("DEVCROFT_TEST_UMASK", mask)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+        assert!(
+            out.status.success(),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        stdout
+            .lines()
+            .find_map(|l| l.split_once("RECEIPT=").map(|(_, d)| d.trim()))
+            .unwrap_or_else(|| panic!("no receipt in {stdout}"))
+            .to_owned()
+    };
+    assert_eq!(digest("022"), digest("077"));
+}
+
+/// The child half of [`the_receipt_does_not_depend_on_the_umask`]; does
+/// nothing unless that test runs it.
+#[test]
+fn umask_child_materializes_a_re_signed_object() {
+    let Ok(mask) = std::env::var("DEVCROFT_TEST_UMASK") else {
+        return;
+    };
+    let mask = libc::mode_t::from_str_radix(&mask, 8).unwrap();
+    // SAFETY: `umask` only sets the process's file-creation mask; this test
+    // runs alone in its own child process (`--test-threads=1`, `--exact`).
+    unsafe {
+        libc::umask(mask);
+    }
+    let dir = scratch(&format!("adhoc-umask-{mask:o}"));
+    let tls = tls_fixture();
+    let host = synthetic_macos_host();
+    let tgz = build_single_tar_gz(b"bin/agent", &hardened_vendor_macho(&host));
+    let sha = sha256_hex(&tgz);
+    let port = spawn_https_server(&tls, move |_| ServerBehavior::Bytes(tgz.clone()));
+    let toml = recipe_toml_for_host(
+        "resigned-agent",
+        "1.0.0",
+        &format!("https://127.0.0.1:{port}/agent.tar.gz"),
+        &sha,
+        &host,
+    )
+    .replace(
+        "min_os = \"13.0\"\n",
+        "min_os = \"13.0\"\nmacos_signature = \"adhoc\"\n",
+    );
+    let resolved = parse_recipe(&toml, RecipeSource::Embedded)
+        .unwrap()
+        .resolve(&host.platform_id, None)
+        .unwrap();
+    let store = AgentStore::open_at(dir.join("store"));
+    let opts = MaterializeOptions {
+        custom_roots: Some(Arc::clone(&tls.roots)),
+        host: Some(host),
+        ..MaterializeOptions::default()
+    };
+    let mat = store.materialize(resolved, &opts).unwrap();
+    let receipt = std::fs::read_to_string(mat.object_dir.join("complete.sha256")).unwrap();
+    println!("RECEIPT={}", receipt.trim());
+    drop(mat);
+    let _ = std::fs::remove_dir_all(dir);
+}

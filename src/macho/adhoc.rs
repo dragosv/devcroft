@@ -205,16 +205,16 @@ fn sign_thin(d: &mut [u8], out: &mut Signed) -> Result<(), String> {
             d.len()
         ));
     }
-    let old = read_old(&d[sig_off..sig_end])?;
-    if old.flags & CS_ADHOC != 0 && old.flags & CS_RUNTIME == 0 && !old.cms {
-        out.kept += 1;
-        return Ok(());
-    }
     let text = match (text, filetype) {
         (Some(t), _) => t,
         (None, MH_EXECUTE) => return Err("executable without a __TEXT segment".into()),
         (None, _) => (0, 0),
     };
+    let old = read_old(&d[sig_off..sig_end])?;
+    if old.flags & CS_ADHOC != 0 && old.flags & CS_RUNTIME == 0 && !old.cms {
+        out.kept += 1;
+        return Ok(());
+    }
 
     let page = 1usize << old.page_shift;
     let n_code = sig_off.div_ceil(page);
@@ -472,8 +472,16 @@ mod tests {
         d[16..20].copy_from_slice(&1u32.to_le_bytes()); // only LC_CODE_SIGNATURE
         let e = sign(&mut d.clone()).unwrap_err();
         assert!(e.contains("__TEXT"), "{e}");
+        // An executable already ad-hoc without the runtime isn't kept
+        // without `__TEXT` either: the structure is checked first.
+        let mut adhoc = synth(2 * 4096, CS_ADHOC, &[2], None);
+        adhoc[16..20].copy_from_slice(&1u32.to_le_bytes());
+        let e = sign(&mut adhoc.clone()).unwrap_err();
+        assert!(e.contains("__TEXT"), "{e}");
         d[12..16].copy_from_slice(&6u32.to_le_bytes()); // MH_DYLIB
         assert_eq!(sign(&mut d).unwrap().slices, 1);
+        adhoc[12..16].copy_from_slice(&6u32.to_le_bytes());
+        assert_eq!(sign(&mut adhoc).unwrap().kept, 1);
     }
 
     #[test]
@@ -573,6 +581,26 @@ mod tests {
         std::fs::write(&bin, vendor(2 * 4096)).unwrap();
         assert_eq!(sign_file(&bin).unwrap().unwrap().slices, 1);
         assert_eq!(describe(&std::fs::read(&bin).unwrap()).0, CS_ADHOC);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_member_named_like_the_old_temporary_survives_signing() {
+        let dir = std::env::temp_dir().join(format!("dc-adhoc-tmp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("agent");
+        std::fs::write(&bin, vendor(2 * 4096)).unwrap();
+        let neighbour = dir.join("agent.devcroft-sign");
+        std::fs::write(&neighbour, b"an archive member").unwrap();
+        assert_eq!(sign_file(&bin).unwrap().unwrap().slices, 1);
+        assert_eq!(std::fs::read(&neighbour).unwrap(), b"an archive member");
+        let mut names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["agent", "agent.devcroft-sign"], "no temporary left");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

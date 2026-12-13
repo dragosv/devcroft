@@ -83,6 +83,20 @@ files, after `download_verified` checked the published SHA-256 and after
 extraction, and before `verify_object_headers`, so the header and ABI check
 sees the bytes that will run. A failure removes staging and publishes nothing,
 like any materialization failure.
+Which files are the artifact's is decided per name and per inode: the names
+that appear while extracting it, and none of them may be a hard link into an
+earlier artifact's file when the two artifacts' `macos_signature` differ.
+The signer writes a multiply linked file in place (so all its names keep one
+inode), so re-signing such a link would change the other artifact's bytes;
+it is refused before anything is modified. A link between artifacts with the
+same policy is allowed. For a singly linked file the signer writes a fresh
+temporary, created exclusively under a random name, and renames it over the
+file; it never truncates or removes a file it didn't create.
+The receipt digest covers every mode, so the published object is sealed with
+canonical modes (directories and executables `0555`, other files `0444`)
+rather than by clearing write bits from whatever the `umask` left: the same
+bytes give the same receipt under `022` and `077`. Under `022` the modes,
+and so the receipts, are the ones the store already wrote.
 
 **D4. What the signer writes.** For each slice: a new embedded signature
 SuperBlob holding one CodeDirectory (SHA-256, flags `CS_ADHOC` only, so no
@@ -125,11 +139,15 @@ published. The qualification record keeps `artifact_digest` (published) and
 gains `object_digest`, the receipt of the whole re-signed object (one per row,
 so per platform object, not per artifact), when any artifact of the recipe on
 that platform declares the field; a row without it can't qualify a
-re-signing recipe. A digest that is only present proves nothing, so `up`
-binds it: for an embedded recipe that re-signs, after materializing it reads
-the object's receipt and refuses at layer `config`, before teardown, unless
-it equals the `object_digest` of a qualified row for that recipe, version,
-platform, launch path and auth mode. A changed signer then fails loudly
+re-signing recipe. A digest that is only present proves nothing, so it is
+bound where the agent can start. For an embedded recipe that re-signs, one
+check (`check_qualified_object`) reads the object's receipt and refuses at
+layer `config` unless it equals the `object_digest` of a qualified row for
+that recipe, version, platform, launch path and auth mode. `up` runs it after
+materializing, before teardown; `agent run` runs it before the agent starts,
+both on an object it finds in the store and on one it builds again, since a
+keeper can outlive the object (a removed store) and a newer devcroft's
+signer can write other bytes under the same `object_id`. A changed signer then fails loudly
 instead of running bytes nobody measured. User recipes aren't gated by the
 record, as before. This amends `add-agent-packages`' qualification-record
 requirement, by an explicit task. Binding `artifact_digest` to the recipe's
@@ -139,9 +157,9 @@ own declared SHA-256 is the existing record's concern, outside this change.
 `re-signed (ad-hoc)` on that platform, on any host, since a recipe lists
 every platform it pins. One line names the recipe, says that the vendor's
 signature and the hardened runtime were removed, and why. `up` prints it
-next to the egress lines, after its checks (the digest binding of D5
-included) have passed, and also when the sandbox is already up; a failed
-`up` doesn't print it. `agent install` prints it when it publishes the
+from the recorded recipe once the sandbox is up: after the keeper started,
+and on the already-up path, where nothing is materialized; a failed `up`
+doesn't print it. `agent install` prints it when it publishes the
 object, and `agent run` when it materializes the object again.
 `docs/threat-model.md` names what the agent process loses: the hardened
 runtime's protection against code injection by other processes of the same
