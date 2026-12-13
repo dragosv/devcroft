@@ -231,8 +231,10 @@ agents, stopped the rest, and each is fixed:
     private, so the `mkdir` fails with `EPERM`. Setting
     `CLAUDE_CODE_TMPDIR="$TMPDIR"` in the session fixes it.
 
-  `tests/broker_claude.rs` supplies both. A Claude Code started from a
-  provider closure, such as `devenv-claude-sample`, gets neither until the
+  `tests/broker_claude.rs` supplies both. `devenv-claude-sample` exports
+  the temp variable from its `enterShell`, but a Claude Code started from a
+  provider closure gets no ICU data, so the sample still aborts on macOS
+  ([below](#macos)). A recipe-installed Claude Code gets both once the
   Claude recipe (`add-claude-agent-recipe` 1.3) declares them.
 
 Earlier, from the same measurement: devcroft's resolved shell is now `SHELL`
@@ -290,14 +292,62 @@ library (an Apple-signed or hardened binary) logs nothing for what it starts.
 Linux has no library, so `up` warns there and logs nothing. A command line
 longer than 16 KiB is cut, and the line ends in `[truncated]`.
 
+## macOS
+
+The same eleven samples, run on macOS 15.8.3 arm64 (Seatbelt, devenv
+provider, the same nixpkgs versions). Its boundary is Seatbelt with no view,
+so the Linux fixes above aren't what decides there.
+
+Procedure, per sample, from its directory: `devcroft up --recreate --yes`
+with a dummy key in the forwarded variable, `<agent> --version`, the
+README's one-prompt command, the proxy's `allow` and `refuse` lines from the
+sandbox's `proxy.log`, then `devcroft down`.
+
+| Agent | 2026-12-06, before `fix-macos-agent-baseline` | 2026-12-13, after |
+|---|---|---|
+| Claude Code 2.1.293 | aborted at once: `TypeError: Failed to format a number` | the same; see below |
+| Codex 0.161.0 | `Failed to read requirements file /etc/codex/requirements.toml: Operation not permitted` | 401 from `api.openai.com`; refused `chatgpt.com`, `api.github.com` |
+| Antigravity 1.4.1 | refused at `up`: `network.loopback = "any"` is Linux-only | the same |
+| OpenCode 1.18.35 | reached the API, refused for the key | 401 from `api.openai.com`; refused `models.opencode.ai`, `registry.npmjs.org` |
+| Copilot CLI 1.0.91 | reached the API, refused for the key | 401 from `api.github.com` ("Bad credentials") |
+| Aider 0.86.1 | reached the API, refused for the key | 401 from `api.openai.com`; refused `raw.githubusercontent.com` |
+| Goose 1.49.0 | reached the API, refused for the key | 401 from `api.openai.com` |
+| Amp | reached the API, refused for the key | refused by `ampcode.com` for the key |
+| Cursor agent 2026.10.01 | reached the API, refused for the key | refused by `api2.cursor.sh` for the key |
+| Qwen Code 0.23.4 | reached the API, refused for the key | 401 from `dashscope.aliyuncs.com`; refused `api.openai.com`, `…rum.aliyuncs.com` |
+| Crush 0.96.1 | `open /etc/crush/crush.json: operation not permitted` | 401 from `api.anthropic.com`; refused `api.github.com` and three `charm.land` hosts |
+
+The refused hosts are the Linux matrix's. Three agents stopped on macOS
+before sending a request, for three causes:
+
+- **`/etc` read as forbidden** (Codex, Crush), fixed by
+  `fix-macos-agent-baseline`. Both read an optional file under `/etc` that
+  doesn't exist. `/etc` is a symlink, Seatbelt checks reading it as metadata
+  on the link, and nothing granted that, so the open failed with `EPERM`
+  where Linux answers `ENOENT`. The macOS baseline now grants metadata on the
+  link alone (`filesystem.metadata` in `policy --render`); nothing under
+  `/etc` is readable.
+- **ICU data** (Claude Code), not fixed for a closure's agent. See
+  [above](#what-devcroft-had-to-fix); a recipe's `system_data = ["icu"]`
+  grants it (`add-claude-agent-recipe` 1.3).
+- **A literal `/tmp` path** (Claude Code), fixed in the sample:
+  `devenv-claude-sample` exports `CLAUDE_CODE_TMPDIR="$TMPDIR"`. On
+  2026-12-13 the session's `CLAUDE_CODE_TMPDIR` named its `TMPDIR`, and
+  `claude -p` stopped on the ICU data, not on `/tmp`. With the ICU data
+  granted for the test, it reached the API on 2026-12-06.
+
+One agent-side need: Aider tries `/usr/bin/osascript` (a notification) four
+times and is refused (`Operation not permitted`). It carries on, and the
+request goes out.
+
 ## Not measured
 
 - **A real key.** Every run used a dummy one, so a full conversation, tool
   use and file edits inside the sandbox were not exercised.
 - **Logins.** Subscription and OAuth flows (`claude /login`, `codex login`,
   `amp login`, Copilot's device flow) were not tried.
-- **macOS.** Not run. Its boundary is Seatbelt with no view, so none of the
-  three fixes above is what decides there, and nothing here predicts it.
+- **Claude Code on macOS through its sample.** It stops on the ICU data
+  ([above](#macos)).
 
 ## Packaged agents (agent run)
 

@@ -707,9 +707,10 @@ How much the namespace matters was measured, not assumed. With the refusal
 bypassed and no namespace, an `"any"` sandbox connected to `1.1.1.1`
 directly, past the egress proxy (`tests/loopback_any_port.rs`'s teeth-check).
 
-The consequence: Antigravity does not run in a devcroft sandbox on macOS.
-What would change that is a flag in `agy` that fixes its language server's
-ports. None exists in 1.4.1 or 1.5.6.
+The consequence: Antigravity does not run in a devcroft sandbox on macOS;
+the macOS run of the agent matrix refuses it at `up` (measured 2026-12-06 and
+2026-12-13, [agents.md](agents.md#macos)). What would change that is a flag in
+`agy` that fixes its language server's ports. None exists in 1.4.1 or 1.5.6.
 
 opencode 2.5.1 hits the same limit on macOS (measured 2026-12-12). When its
 background service isn't running, `opencode run` and its interface start a
@@ -778,6 +779,43 @@ The policy still protects the private temp directories managed by devcroft.
 A devenv script that hardcodes `.devenv/run` should use `$DEVENV_RUNTIME`
 or `$DEVENV_DOTFILE/run` on macOS. The latter points at the private runtime
 for that sandbox. See [base-runtime.md](base-runtime.md#temporary-files-and-devenv).
+
+Bun is one runtime the library doesn't reach. Claude Code 2.1.293 creates
+`/tmp/claude-<uid>` by that literal path, and the `mkdir` fails with
+`EPERM: mkdir '/tmp/claude-501'`, though a shell's `mkdir -p /tmp/x` in the
+same sandbox lands in its `TMPDIR` (measured 2026-12-06, macOS 15.8.3). The
+binary is ad-hoc signed without the hardened runtime, so dyld loads the
+library; why Bun's call escapes it isn't established. The remedy is the
+tool's own temp variable, set to the sandbox's: `CLAUDE_CODE_TMPDIR="$TMPDIR"`,
+which `devenv-claude-sample` exports from `enterShell`.
+
+## On macOS, a file that exists under a denied directory reads as forbidden
+
+On Linux a session sees a mount view, and a path outside it doesn't exist:
+opening it fails with `ENOENT`. A macOS sandbox sees the host's tree under
+Seatbelt rules, so a file that exists on the host in a directory nothing
+grants fails with `EPERM` instead. A program that probes an optional file and
+treats anything but "missing" as an error stops on macOS where it carries on
+on Linux.
+
+A file that does *not* exist reads as missing on macOS too: Seatbelt answers
+the lookup of a missing name in a denied directory (`/private/etc`,
+`/Library`, `/opt`) with `ENOENT`. The exception was a path through a root
+symlink nothing let a session resolve. `/etc` is a link to `private/etc`,
+and reading it is checked as `file-read-metadata` on the link, so every
+`/etc/...` path failed with `EPERM` and Codex and Crush stopped on optional
+configuration files that don't exist (measured 2026-12-06). The macOS
+baseline now grants metadata on the `/etc` link alone
+(`fix-macos-agent-baseline`), shown under `filesystem.metadata` in
+`policy --render`; nothing beneath it is readable, not even a file's
+attributes. `/tmp` and `/var` already resolve. What remains:
+
+- **A file that exists stays `EPERM`.** `/etc/hosts` exists on every Mac,
+  and `cat`, `stat` and `ls /etc` are refused. No agent in the matrix probed
+  one.
+- **`/home` stays unresolvable.** It's a link to `/System/Volumes/Data/home`,
+  and nothing grants its metadata, so every `/home/...` path fails with
+  `EPERM`. No measured agent used it.
 
 ## PostgreSQL cannot start in a sandbox on macOS — cause isolated, one rule away
 
@@ -1243,6 +1281,15 @@ Fixed on the way, for both: a provider's `SSL_CERT_FILE` naming the host's CA
 bundle outside the view (now granted, origin `trust-store`), and no `sh` on
 `PATH` and a `SHELL` naming a host path (devcroft's resolved shell now ends
 `PATH` and is `SHELL`).
+
+**On macOS a Bun agent from a closure aborts on the ICU data.** There is no
+procfs to need, but on macOS Bun formats numbers with the system's ICU, whose
+library (`/usr/lib`) the baseline grants and whose data (`/usr/share/icu`) it
+doesn't. Claude Code from `devenv-claude-sample` aborts with
+`TypeError: Failed to format a number` (measured 2026-12-06 and again on
+2026-12-13). devcroft grants that data only where something names it, as an
+agent recipe's `system_data = ["icu"]` (opencode's does; Claude Code's is
+`add-claude-agent-recipe` 1.3), and a closure's agent has no recipe.
 
 ## mise: confined materialization, and what remains outside it
 

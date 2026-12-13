@@ -8,13 +8,13 @@
 
 ## 2. Sample
 
-- [ ] 2.1 `samples/devenv-claude-sample/devenv.nix`: export `CLAUDE_CODE_TMPDIR="$TMPDIR"` from `enterShell` (design D4). In its README, say why: Claude Code creates `/tmp/claude-<uid>` by a fixed path, the host's `/tmp` isn't shared on macOS, and devcroft's redirect doesn't reach Bun's call. Say too that on macOS the agent still aborts on the ICU data (D1, withdrawn). Bring the sample up on macOS and confirm the variable names the sandbox's `TMPDIR` and `claude -p` fails with `Failed to format a number`, not on `/tmp`. On Linux, if a host is available, confirm `claude -p` reaches the API. Report a Linux run that didn't happen as not run.
+- [x] 2.1 `samples/devenv-claude-sample/devenv.nix`: export `CLAUDE_CODE_TMPDIR="$TMPDIR"` from `enterShell` (design D4). In its README, say why: Claude Code creates `/tmp/claude-<uid>` by a fixed path, the host's `/tmp` isn't shared on macOS, and devcroft's redirect doesn't reach Bun's call. Say too that on macOS the agent still aborts on the ICU data (D1, withdrawn). Bring the sample up on macOS and confirm the variable names the sandbox's `TMPDIR` and `claude -p` fails with `Failed to format a number`, not on `/tmp`. On Linux, if a host is available, confirm `claude -p` reaches the API. Report a Linux run that didn't happen as not run.
 
 ## 3. Measurement and documentation
 
-- [ ] 3.1 Re-run the eleven-agent matrix on macOS with this change and the committed samples, by the procedure in design D5. Record each agent's version, result, allowed and refused hosts, and any agent-side need (Aider's `osascript` attempt, for example).
-- [ ] 3.2 `docs/agents.md`: add a macOS section with the matrix before and after this change, the three causes and which change fixes each, and the procedure. Its "macOS: ICU data and `/tmp`" entry says a closure's Claude Code gets neither; say the sample now sets the temp variable. Drop "macOS: not run" from "Not measured", and keep what still isn't measured (real keys, logins, tool use).
-- [ ] 3.3 `docs/known-gaps.md`: Bun's `mkdir` of a literal `/tmp` path isn't redirected on macOS (remedy: the tool's own temp variable); a file that exists on the host under a denied directory reads as `EPERM` on macOS where Linux answers `ENOENT`, and `/home` stays unresolvable; and Antigravity stays Linux-only. Update `samples/README.md` if it describes the Claude sample's needs.
+- [x] 3.1 Re-run the eleven-agent matrix on macOS with this change and the committed samples, by the procedure in design D5. Record each agent's version, result, allowed and refused hosts, and any agent-side need (Aider's `osascript` attempt, for example).
+- [x] 3.2 `docs/agents.md`: add a macOS section with the matrix before and after this change, the three causes and which change fixes each, and the procedure. Its "macOS: ICU data and `/tmp`" entry says a closure's Claude Code gets neither; say the sample now sets the temp variable. Drop "macOS: not run" from "Not measured", and keep what still isn't measured (real keys, logins, tool use).
+- [x] 3.3 `docs/known-gaps.md`: Bun's `mkdir` of a literal `/tmp` path isn't redirected on macOS (remedy: the tool's own temp variable); a file that exists on the host under a denied directory reads as `EPERM` on macOS where Linux answers `ENOENT`, and `/home` stays unresolvable; and Antigravity stays Linux-only. Update `samples/README.md` if it describes the Claude sample's needs.
 
 ## 4. Verification
 
