@@ -5533,8 +5533,14 @@ fn cli_agent_list(args: &[String]) -> i32 {
             None => "unknown platform".to_string(),
         };
 
+        let resigned = r.resigned_platforms();
+        let resigned_label = if resigned.is_empty() {
+            String::new()
+        } else {
+            format!("  re-signed (ad-hoc) on {}", resigned.join(","))
+        };
         println!(
-            "{} {} [{}]  platforms={}  auth={}  acp={}  install={}  status={}",
+            "{} {} [{}]  platforms={}  auth={}  acp={}  install={}  status={}{}",
             r.name,
             r.version,
             src_label,
@@ -5542,7 +5548,8 @@ fn cli_agent_list(args: &[String]) -> i32 {
             auth_modes.join(","),
             acp_label,
             install_state,
-            qual_status
+            qual_status,
+            resigned_label
         );
     }
 

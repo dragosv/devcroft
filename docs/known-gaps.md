@@ -509,6 +509,44 @@ standard build: flox, mise and pixi measured 2026-11-27. Measured
 | Hardened-runtime programs without the entitlements that allow it | mise's official `go1.24.0.darwin-arm64`. For a Go from mise devcroft adds an `-exec` to `GOFLAGS`, so programs `go run` and `go test` start have it again (2026-11-24). What `go generate` starts does not: a `#!/bin/sh` script there is `EPERM`, and `sh ./script` works. Node's official 26.4.0 is hardened but carries the entitlements, and keeps it |
 | A cleared environment | GNU `env -i /bin/sh` fails with `EPERM`. devcroft's own `env -i` keeps the redirect |
 
+A hardened agent loses it for everything it starts, too. Measured 2026-12-13,
+macOS 15.8.3 arm64, outside a sandbox, with Claude Code 2.1.332 as
+`downloads.claude.ai` publishes it (SHA-256 `5b8214f8…700f`; hardened,
+team `Q6L2SF6YDW`, without `allow-dyld-environment-variables`) and a probe
+library in `DYLD_INSERT_LIBRARIES`:
+
+| | Library in the agent | A child it starts directly sees `DYLD_INSERT_LIBRARIES` | Library in that child |
+|---|---|---|---|
+| As published | no | no | no |
+| Re-signed ad-hoc, without the hardened runtime | yes | yes | yes |
+
+The child was an MCP stdio server that `claude mcp list` spawns without a
+shell. The agent's JavaScript is the same in both copies, so dyld removed
+`DYLD_*` from the published binary's own environment. That's inferred: the
+binary ignores `BUN_BE_BUN=1`, so its environment couldn't be printed. The
+re-signed copy, run with `-p` and a dummy key against a local server that
+answers 401, started, loaded the library, sent `POST /v1/messages` and
+stopped at `Invalid API key`. It doesn't check its own signature or team, and
+a prompt needs neither `automation.apple-events` nor `device.audio-input`.
+`add-agent-adhoc-resign` re-signs such an agent after its published digest
+verifies. A recipe artifact declares it with `macos_signature = "adhoc"`;
+`agent list` marks the recipe and `up` prints one line saying so. In a
+sandbox (2026-12-13, `agent run`), a literal `/bin/sh -c` that Claude Code
+starts directly ran the sandbox's shell when re-signed, and failed with
+`EPERM` on the vendor's signature ([agents.md](agents.md)). Three
+consequences:
+
+- The agent no longer carries its vendor's team. A Keychain item the vendor's
+  binary created on the host is keyed to that team, so it doesn't match the
+  re-signed agent: a host login can't leak into the sandbox through it, and
+  the agent can't reuse it either. Sign in inside the sandbox, or use the
+  broker.
+- An agent that checks its own signature or team at start can't declare the
+  field: its recipe's measurement runs it, and a refusal there keeps the field
+  out. Claude Code 2.1.332 doesn't check.
+- The hardened runtime's protections inside the agent process are gone
+  ([threat-model.md](threat-model.md)). The policy is unchanged.
+
 Two further limits:
 
 - Names that are not base names are never redirected: `/usr/bin/make` and

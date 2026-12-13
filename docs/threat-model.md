@@ -91,6 +91,18 @@ within this same process-tier model rather than delivering use case B.
 and the other base names resolve inside a sandbox, is compatibility: a process
 can drop it, and what it may then execute is decided by the policy alone.
 
+The same holds when devcroft re-signs an agent so the redirect reaches it
+(`macos_signature = "adhoc"` in a recipe, `add-agent-adhoc-resign`). After the
+vendor's published SHA-256 verifies, devcroft replaces the vendor's signature
+with an ad-hoc one without the hardened runtime. The policy doesn't change:
+Seatbelt decides what the agent may read, write, execute and reach, exactly as
+before. What the agent process loses is the hardened runtime's own
+protections: against code injection by other processes of the same user, and
+library validation. Those defend the agent from other code on the host, not
+the host from the agent, and an agent built by nixpkgs never had them. The
+vendor's identity goes too: integrity rests on the published digest, checked
+before anything is modified, and the re-signed bytes are reproducible.
+
 **Where the per-backend detail lives.** This document states which use case each
 tier backs. What any given backend can and cannot do — fleet, service ports,
 resource limits, egress filtering, and the platform differences — is declared

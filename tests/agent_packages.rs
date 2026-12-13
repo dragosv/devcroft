@@ -612,6 +612,21 @@ fn cli_agent_list_help_and_wrong_side_enforcement() {
         &host,
     );
     std::fs::write(user_agents.join("user-custom.toml"), user_toml).unwrap();
+    // A recipe that re-signs its macOS artifact (`add-agent-adhoc-resign` 3.3).
+    if host.linux_libc.is_none() {
+        let resigned = recipe_toml_for_host(
+            "user-resigned",
+            "0.1.0",
+            "https://example.invalid/r.tar.gz",
+            &"e".repeat(64),
+            &host,
+        )
+        .replace(
+            "min_os = \"13.0\"\n",
+            "min_os = \"13.0\"\nmacos_signature = \"adhoc\"\n",
+        );
+        std::fs::write(user_agents.join("user-resigned.toml"), resigned).unwrap();
+    }
 
     // 1. `--help` lists host agent commands.
     let help = Command::new(bin)
@@ -651,6 +666,22 @@ fn cli_agent_list_help_and_wrong_side_enforcement() {
     assert!(stdout.contains("goose 1.62.0 [embedded]"), "{stdout}");
     assert!(stdout.contains("opencode 2.5.1 [embedded]"), "{stdout}");
     assert!(stdout.contains("user-custom 0.1.0 [user ("), "{stdout}");
+    for line in stdout.lines() {
+        let marked = line.contains("re-signed (ad-hoc)");
+        // The embedded `claude-code` re-signs on `macos-arm64` only.
+        let expected = line.starts_with("user-resigned ")
+            || (line.starts_with("claude-code ") && host.platform_id == "macos-arm64");
+        assert_eq!(marked, expected, "{line}");
+        if marked {
+            assert!(
+                line.ends_with(&format!("re-signed (ad-hoc) on {}", host.platform_id)),
+                "{line}"
+            );
+        }
+    }
+    if host.linux_libc.is_none() {
+        assert!(stdout.contains("user-resigned 0.1.0"), "{stdout}");
+    }
 
     // 3. Wrong-side: host command inside simulated sandbox HOME fails at config (exit 2).
     let sb_home = dir.join("proj/.devcroft/default/home");
@@ -687,5 +718,181 @@ fn cli_agent_list_help_and_wrong_side_enforcement() {
         "{err}"
     );
 
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A hardened, certificate-signed-looking arm64/x86_64 executable that
+/// passes the header check: `LC_BUILD_VERSION` (minos 13.0) and an
+/// `LC_CODE_SIGNATURE` region holding a `CS_RUNTIME` CodeDirectory and a CMS
+/// blob, as a vendor's signature has (`add-agent-adhoc-resign` 3.2).
+#[cfg(target_os = "macos")]
+fn hardened_vendor_macho(host: &HostPlatform) -> Vec<u8> {
+    let cputype = match host.arch {
+        CpuArch::Aarch64 => object::macho::CPU_TYPE_ARM64,
+        CpuArch::X86_64 => object::macho::CPU_TYPE_X86_64,
+    };
+    let (code_limit, region) = (4096usize, 4096usize);
+    let mut b = vec![0u8; code_limit];
+    let le = |b: &mut Vec<u8>, at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    le(&mut b, 0, 0xFEED_FACF);
+    le(&mut b, 4, cputype);
+    le(&mut b, 12, 2); // MH_EXECUTE
+    le(&mut b, 16, 2); // ncmds
+    le(&mut b, 20, 24 + 16); // sizeofcmds
+    le(&mut b, 32, object::macho::LC_BUILD_VERSION);
+    le(&mut b, 36, 24);
+    le(&mut b, 40, 1); // platform macOS
+    le(&mut b, 44, 13 << 16);
+    le(&mut b, 48, 13 << 16);
+    le(&mut b, 56, 0x1d); // LC_CODE_SIGNATURE
+    le(&mut b, 60, 16);
+    le(&mut b, 64, code_limit as u32);
+    le(&mut b, 68, region as u32);
+    for (i, byte) in b.iter_mut().enumerate().skip(72) {
+        *byte = (i % 241) as u8;
+    }
+    let be = |v: &mut Vec<u8>, x: u32| v.extend_from_slice(&x.to_be_bytes());
+    let ident = b"vendor.agent\0";
+    let mut cd = Vec::new();
+    let cd_len = 88 + ident.len() + 32;
+    for x in [
+        0xfade_0c02,
+        cd_len as u32,
+        0x2_0400,
+        0x1_0000, // CS_RUNTIME, no CS_ADHOC: certificate-signed
+        (88 + ident.len()) as u32,
+        88,
+        0,
+        1,
+        code_limit as u32,
+    ] {
+        be(&mut cd, x);
+    }
+    cd.extend_from_slice(&[32, 2, 0, 12]);
+    cd.resize(88, 0);
+    cd.extend_from_slice(ident);
+    cd.extend_from_slice(&[0u8; 32]);
+    let cms = 108usize;
+    let mut sig = Vec::new();
+    for x in [0xfade_0cc0, (28 + cd_len + cms) as u32, 2, 0, 28, 0x1_0000] {
+        be(&mut sig, x);
+    }
+    be(&mut sig, (28 + cd_len) as u32);
+    sig.extend_from_slice(&cd);
+    be(&mut sig, 0xfade_0b01);
+    be(&mut sig, cms as u32);
+    sig.resize(sig.len() + cms - 8, 0x5a);
+    sig.resize(region, 0);
+    b.extend_from_slice(&sig);
+    b
+}
+
+/// `add-agent-adhoc-resign` 3.2: a declared artifact's Mach-O is re-signed
+/// ad-hoc before publishing, reproducibly; a digest mismatch refuses before
+/// anything is re-signed; an artifact with no Mach-O fails; an undeclared
+/// artifact is published as downloaded.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_declared_macos_artifact_is_re_signed_ad_hoc_reproducibly_after_verification() {
+    let dir = scratch("adhoc");
+    let tls = tls_fixture();
+    let host = HostPlatform::current().unwrap();
+    let vendor = hardened_vendor_macho(&host);
+    let agent_tgz = build_single_tar_gz(b"bin/agent", &vendor);
+    let script_tgz = build_single_tar_gz(b"bin/agent", b"#!/bin/sh\necho agent\n");
+    let (agent_sha, script_sha) = (sha256_hex(&agent_tgz), sha256_hex(&script_tgz));
+    let (a, s) = (agent_tgz.clone(), script_tgz.clone());
+    let port = spawn_https_server(&tls, move |path| {
+        ServerBehavior::Bytes(if path.contains("script") {
+            s.clone()
+        } else {
+            a.clone()
+        })
+    });
+    let opts = MaterializeOptions {
+        custom_roots: Some(Arc::clone(&tls.roots)),
+        host: Some(host.clone()),
+        ..MaterializeOptions::default()
+    };
+    let recipe = |file: &str, sha: &str, declared: bool| {
+        let mut toml = recipe_toml_for_host(
+            "resigned-agent",
+            "1.0.0",
+            &format!("https://127.0.0.1:{port}/{file}"),
+            sha,
+            &host,
+        );
+        if declared {
+            toml = toml.replace(
+                "min_os = \"13.0\"\n",
+                "min_os = \"13.0\"\nmacos_signature = \"adhoc\"\n",
+            );
+            assert!(toml.contains("macos_signature"));
+        }
+        parse_recipe(&toml, RecipeSource::Embedded)
+            .unwrap()
+            .resolve(&host.platform_id, None)
+            .unwrap()
+    };
+    let published = |store: &AgentStore| {
+        store
+            .list_entries()
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.published)
+            .count()
+    };
+
+    // Re-signed, and the same bytes from two empty stores.
+    let mut digests = Vec::new();
+    for n in 0..2 {
+        let store = AgentStore::open_at(dir.join(format!("store-{n}")));
+        let mat = store
+            .materialize(recipe("agent.tar.gz", &agent_sha, true), &opts)
+            .unwrap();
+        let mut bytes = std::fs::read(mat.content_dir.join("bin/agent")).unwrap();
+        assert_ne!(bytes, vendor, "the vendor's signature was replaced");
+        assert_eq!(bytes.len(), vendor.len(), "never grown");
+        let report = devcroft::macho::process(&mut bytes, devcroft::macho::Mode::Check)
+            .expect("an ad-hoc signature with no CMS, every page current");
+        assert_eq!(report.stale_slots, 0);
+        digests.push(std::fs::read_to_string(mat.object_dir.join("complete.sha256")).unwrap());
+    }
+    assert_eq!(digests[0], digests[1], "reproducible content digest");
+
+    // Undeclared: published as downloaded, under another object id.
+    let store = AgentStore::open_at(dir.join("store-plain"));
+    let plain = recipe("agent.tar.gz", &agent_sha, false);
+    assert_ne!(
+        plain.object_id(),
+        recipe("agent.tar.gz", &agent_sha, true).object_id()
+    );
+    let mat = store.materialize(plain, &opts).unwrap();
+    assert_eq!(
+        std::fs::read(mat.content_dir.join("bin/agent")).unwrap(),
+        vendor
+    );
+    drop(mat);
+
+    // A digest mismatch is refused by the download, before extraction and
+    // re-signing; nothing is published.
+    let store = AgentStore::open_at(dir.join("store-mismatch"));
+    let err = store
+        .materialize(recipe("agent.tar.gz", &"0".repeat(64), true), &opts)
+        .err()
+        .unwrap();
+    assert_eq!(err.layer(), "provider", "{err}");
+    assert!(!err.to_string().contains("re-sign"), "{err}");
+    assert_eq!(published(&store), 0);
+
+    // Declared, but nothing to re-sign: refused, nothing published.
+    let store = AgentStore::open_at(dir.join("store-script"));
+    let err = store
+        .materialize(recipe("script.tar.gz", &script_sha, true), &opts)
+        .err()
+        .unwrap();
+    assert_eq!(err.layer(), "provider", "{err}");
+    assert!(err.to_string().contains("no Mach-O"), "{err}");
+    assert_eq!(published(&store), 0);
     let _ = std::fs::remove_dir_all(dir);
 }

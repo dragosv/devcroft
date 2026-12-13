@@ -49,6 +49,12 @@ pub struct QualificationRow {
     pub recipe_version: String,
     /// SHA-256 digest of the published artifact(s).
     pub artifact_digest: String,
+    /// For a recipe that re-signs its artifact (`macos_signature`,
+    /// `add-agent-adhoc-resign` D5): the store receipt's digest of the
+    /// re-signed object, `sha256:<hex>`. Required on such a row; a row
+    /// without it doesn't qualify that recipe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub object_digest: Option<String>,
     /// devcroft crate/binary version that produced this measurement.
     pub devcroft_version: String,
     /// Enforcement backend and its observed version (Landlock ABI or macOS version).
@@ -173,6 +179,9 @@ pub enum RowVerdict {
 pub enum UnqualifiedReason {
     /// A required probe is absent from the row.
     MissingMandatoryProbe(String),
+    /// The recipe re-signs its artifact on this platform and the row has no
+    /// `object_digest` for the re-signed object.
+    MissingObjectDigest,
     /// A mandatory probe recorded a status other than [`ProbeStatus::Pass`].
     MandatoryProbeNotPassed {
         /// Name of the probe.
@@ -186,6 +195,10 @@ impl fmt::Display for UnqualifiedReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::MissingMandatoryProbe(name) => write!(f, "missing mandatory probe {name}"),
+            Self::MissingObjectDigest => f.write_str(
+                "missing object_digest: the recipe re-signs its artifact (macos_signature), \
+                 so the row must record the re-signed object's digest",
+            ),
             Self::MandatoryProbeNotPassed { probe, status } => {
                 write!(f, "mandatory probe {probe} has status {status}")
             }
@@ -303,6 +316,14 @@ impl QualificationRecord {
                 row.launch_path,
                 row.auth_mode.clone(),
             );
+            if let Some(d) = &row.object_digest {
+                let hex = d.strip_prefix("sha256:").unwrap_or_default();
+                if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    return Err(QualificationError::new(format!(
+                        "row {idx}: object_digest {d:?} must be sha256:<64 hex>"
+                    )));
+                }
+            }
             if !seen.insert(key) {
                 return Err(QualificationError::new(format!(
                     "row {idx}: duplicate qualification row for {} {} on {} ({}, {})",
@@ -436,10 +457,45 @@ impl QualificationRecord {
     }
 }
 
+/// Whether the embedded recipe `recipe` `version` re-signs its artifact on
+/// `platform`. Only embedded recipes are gated by the record.
+fn embedded_recipe_resigns(recipe: &str, version: &str, platform: &str) -> bool {
+    static RESIGNING: std::sync::OnceLock<BTreeSet<(String, String, String)>> =
+        std::sync::OnceLock::new();
+    RESIGNING
+        .get_or_init(|| {
+            let recipes =
+                crate::agent_package::embedded::load_embedded_recipes().unwrap_or_default();
+            recipes
+                .iter()
+                .flat_map(|r| {
+                    r.resigned_platforms()
+                        .into_iter()
+                        .map(|p| (r.name.clone(), r.version.clone(), p.to_owned()))
+                })
+                .collect()
+        })
+        .contains(&(recipe.to_owned(), version.to_owned(), platform.to_owned()))
+}
+
 impl QualificationRow {
-    /// Evaluates whether every mandatory probe ran, passed, and matched its declaration.
+    /// Evaluates whether every mandatory probe ran, passed, and matched its
+    /// declaration, and, when the embedded recipe re-signs its artifact on
+    /// this row's platform, whether the row records `object_digest`.
     pub fn evaluate(&self) -> RowVerdict {
+        self.evaluate_with(embedded_recipe_resigns(
+            &self.recipe,
+            &self.recipe_version,
+            &self.platform,
+        ))
+    }
+
+    /// [`Self::evaluate`] with whether the recipe re-signs given explicitly.
+    pub fn evaluate_with(&self, resigns: bool) -> RowVerdict {
         let mut reasons = Vec::new();
+        if resigns && self.object_digest.is_none() {
+            reasons.push(UnqualifiedReason::MissingObjectDigest);
+        }
         let mut checked = BTreeSet::new();
 
         for &name in MANDATORY_PROBES {

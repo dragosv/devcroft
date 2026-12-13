@@ -677,6 +677,9 @@ fn prepare_agent_before_lock(
         .map_err(map_agent_pkg_err)?;
     crate::agent_package::verify_agent_executable_grants(&mat.content_dir, resolved_recipe)
         .map_err(map_agent_pkg_err)?;
+    if let Some(line) = resolved_recipe.resign_disclosure() {
+        eprintln!("devcroft: note: {line}");
+    }
     if agent_opts.flags.drop_auth_state
         && let Some(tr) = &sel_outcome.auth_transition
     {

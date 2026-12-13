@@ -22,6 +22,7 @@
   - a build without the feature, given every input the hook reads, still connects only to the declared host with the normal trust store;
   - a build with it delivers the synthetic key, never the placeholder, to `fake-llm`.
 - [x] 0.5 Define the versioned qualification record: rows per artifact digest, devcroft version, backend and its version, platform, launch path and auth mode, and declared versus observed results (`pass`, `fail`, `drift`, `skipped`, `unknown`). Make `agent list`, `doctor`, the CI release gate and `docs/agents.md` read it. Prove that a skipped or unknown mandatory probe leaves a row unqualified.
+- [ ] 0.6 Amend "Advertised support comes from a complete qualification record" (`add-agent-adhoc-resign` D5): a row for a recipe whose artifact declares `macos_signature` SHALL also carry `object_digest`, the store receipt's digest of the re-signed object, and a row without it SHALL NOT qualify that recipe. The code and its test landed with `add-agent-adhoc-resign` 3.4 (`src/agent_qualification.rs`, `tests/agent_qualification_record.rs`); this task carries the requirement's wording when the specs are synced.
 
 ## 1. Qualify one native candidate
 

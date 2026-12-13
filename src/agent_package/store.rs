@@ -184,7 +184,16 @@ impl AgentStore {
                 opts.fetch_limits,
                 opts.custom_roots.clone(),
             )?;
+            // Artifacts never overwrite each other's files (extraction
+            // creates every file new), so what appears now is this one's.
+            let before = match art.macos_signature {
+                Some(_) => Some(regular_files(&stage_content)?),
+                None => None,
+            };
             extract_artifact(art, &payload_path, &stage_content, opts.extract_limits)?;
+            if let Some(before) = before {
+                resign_artifact(art, &stage_content, &before)?;
+            }
         }
 
         // Verify tree hygiene, entrypoints, and every native binary/shared library.
@@ -506,6 +515,61 @@ fn read_pins_in(pins_dir: &Path) -> Result<Vec<InstalledPin>, AgentPackageError>
     }
     out.sort_by(|a, b| a.recipe.cmp(&b.recipe).then(a.version.cmp(&b.version)));
     Ok(out)
+}
+
+/// Every regular file under `root`, without following symlinks.
+fn regular_files(root: &Path) -> Result<BTreeSet<PathBuf>, AgentPackageError> {
+    let io =
+        |p: &Path, e: std::io::Error| AgentPackageError::Provider(format!("{}: {e}", p.display()));
+    let mut out = BTreeSet::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).map_err(|e| io(&dir, e))? {
+            let path = entry.map_err(|e| io(&dir, e))?.path();
+            let meta = std::fs::symlink_metadata(&path).map_err(|e| io(&path, e))?;
+            if meta.is_dir() {
+                stack.push(path);
+            } else if meta.is_file() {
+                out.insert(path);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Replace the signature of every Mach-O the artifact `art` added under
+/// `stage` with devcroft's ad-hoc one (`add-agent-adhoc-resign` D2, D3): after
+/// its published digest verified, before the header check sees the bytes
+/// that will run. An artifact that yields no Mach-O, or a file the signer
+/// refuses, fails materialization; staging is removed and nothing is
+/// published.
+fn resign_artifact(
+    art: &ArtifactDecl,
+    stage: &Path,
+    before: &BTreeSet<PathBuf>,
+) -> Result<(), AgentPackageError> {
+    let mut signed = 0usize;
+    for path in regular_files(stage)?.difference(before) {
+        let rel = path.strip_prefix(stage).unwrap_or(path);
+        match crate::macho::adhoc::sign_file(path) {
+            Ok(Some(s)) => signed += s.slices,
+            Ok(None) => {}
+            Err(e) => {
+                return Err(AgentPackageError::Provider(format!(
+                    "artifact `{}`: re-signing `{}` ad-hoc (macos_signature) refused: {e}",
+                    art.url,
+                    rel.display()
+                )));
+            }
+        }
+    }
+    if signed == 0 {
+        return Err(AgentPackageError::Provider(format!(
+            "artifact `{}` declares macos_signature = \"adhoc\" but yields no Mach-O to re-sign",
+            art.url
+        )));
+    }
+    Ok(())
 }
 
 fn now_unix() -> u64 {

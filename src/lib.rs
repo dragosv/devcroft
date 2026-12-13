@@ -37,6 +37,7 @@ pub mod identity;
 pub mod keeper;
 pub mod lifecycle;
 pub mod locale;
+pub mod macho;
 pub(crate) mod paths;
 pub mod policy;
 pub mod provider;

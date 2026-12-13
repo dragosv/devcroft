@@ -109,7 +109,7 @@ toml = "1.1.4"
 toml_edit = { version = "0.25.13", default-features = false, features = ["parse", "display"] }
 sha2 = "0.11.0"
 # Already in the tree through nono-proxy and russh; the brew applet's signer
-# hashes SHA-1 CodeDirectories (`crate::brew::macho`).
+# hashes SHA-1 CodeDirectories (`crate::macho`).
 sha1 = "0.11.0"
 object = { version = "0.37.3", default-features = false, features = ["read", "std", "elf", "macho"] }
 # Rebuilt trust-store CA bundles (remove-manifest-filesystem D12); both are

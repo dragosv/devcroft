@@ -245,6 +245,34 @@ pub struct ArtifactDecl {
     pub arch: CpuArch,
     pub min_os: OsVersion,
     pub libc: Option<LinuxLibc>,
+    /// macOS only: replace each Mach-O's signature after the published digest
+    /// verifies (`add-agent-adhoc-resign` D2). Absent, the artifact is
+    /// published as downloaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub macos_signature: Option<MacosSignature>,
+}
+
+/// What `macos_signature` asks for. The only value is `adhoc`: an ad-hoc
+/// signature without the hardened runtime, written by devcroft
+/// ([`crate::macho::adhoc`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MacosSignature {
+    Adhoc,
+}
+
+impl MacosSignature {
+    /// Parse the recipe value.
+    pub fn parse(s: &str) -> Option<Self> {
+        (s == "adhoc").then_some(Self::Adhoc)
+    }
+
+    /// The recipe value.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Adhoc => "adhoc",
+        }
+    }
 }
 
 impl ArtifactDecl {
@@ -488,6 +516,7 @@ struct RawArtifact {
     arch: String,
     min_os: String,
     libc: Option<String>,
+    macos_signature: Option<String>,
 }
 
 fn cfg_err(source: &RecipeSource, detail: impl fmt::Display) -> AgentPackageError {
@@ -1186,6 +1215,28 @@ fn parse_artifact(
         }
     };
 
+    let macos_signature = match raw.macos_signature.as_deref() {
+        None => None,
+        Some(_) if !platform.starts_with("macos-") => {
+            return Err(cfg_err(
+                source,
+                format!(
+                    "artifact `{}` declares `macos_signature` on non-macOS platform `{platform}`",
+                    raw.url
+                ),
+            ));
+        }
+        Some(value) => Some(MacosSignature::parse(value).ok_or_else(|| {
+            cfg_err(
+                source,
+                format!(
+                    "artifact `{}` has unsupported macos_signature {value:?} (only `adhoc`)",
+                    raw.url
+                ),
+            )
+        })?),
+    };
+
     Ok(ArtifactDecl {
         url: raw.url,
         sha256,
@@ -1194,6 +1245,7 @@ fn parse_artifact(
         arch,
         min_os,
         libc,
+        macos_signature,
     })
 }
 
@@ -1330,10 +1382,46 @@ fn feed_artifacts(h: &mut Sha256, artifacts: &[ArtifactDecl]) {
         feed_str(h, art.arch.as_str());
         feed_str(h, &art.min_os.to_string());
         feed_opt_str(h, art.libc.map(|l| l.as_str()));
+        // Fed only when declared, so an artifact without it keeps the
+        // object id and recipe digest the previous release recorded.
+        if let Some(sig) = art.macos_signature {
+            h.update(b"macos_signature");
+            feed_str(h, sig.as_str());
+        }
+    }
+}
+
+impl LoadedRecipe {
+    /// The platforms on which an artifact declares `macos_signature`, so
+    /// `agent list` can say the recipe is re-signed there
+    /// (`add-agent-adhoc-resign` D6).
+    pub fn resigned_platforms(&self) -> Vec<&str> {
+        self.platforms
+            .iter()
+            .filter(|(_, arts)| arts.iter().any(|a| a.macos_signature.is_some()))
+            .map(|(p, _)| p.as_str())
+            .collect()
     }
 }
 
 impl ResolvedRecipe {
+    /// The one line `up` prints when the agent's object is re-signed
+    /// (`add-agent-adhoc-resign` D6), or `None` when it is published as
+    /// downloaded.
+    pub fn resign_disclosure(&self) -> Option<String> {
+        self.artifacts
+            .iter()
+            .any(|a| a.macos_signature.is_some())
+            .then(|| {
+                format!(
+                    "agent `{}` {} runs re-signed ad-hoc on {}: after its published SHA-256 \
+                     verified, devcroft removed the vendor's signature and the hardened runtime \
+                     so the exec redirect loads into it (recipe `macos_signature`)",
+                    self.name, self.version, self.platform
+                )
+            })
+    }
+
     /// Content-addressed 64-hex object ID identifying the installed package bytes
     /// (independent of policy-only metadata such as `hosts` or `launch.env`).
     pub fn object_id(&self) -> String {

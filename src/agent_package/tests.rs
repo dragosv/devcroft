@@ -441,6 +441,7 @@ fn extract_single_binary_tar_gz_and_zip_safely_and_refuse_escapes_and_bombs() {
         arch: CpuArch::Aarch64,
         min_os: OsVersion::parse("13.0").unwrap(),
         libc: None,
+        macos_signature: None,
     };
     let out = dir.join("out-single");
     extract_artifact(&art, &payload, &out, ExtractLimits::default()).unwrap();
@@ -911,5 +912,86 @@ fn temp_env_names_variables_and_changes_the_digest_only_when_declared() {
         let toml = with(&format!("[requires.macos-arm64]\ntemp_env = [\"{bad}\"]"));
         let err = parse_recipe(&toml, user_src.clone()).unwrap_err();
         assert_eq!(err.layer(), "config", "{bad}: {err}");
+    }
+}
+
+/// `add-agent-adhoc-resign` 3.1: `macos_signature = "adhoc"` on a macOS
+/// artifact parses and changes both ids; on a Linux artifact, or with
+/// another value, it is refused at layer `config`. Without it the ids are
+/// the golden vectors above.
+#[test]
+fn macos_signature_is_macos_only_adhoc_only_and_fed_to_ids_only_when_declared() {
+    let base = minimal_valid_recipe_toml();
+    let mac_line = "min_os = \"13.0\"\n";
+    assert_eq!(base.matches(mac_line).count(), 1);
+    let declared = base.replace(mac_line, "min_os = \"13.0\"\nmacos_signature = \"adhoc\"\n");
+    let plain = parse_recipe(base, RecipeSource::Embedded)
+        .unwrap()
+        .resolve("macos-arm64", None)
+        .unwrap();
+    let signed = parse_recipe(&declared, RecipeSource::Embedded)
+        .unwrap()
+        .resolve("macos-arm64", None)
+        .unwrap();
+    assert_eq!(
+        signed.artifacts[0].macos_signature,
+        Some(super::recipe::MacosSignature::Adhoc)
+    );
+    assert_eq!(plain.artifacts[0].macos_signature, None);
+    assert_eq!(
+        plain.object_id(),
+        "fdae908c93a0f6b8b83fbb5bd6b5e7187f4b3c2ac4c8852861ace37fc95241b5"
+    );
+    assert_ne!(signed.object_id(), plain.object_id());
+    assert_ne!(signed.recipe_digest(), plain.recipe_digest());
+
+    // Disclosed (D6): `agent list` names the platform, `up` prints one line.
+    let loaded = parse_recipe(&declared, RecipeSource::Embedded).unwrap();
+    assert_eq!(loaded.resigned_platforms(), vec!["macos-arm64"]);
+    assert!(
+        parse_recipe(base, RecipeSource::Embedded)
+            .unwrap()
+            .resigned_platforms()
+            .is_empty()
+    );
+    let line = signed.resign_disclosure().unwrap();
+    assert!(!line.contains('\n'), "{line}");
+    for needle in [
+        "re-signed ad-hoc",
+        "macos-arm64",
+        "vendor's signature",
+        "hardened runtime",
+        "redirect",
+    ] {
+        assert!(line.contains(needle), "{needle}: {line}");
+    }
+    assert_eq!(plain.resign_disclosure(), None);
+    assert_eq!(
+        loaded
+            .resolve("linux-aarch64", None)
+            .unwrap()
+            .resign_disclosure(),
+        None
+    );
+
+    // The record of a sandbox started before this field existed still reads,
+    // and a resolved recipe without it serializes without it.
+    let json = serde_json::to_string(&plain.artifacts[0]).unwrap();
+    assert!(!json.contains("macos_signature"), "{json}");
+    let round: ArtifactDecl = serde_json::from_str(&json).unwrap();
+    assert_eq!(round, plain.artifacts[0]);
+
+    let linux = base.replace(
+        "libc = \"gnu\"\n",
+        "libc = \"gnu\"\nmacos_signature = \"adhoc\"\n",
+    );
+    let other = base.replace(
+        mac_line,
+        "min_os = \"13.0\"\nmacos_signature = \"developer-id\"\n",
+    );
+    for (what, text) in [("linux", linux), ("value", other)] {
+        let err = parse_recipe(&text, RecipeSource::Embedded).unwrap_err();
+        assert_eq!(err.layer(), "config", "{what}: {err}");
+        assert!(err.to_string().contains("macos_signature"), "{what}: {err}");
     }
 }

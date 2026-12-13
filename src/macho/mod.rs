@@ -1,6 +1,8 @@
 //! Minimal Mach-O code-signature reader and ad-hoc re-hasher, for the brew
 //! applet's private `codesign` and its own verification
 //! (`add-brew-package-layer` D4, D5). Ported from `spikes/zerobrew-signer`.
+//! [`adhoc`] replaces a signature instead, for agent artifacts
+//! (`add-agent-adhoc-resign` D4).
 //!
 //! The technique, rehashing an ad-hoc CodeDirectory in place, is the one
 //! lld and Zig's linker use; no tool is taken (`docs/prior-art.md`).
@@ -11,6 +13,8 @@
 //! CodeDirectory without CS_ADHOC) are refused. Special slots are left alone:
 //! zerobrew patches only load commands and data, never the requirements,
 //! entitlements or Info.plist blobs the special slots hash.
+
+pub mod adhoc;
 
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha384};
@@ -72,6 +76,43 @@ fn le32(d: &[u8], o: usize) -> Result<u32, String> {
         .map(|b| u32::from_le_bytes(b.try_into().unwrap()))
         .ok_or_else(|| format!("truncated at {o:#x}"))
 }
+fn le64(d: &[u8], o: usize) -> Result<u64, String> {
+    d.get(o..o + 8)
+        .map(|b| u64::from_le_bytes(b.try_into().unwrap()))
+        .ok_or_else(|| format!("truncated at {o:#x}"))
+}
+
+/// The byte ranges of a file's slices: each architecture of a fat file, or
+/// the whole of a thin one. Every range is inside `data`.
+fn slices(data: &[u8]) -> Result<Vec<std::ops::Range<usize>>, String> {
+    let magic_be = be32(data, 0)?;
+    if magic_be != FAT_MAGIC && magic_be != FAT_MAGIC_64 {
+        return Ok(std::iter::once(0..data.len()).collect());
+    }
+    let n = be32(data, 4)? as usize;
+    let wide = magic_be == FAT_MAGIC_64;
+    let mut out = Vec::with_capacity(n.min(16));
+    for i in 0..n {
+        let (off, size) = if wide {
+            let e = 8 + i * 32;
+            (be64(data, e + 8)?, be64(data, e + 16)?)
+        } else {
+            let e = 8 + i * 20;
+            (
+                u64::from(be32(data, e + 8)?),
+                u64::from(be32(data, e + 12)?),
+            )
+        };
+        let range = usize::try_from(off)
+            .ok()
+            .zip(usize::try_from(size).ok())
+            .and_then(|(off, size)| Some(off..off.checked_add(size)?))
+            .filter(|r| r.end <= data.len())
+            .ok_or_else(|| format!("fat slice {i} out of bounds"))?;
+        out.push(range);
+    }
+    Ok(out)
+}
 
 /// True if the first bytes look like a thin or fat Mach-O.
 pub fn is_macho(head: &[u8]) -> bool {
@@ -97,25 +138,15 @@ pub fn is_macho(head: &[u8]) -> bool {
 /// a layout that no longer matches its signature, or a truncated file.
 pub fn process(data: &mut [u8], mode: Mode) -> Result<Report, String> {
     let mut report = Report::default();
-    let magic_be = be32(data, 0)?;
-    if magic_be == FAT_MAGIC || magic_be == FAT_MAGIC_64 {
-        let n = be32(data, 4)? as usize;
-        let wide = magic_be == FAT_MAGIC_64;
-        for i in 0..n {
-            let (off, size) = if wide {
-                let e = 8 + i * 32;
-                (be64(data, e + 8)? as usize, be64(data, e + 16)? as usize)
-            } else {
-                let e = 8 + i * 20;
-                (be32(data, e + 8)? as usize, be32(data, e + 12)? as usize)
-            };
-            let slice = data
-                .get_mut(off..off + size)
-                .ok_or_else(|| format!("fat slice {i} out of bounds"))?;
+    let ranges = slices(data)?;
+    let fat = ranges.len() != 1 || ranges[0] != (0..data.len());
+    for (i, range) in ranges.into_iter().enumerate() {
+        let slice = &mut data[range];
+        if fat {
             process_thin(slice, mode, &mut report).map_err(|e| format!("slice {i}: {e}"))?;
+        } else {
+            process_thin(slice, mode, &mut report)?;
         }
-    } else {
-        process_thin(data, mode, &mut report)?;
     }
     Ok(report)
 }
@@ -282,34 +313,41 @@ fn hash(ty: u8, bytes: &[u8]) -> Result<Vec<u8>, String> {
 ///
 /// The refusal from [`process`], or an I/O error, as a message.
 pub fn resign(path: &std::path::Path) -> Result<Report, String> {
-    use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
     let mut data = std::fs::read(path).map_err(|e| e.to_string())?;
     let report = process(&mut data, Mode::Fix)?;
     if report.stale_slots == 0 {
         return Ok(report);
     }
+    write_back(path, &data)?;
+    Ok(report)
+}
+
+/// Write `data`, the same length as the file, back to `path`, as
+/// [`resign`] describes: through a copy and a rename for a file with one
+/// name, in place for one with several.
+fn write_back(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
+    use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt};
     let meta = std::fs::symlink_metadata(path).map_err(|e| e.to_string())?;
     let perms = meta.permissions();
     if meta.nlink() > 1 {
         let writable = std::fs::Permissions::from_mode(perms.mode() | 0o200);
         let written = std::fs::set_permissions(path, writable)
             .and_then(|()| std::fs::OpenOptions::new().write(true).open(path))
-            .and_then(|f| f.write_all_at(&data, 0).and_then(|()| f.sync_data()));
+            .and_then(|f| f.write_all_at(data, 0).and_then(|()| f.sync_data()));
         let restored = std::fs::set_permissions(path, perms);
-        written.and(restored).map_err(|e| e.to_string())?;
-        return Ok(report);
+        return written.and(restored).map_err(|e| e.to_string());
     }
     let mut tmp = path.as_os_str().to_owned();
     tmp.push(".devcroft-sign");
     let tmp = std::path::PathBuf::from(tmp);
-    let written = std::fs::write(&tmp, &data)
+    let written = std::fs::write(&tmp, data)
         .and_then(|()| std::fs::set_permissions(&tmp, perms))
         .and_then(|()| std::fs::rename(&tmp, path));
     if let Err(e) = written {
         let _ = std::fs::remove_file(&tmp);
         return Err(e.to_string());
     }
-    Ok(report)
+    Ok(())
 }
 
 /// Check `path` without changing it: `Ok(None)` if it isn't a Mach-O,
@@ -343,7 +381,12 @@ mod tests {
     /// A thin arm64 Mach-O whose code region is `code`, signed with one
     /// CodeDirectory per `hash_types` entry (the first in slot 0, the rest
     /// alternates), with `flags`, and an optional CMS wrapper of `cms` bytes.
-    fn synth(code_len: usize, flags: u32, hash_types: &[u8], cms: Option<usize>) -> Vec<u8> {
+    pub(super) fn synth(
+        code_len: usize,
+        flags: u32,
+        hash_types: &[u8],
+        cms: Option<usize>,
+    ) -> Vec<u8> {
         let header = 32 + 16; // mach_header_64 + LC_CODE_SIGNATURE
         let code_limit = header.max(code_len).next_multiple_of(16);
         let mut out = vec![0u8; code_limit];
@@ -443,7 +486,7 @@ mod tests {
         out
     }
 
-    fn fat(slices: &[Vec<u8>]) -> Vec<u8> {
+    pub(super) fn fat(slices: &[Vec<u8>]) -> Vec<u8> {
         let align = 1usize << 14;
         let mut out = vec![0u8; align];
         out[0..4].copy_from_slice(&FAT_MAGIC.to_be_bytes());

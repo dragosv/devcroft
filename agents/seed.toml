@@ -159,6 +159,9 @@ placeholder = "sk-ant-api03-{}"
 # macOS only for now: Linux (glibc and musl) isn't measured on this host.
 # Signed by Anthropic (team Q6L2SF6YDW) with the hardened runtime, minos 13.0,
 # linking only /usr/lib's libicucore, libresolv, libc++ and libSystem.
+# Without `allow-dyld-environment-variables`, so dyld would drop the redirect
+# library from it and from everything it starts: re-signed ad-hoc after the
+# digest verifies (`add-agent-adhoc-resign`, measured in docs/known-gaps.md).
 [[recipes.platforms.macos-arm64.artifacts]]
 url = "https://downloads.claude.ai/claude-code-releases/2.1.332/darwin-arm64/claude"
 sha256 = "sha256:5b8214f8f082f3187420b27b4063b9b4f4d9412cd66ea436d6d1966ad582700f"
@@ -166,3 +169,4 @@ layout = "single-binary"
 dest = "claude"
 arch = "aarch64"
 min_os = "13.0"
+macos_signature = "adhoc"

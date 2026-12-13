@@ -81,15 +81,27 @@ sees the bytes that will run. A failure removes staging and publishes nothing,
 like any materialization failure.
 
 **D4. What the signer writes.** For each slice: a new embedded signature
-SuperBlob holding one CodeDirectory (SHA-256, page size 4096, flags `CS_ADHOC`
-only, so no `CS_RUNTIME`), the vendor CodeDirectory's identifier and
-executable-segment fields, an empty requirements blob, and no entitlements,
-no CMS blob and no alternate CodeDirectories. Code slots cover the file up to
-the signature's offset; special slots hash the blobs written. It fits in the
-`LC_CODE_SIGNATURE` region the vendor's larger signature occupied, padded with
-zeros, and `datasize` is set to the new size. A file whose new signature
-wouldn't fit is refused, not grown. The output is a pure function of the input
-bytes: same input, same output.
+SuperBlob holding one CodeDirectory (SHA-256, flags `CS_ADHOC` only, so no
+`CS_RUNTIME`, and no team), the old CodeDirectory's identifier and page size,
+an executable segment taken from `__TEXT` (flagged as the main binary for an
+executable, without the entitlement-derived flags), the old Info.plist slot
+hash when there was one, an empty requirements blob, and no entitlements, no
+CMS blob and no alternate CodeDirectories. Code slots cover the file up to
+the signature's offset; special slots hash the blobs written. It goes in the
+`LC_CODE_SIGNATURE` region the old signature occupied, padded with zeros;
+`datasize` keeps the region's size, as `codesign` does when it reserves room,
+so the load commands don't change. A file whose new signature wouldn't fit
+is refused, not grown. The output is a pure function of the input bytes:
+same input, same output. The signer lives in `src/macho/` beside the brew
+applet's re-hasher, which the spike already became.
+Found while implementing: the page size is the old signature's, not 4096.
+Claude Code is signed with 16 KiB pages; `codesign -s -` re-signs it with
+4 KiB pages, a directory four times larger (about 3 MB) that only fits
+because `codesign` grows `__LINKEDIT`. With the old page size the new
+directory has the same number of slots and fits. Measured on Claude Code
+2.1.332: identifier `com.anthropic.claude-code`, 23379 code slots,
+`codesign -v --strict` accepts it, two runs give identical bytes, and the
+library loads in the agent and in a child it starts.
 Alternatives: shell out to `codesign --remove-signature` and `codesign -s -`
 (a host tool, refused by the project's rules); vendor `apple-codesign` (a large
 dependency for one operation; reconsidered if the spike-derived signer can't

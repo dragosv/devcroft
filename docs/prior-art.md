@@ -530,8 +530,16 @@ API and prefix layout are what zerobrew reads. devcroft takes nothing from
 Homebrew's Ruby code.
 
 zerobrew runs `codesign` for every Mach-O it rewrites. devcroft answers that
-call with a private applet (`src/brew/macho.rs`) that recomputes the
+call with a private applet (`src/macho/mod.rs`) that recomputes the
 CodeDirectory's code-slot hashes in place and keeps everything else in the
 signature. That's how lld (`ld64.lld`) and Zig's linker produce an ad-hoc,
 linker-signed signature without `codesign`. A certificate signature or an
 unsigned file can't be produced that way, so the applet refuses both.
+
+`add-agent-adhoc-resign` grows the same module into a writer
+(`src/macho/adhoc.rs`): it replaces a vendor's signature with an ad-hoc one,
+laid out as Apple's published `cs_blobs.h` describes and as `codesign -s -`
+writes it (one SHA-256 CodeDirectory, an empty requirements set), so dyld
+honours `DYLD_INSERT_LIBRARIES` in a hardened agent. It keeps the old page
+size, which `codesign` doesn't, so the new signature fits where the old one
+was. No tool is taken: `codesign` runs only in a test, to check the result.

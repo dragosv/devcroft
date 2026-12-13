@@ -37,6 +37,7 @@ fn sample_row(probes: BTreeMap<String, ProbeResult>) -> QualificationRow {
         launch_path: LaunchPath::AgentRun,
         auth_mode: "api-key".to_owned(),
         probes,
+        object_digest: None,
     }
 }
 
@@ -324,4 +325,67 @@ fn up_refuses_unqualified_embedded_recipes_and_agent_list_names_reasons() {
     }
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// `add-agent-adhoc-resign` 3.4: a row for a recipe that re-signs its
+/// artifact qualifies only with `object_digest`, which must be a SHA-256; a
+/// row without it is reported unqualified naming the digest. Rows for other
+/// recipes are unchanged by the field.
+#[test]
+fn a_re_signing_recipe_needs_object_digest_on_its_row() {
+    let mut row = sample_row(passing_mandatory_probes());
+    assert_eq!(row.evaluate_with(false), RowVerdict::Qualified);
+    let RowVerdict::Unqualified { reasons } = row.evaluate_with(true) else {
+        panic!("a re-signing recipe's row without object_digest qualified");
+    };
+    assert_eq!(reasons, vec![UnqualifiedReason::MissingObjectDigest]);
+    assert!(reasons[0].to_string().contains("object_digest"));
+
+    row.object_digest = Some(format!("sha256:{}", "ab".repeat(32)));
+    assert_eq!(row.evaluate_with(true), RowVerdict::Qualified);
+    assert_eq!(row.evaluate_with(false), RowVerdict::Qualified);
+
+    // `evaluate` knows which embedded recipe re-signs: `claude-code` 2.1.332
+    // on `macos-arm64`, and not on another platform or for another recipe.
+    let mut claude = sample_row(passing_mandatory_probes());
+    claude.recipe = "claude-code".to_owned();
+    claude.recipe_version = "2.1.332".to_owned();
+    assert_eq!(
+        claude.evaluate(),
+        RowVerdict::Unqualified {
+            reasons: vec![UnqualifiedReason::MissingObjectDigest]
+        }
+    );
+    let record = QualificationRecord {
+        schema_version: SCHEMA_VERSION,
+        rows: vec![claude.clone()],
+    };
+    let err = record
+        .check_qualified(
+            "claude-code",
+            "2.1.332",
+            "macos-arm64",
+            LaunchPath::AgentRun,
+            "api-key",
+        )
+        .unwrap_err();
+    assert!(err.contains("missing object_digest"), "{err}");
+    claude.platform = "linux-aarch64".to_owned();
+    assert_eq!(claude.evaluate(), RowVerdict::Qualified);
+    assert_eq!(
+        sample_row(passing_mandatory_probes()).evaluate(),
+        RowVerdict::Qualified
+    );
+
+    // The field round-trips through the record's TOML, and a malformed
+    // digest is refused.
+    let record = QualificationRecord {
+        schema_version: SCHEMA_VERSION,
+        rows: vec![row.clone()],
+    };
+    let text = toml::to_string(&record).unwrap();
+    assert_eq!(QualificationRecord::parse(&text).unwrap(), record);
+    let bad = text.replace(&"ab".repeat(32), "not-a-digest");
+    let err = QualificationRecord::parse(&bad).unwrap_err().to_string();
+    assert!(err.contains("object_digest"), "{err}");
 }

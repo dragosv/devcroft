@@ -241,6 +241,21 @@ agents, stopped the rest, and each is fixed:
   macOS (2026-12-13). The embedded recipe isn't qualified yet, so `up`
   refuses it (`add-claude-agent-recipe`).
 
+  The recipe also declares `macos_signature = "adhoc"`: Anthropic signs
+  2.1.332 with the hardened runtime and without the entitlement that keeps
+  `DYLD_*`, so devcroft re-signs it after the digest verifies
+  (`add-agent-adhoc-resign`, [known gap](known-gaps.md#on-macos-absolute-paths-are-redirected-and-some-programs-lose-the-redirect)).
+  `agent list` marks it, and `up` prints one line saying so. Measured on
+  2026-12-13 through `agent run` from a user copy, with an MCP server
+  `/bin/sh -c 'touch "$HOME/sh-ran"'` that `claude mcp list` starts without
+  a shell: re-signed, the redirect library logged the agent's `/bin/sh`, and
+  the sandbox's shell ran `touch`. The same copy without the field, on the
+  vendor's signature, failed with `EPERM: operation not permitted,
+  posix_spawn '/bin/sh'`. The re-signed agent also ran
+  `/bin/sh -c security find-generic-password … "Claude Code-credentials"` at
+  start; `security` isn't in the sandbox, and the request still went to the
+  broker (401 for the dummy key).
+
 Earlier, from the same measurement: devcroft's resolved shell is now `SHELL`
 and the last entry on `PATH`, since agents and npm look for `sh` by name.
 
