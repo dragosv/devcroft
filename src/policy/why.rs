@@ -444,6 +444,32 @@ mod tests {
         assert!(!why_host(&opted_out, "ghcr.io").allowed);
     }
 
+    /// On macOS the brew layer reads the host's locale tables, read-only,
+    /// with its own origin; a sandbox without a brew prefix doesn't.
+    #[test]
+    fn brew_prefix_brings_the_locale_tables_read_only_on_macos() {
+        let path = "/usr/share/locale/en_US.UTF-8/LC_CTYPE";
+        let without = compile(&minimal_manifest());
+        assert_ne!(
+            why_path(&without, path, Op::Read).origin,
+            Some(Origin::BrewSystemData)
+        );
+        let compiled = compile(&minimal_manifest()).with_brew_prefix("/opt/zb/abcd");
+        let read = why_path(&compiled, path, Op::Read);
+        let write = why_path(&compiled, path, Op::Write);
+        if cfg!(target_os = "macos") {
+            assert!(read.allowed, "{}", read.detail);
+            assert_eq!(read.origin, Some(Origin::BrewSystemData));
+        } else {
+            assert_ne!(read.origin, Some(Origin::BrewSystemData));
+        }
+        assert!(!write.allowed, "{}", write.detail);
+        assert_eq!(
+            serde_json::from_str::<Origin>("\"brew:system-data\"").ok(),
+            Some(Origin::BrewSystemData)
+        );
+    }
+
     #[test]
     fn why_path_attributes_brew_prefix_and_nothing_beside_it() {
         let compiled = compile(&minimal_manifest()).with_brew_prefix("/opt/zb/abcd");

@@ -280,7 +280,14 @@ pub struct RequiresDecl {
 /// `icu`: the data file of `/usr/lib/libicucore.A.dylib`, which the baseline
 /// already grants. A runtime that links the system ICU (Bun, for one) fails
 /// in `Intl.Segmenter` without it.
-pub const SYSTEM_DATA: &[(&str, &str)] = &[("icu", "/usr/share/icu")];
+///
+/// `locale`: the locale tables `libSystem`'s `setlocale` reads. Without
+/// them a named locale other than `C` fails: `initdb --locale=en_US.UTF-8`
+/// calls it invalid (measured 2026-12-13, macOS 15.8.3).
+/// The tables are the host's: collation and character classes follow the
+/// host's macOS version, not a closure.
+pub const SYSTEM_DATA: &[(&str, &str)] =
+    &[("icu", "/usr/share/icu"), ("locale", "/usr/share/locale")];
 
 /// The path [`SYSTEM_DATA`] grants for `name`.
 pub fn system_data_path(name: &str) -> Option<&'static str> {

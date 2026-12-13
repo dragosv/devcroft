@@ -116,6 +116,7 @@ only `manifest:<key>`. devcroft writes the others:
 | `provider:<name>` | A grant the environment provider declares |
 | `host:macos-sdk` | An opt-in, read-only, non-executable macOS SDK directory resolved by devcroft itself (`[env.pixi] macos_sdk`) |
 | `brew:prefix` | Research only (`research-brew` feature, macOS): the sandbox's own Homebrew prefix `/opt/zb/<id>`, read-write, when `/opt/zb` exists |
+| `brew:system-data` | Research only (`research-brew` feature, macOS): host system data a sandbox with a brew prefix reads, read-only, by name from the same closed list an agent recipe's `system_data` uses (`locale`: `/usr/share/locale`) |
 | `brew:network` | Research only (`research-brew` feature, macOS): brew's three pinned hosts (`formulae.brew.sh`, `ghcr.io`, `pkg-containers.githubusercontent.com`), allowed by default in a sandbox with a brew prefix under `network.default = "deny"`, unless the manifest sets `[network] brew = false` |
 | `baseline` | devcroft's fixed rules |
 | `allocated` | A port devcroft chose |

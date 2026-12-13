@@ -726,15 +726,30 @@ the service outlives the session until `opencode service stop`, and on macOS
 one declared port opens every port to listening on the host's shared loopback.
 So the opencode recipe stays unqualified on `macos-arm64`.
 
-## On macOS, the system's locale data isn't readable in a sandbox
+## On macOS, the system's locale data is readable only where something asks for it
 
-`/usr/share/locale` is granted by no rule (`devcroft why --path
-/usr/share/locale/en_US.UTF-8/LC_CTYPE --op read` says `DENIED`), and a
-session starts with `LANG` empty. A program that asks for a locale other
-than `C` doesn't get it. `initdb --locale=en_US.UTF-8` refuses it as an
-invalid locale name. Measured 2026-12-13, macOS 15.8.3, postgresql@17 17.12
-from a Homebrew bottle. Granting the directory read-only is an open
-decision: it is host data, not part of any closure.
+`/usr/share/locale` is in no baseline. Without a grant, a program that asks
+for a locale other than `C` doesn't get it: `initdb --locale=en_US.UTF-8`
+refuses it as an invalid locale name (measured 2026-12-13, macOS 15.8.3,
+postgresql@17 17.12 from a Homebrew bottle).
+
+Two consumers grant it read-only, the way `/usr/share/icu` is granted:
+
+- a sandbox with a brew prefix, with origin `brew:system-data`;
+- an agent recipe that names `system_data = ["locale"]`, with origin
+  `agent:<recipe>`.
+
+With the grant, `setlocale` takes `en_US.UTF-8` and `ro_RO.UTF-8`, and
+writes to the directory are still denied (measured 2026-12-13, macOS 15.8.3,
+conda-forge Python 3.12 in a sandbox with a brew prefix).
+
+What remains:
+
+- A session still starts with `LANG` empty. A program that wants a locale
+  has to be given one.
+- The tables are the host's, so collation and character classes follow the
+  host's macOS version, not a closure. This is consistent with `libSystem`,
+  which is the host's too, but it isn't reproducible across hosts.
 
 ## MariaDB's installer cannot look up the host name in a macOS sandbox
 

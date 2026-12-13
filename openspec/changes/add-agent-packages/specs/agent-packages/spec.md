@@ -361,7 +361,8 @@ refused at layer `config` unless the project manifest sets
 A recipe MAY name host system data its runtime reads in
 `[requires.<macos-platform>] system_data`, from a closed list devcroft owns
 (`icu`: `/usr/share/icu`, the data of the baseline's
-`/usr/lib/libicucore.A.dylib`). Each name SHALL become one read-only grant with
+`/usr/lib/libicucore.A.dylib`; `locale`: `/usr/share/locale`, the locale
+tables `libSystem`'s `setlocale` reads). Each name SHALL become one read-only grant with
 origin `agent:<recipe>`. A name outside the list, a path, `system_data` in the
 top-level `[requires]` and `system_data` in a Linux table SHALL be refused at
 layer `config`. A recipe that declares none SHALL keep its recipe digest.
