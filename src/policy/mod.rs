@@ -140,10 +140,6 @@ const KEEPER_SYSTEM_READWRITE: &[&str] = &["/dev/ptmx", "/dev/null"];
 /// rather than being the single most easily lost property in the policy.
 const SIGNAL_MODE: &str = "isolated";
 
-/// The host system data, by its `SYSTEM_DATA` name, a sandbox with a brew
-/// prefix reads on macOS (`CompiledPolicy::with_brew_prefix`).
-const BREW_SYSTEM_DATA: &[&str] = &["locale"];
-
 /// Where a compiled rule came from, rendered as `manifest:<key>`,
 /// `provider:<name>`, or `baseline`.
 ///
@@ -211,10 +207,11 @@ pub enum Origin {
     /// default in a sandbox with a brew prefix unless the manifest sets
     /// `[network] brew = false` (`add-brew-package-layer` D8).
     BrewNetwork,
-    /// Host system data the brew layer reads on macOS, read-only, by name
-    /// from `crate::agent_package::recipe::SYSTEM_DATA` (`locale`). Never
-    /// from a manifest or a provider, and only beside a brew prefix.
-    BrewSystemData,
+    /// macOS: the locale tables `libSystem`'s `setlocale` reads,
+    /// `/usr/share/locale`, read-only in every sandbox, for the session
+    /// locale `up` resolves (`add-session-locale` D4). Never from a manifest
+    /// or a provider.
+    EnvLocale,
     /// A grant or host of the confined materialization context
     /// (`add-confined-materialization` C3): a host named by the lock
     /// (`materialization:<provider>`), or one a backend is measured to
@@ -258,7 +255,7 @@ impl<'de> serde::Deserialize<'de> for Origin {
             "host:macos-sdk" => Ok(Origin::HostMacosSdk),
             "brew:prefix" => Ok(Origin::BrewPrefix),
             "brew:network" => Ok(Origin::BrewNetwork),
-            "brew:system-data" => Ok(Origin::BrewSystemData),
+            "env:locale" => Ok(Origin::EnvLocale),
             t => match (
                 t.strip_prefix("manifest:"),
                 t.strip_prefix("provider:"),
@@ -313,7 +310,7 @@ impl std::fmt::Display for Origin {
             Origin::HostMacosSdk => write!(f, "host:macos-sdk"),
             Origin::BrewPrefix => write!(f, "brew:prefix"),
             Origin::BrewNetwork => write!(f, "brew:network"),
-            Origin::BrewSystemData => write!(f, "brew:system-data"),
+            Origin::EnvLocale => write!(f, "env:locale"),
             Origin::Runtime(generation) => write!(f, "runtime:gen-{generation}"),
             Origin::Materialization {
                 provider,
@@ -522,6 +519,15 @@ pub fn compile(manifest: &Manifest) -> CompiledPolicy {
     let mut filesystem_allow: Vec<AnnotatedValue> =
         vec![AnnotatedValue::new(".", Origin::Workspace)];
     let mut filesystem_read: Vec<AnnotatedValue> = Vec::new();
+    // `add-session-locale` D4: the session locale's tables. Every macOS
+    // program links the host's `libSystem`, which reads them; without them
+    // no locale but `C` loads, `C.UTF-8` included.
+    if cfg!(target_os = "macos") {
+        filesystem_read.push(AnnotatedValue::new(
+            crate::locale::MACOS_LOCALE_DIR,
+            Origin::EnvLocale,
+        ));
+    }
     let mut filesystem_deny: Vec<AnnotatedValue> =
         vec![AnnotatedValue::new(DEVCROFT_DATA_DIR, Origin::Baseline)];
 
@@ -757,24 +763,9 @@ impl CompiledPolicy {
 
     /// The sandbox's Homebrew prefix, read-write, with origin `brew:prefix`
     /// (`crate::brew_prefix`). Read-write grants also allow exec.
-    ///
-    /// On macOS it also grants `BREW_SYSTEM_DATA` read-only, with origin
-    /// `brew:system-data`, the way an agent recipe names `system_data`:
-    /// bottles link the host's `libSystem`, whose `setlocale` reads the
-    /// host's locale tables, so a formula that names a locale (`initdb
-    /// --locale`, a `perl` or `python` started with `LANG` set) fails or
-    /// warns without them. A sandbox with no brew prefix doesn't get it.
     pub fn with_brew_prefix(mut self, path: impl Into<String>) -> Self {
         self.filesystem_allow
             .push(AnnotatedValue::new(path, Origin::BrewPrefix));
-        if cfg!(target_os = "macos") {
-            for name in BREW_SYSTEM_DATA {
-                if let Some(data) = crate::agent_package::recipe::system_data_path(name) {
-                    self.filesystem_read
-                        .push(AnnotatedValue::new(data, Origin::BrewSystemData));
-                }
-            }
-        }
         self
     }
 

@@ -16,6 +16,10 @@ CompiledPolicy {
     ],
     filesystem_read: [
         AnnotatedValue {
+            value: "/usr/share/locale",
+            origin: EnvLocale,
+        },
+        AnnotatedValue {
             value: "/usr/lib",
             origin: Baseline,
         },

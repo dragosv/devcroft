@@ -231,6 +231,9 @@ pub fn up_with_provider(
     // touching the lifecycle lock directory.
     policy::check_project_root_against_baseline_denials(project_root)
         .map_err(|e| UpError::Config(e.to_string()))?;
+    // `add-session-locale` D2: a locale the manifest names that the session
+    // can't load is a configuration error, refused before any work.
+    crate::locale::check_manifest(manifest).map_err(UpError::Config)?;
     let paths = StatePaths::new(&manifest.sandbox.name)?;
     let previous_meta = state::read_meta(&paths.meta)?;
     if let Some(meta) = &previous_meta
@@ -1309,6 +1312,8 @@ fn up_locked(
             brew_prefix: brew_prefix.clone(),
             brew_hosts: brew_hosts.clone(),
             host_shell_grants: Vec::new(),
+            // Resolved by `up_process`, which records it.
+            session_locale: None,
         },
     )?;
 
@@ -2289,6 +2294,14 @@ fn up_process(
         );
     }
     apply_manifest_env(manifest, &mut env);
+    // `add-session-locale`: the default `LANG`, or the reason there is
+    // none, over the composed environment, once, and recorded for `status`.
+    let session_locale =
+        crate::locale::resolve(provider.static_name(), &resolution.env, manifest, &mut env);
+    if let Some(mut meta) = state::read_meta(&paths.meta)? {
+        meta.session_locale = Some(session_locale);
+        state::write_meta(&paths.meta, &meta)?;
+    }
     if let Some(temp) = &temp {
         apply_temp_env(
             &mut env,

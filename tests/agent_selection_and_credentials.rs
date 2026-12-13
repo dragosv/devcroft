@@ -114,6 +114,7 @@ fn stub_meta(project_root: &Path, agent_state: AgentMetaState) -> Meta {
         brokers: Vec::new(),
         base_runtime: None,
         host_shell_grants: Vec::new(),
+        session_locale: None,
         runtime_generation: None,
         runtime_object_id: None,
         agent_object_id: None,

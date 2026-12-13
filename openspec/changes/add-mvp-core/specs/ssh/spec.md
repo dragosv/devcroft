@@ -52,7 +52,9 @@ baseline policy.
 
 ### Requirement: SSH feature coverage for editors
 The system SHALL support, at minimum: exec channel, pty/shell channel,
-window-change, env passthrough of an allowlist (TERM, LANG, LC_*), exit
+window-change, env passthrough of an allowlist (TERM; `LANG` and `LC_*`
+are refused, so a session keeps the locale `up` resolved, per
+`add-session-locale`), exit
 status, and direct-tcpip local forwarding (`-L`) restricted to targets the
 policy allows. SFTP SHALL be supported sufficiently for scp/rsync and editor
 file operations.

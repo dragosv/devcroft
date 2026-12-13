@@ -285,7 +285,9 @@ pub struct RequiresDecl {
 /// them a named locale other than `C` fails: `initdb --locale=en_US.UTF-8`
 /// calls it invalid (measured 2026-12-13, macOS 15.8.3).
 /// The tables are the host's: collation and character classes follow the
-/// host's macOS version, not a closure.
+/// host's macOS version, not a closure. Every macOS sandbox already reads
+/// them for its session locale (origin `env:locale`, `add-session-locale`),
+/// so naming it adds only the recipe's own attribution.
 pub const SYSTEM_DATA: &[(&str, &str)] =
     &[("icu", "/usr/share/icu"), ("locale", "/usr/share/locale")];
 

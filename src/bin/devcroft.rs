@@ -2640,6 +2640,29 @@ fn doctor_ssh_config() {
 /// Informational only (never fails `doctor`): a manifest not being
 /// discoverable from `cwd` just means this check doesn't apply here, not
 /// that anything is wrong.
+/// `add-session-locale` D7: the locale this project's sessions start with,
+/// as `up` last recorded it, or a manifest value `up` would refuse.
+fn doctor_session_locale(manifest: &devcroft::config::Manifest) {
+    if let Err(e) = devcroft::locale::check_manifest(manifest) {
+        println!("[FAIL] locale: {e}");
+        return;
+    }
+    let recorded = devcroft::lifecycle::StatePaths::new(&manifest.sandbox.name)
+        .ok()
+        .and_then(|paths| devcroft::lifecycle::read_meta(&paths.meta).ok().flatten())
+        .and_then(|meta| meta.session_locale);
+    match recorded {
+        Some(locale) if locale.reason.is_some() => println!(
+            "[WARN] locale: {locale}; set [env] vars LANG to a locale the environment provides"
+        ),
+        Some(locale) => println!("[PASS] locale: {locale}"),
+        None => println!(
+            "[INFO] locale: not recorded for '{}'; `devcroft up` resolves it",
+            manifest.sandbox.name
+        ),
+    }
+}
+
 fn doctor_manifest_degradation() {
     let Ok(cwd) = std::env::current_dir() else {
         return;
@@ -2660,6 +2683,7 @@ fn doctor_manifest_degradation() {
         );
         return;
     };
+    doctor_session_locale(&manifest);
     let compiled = devcroft::policy::compile(&manifest);
     let degraded = devcroft::policy::detect_degraded(&compiled);
     if degraded.is_empty() {
@@ -3564,6 +3588,15 @@ fn print_status(s: &devcroft::lifecycle::SandboxStatus, provider: &str) {
         (None, Some(_)) => println!(
             "identity: legacy (the user's uid and name; `devcroft up --recreate` starts the \
              sandbox with its own)"
+        ),
+        (None, None) => {}
+    }
+    // `add-session-locale` D7: what sessions start with, and why.
+    match (&s.session_locale, &s.isolation) {
+        (Some(locale), _) => println!("locale: {locale}"),
+        (None, Some(_)) => println!(
+            "locale: not recorded (brought up before devcroft resolved one; \
+             `devcroft up --recreate` resolves it)"
         ),
         (None, None) => {}
     }

@@ -444,29 +444,34 @@ mod tests {
         assert!(!why_host(&opted_out, "ghcr.io").allowed);
     }
 
-    /// On macOS the brew layer reads the host's locale tables, read-only,
-    /// with its own origin; a sandbox without a brew prefix doesn't.
+    /// `add-session-locale` D4: on macOS every sandbox reads the locale
+    /// tables, read-only, with their own origin, and nothing beside them.
     #[test]
-    fn brew_prefix_brings_the_locale_tables_read_only_on_macos() {
-        let path = "/usr/share/locale/en_US.UTF-8/LC_CTYPE";
-        let without = compile(&minimal_manifest());
-        assert_ne!(
-            why_path(&without, path, Op::Read).origin,
-            Some(Origin::BrewSystemData)
-        );
+    fn the_locale_tables_are_read_only_with_their_own_origin_on_macos() {
         let compiled = compile(&minimal_manifest()).with_brew_prefix("/opt/zb/abcd");
+        let path = "/usr/share/locale/C.UTF-8/LC_CTYPE";
         let read = why_path(&compiled, path, Op::Read);
         let write = why_path(&compiled, path, Op::Write);
+        let sibling = why_path(&compiled, "/usr/share/i18n", Op::Read);
         if cfg!(target_os = "macos") {
             assert!(read.allowed, "{}", read.detail);
-            assert_eq!(read.origin, Some(Origin::BrewSystemData));
+            assert_eq!(read.origin, Some(Origin::EnvLocale));
+            assert_eq!(
+                compiled
+                    .filesystem_read
+                    .iter()
+                    .filter(|r| r.value == "/usr/share/locale")
+                    .count(),
+                1
+            );
         } else {
-            assert_ne!(read.origin, Some(Origin::BrewSystemData));
+            assert_ne!(read.origin, Some(Origin::EnvLocale));
         }
         assert!(!write.allowed, "{}", write.detail);
+        assert_ne!(sibling.origin, Some(Origin::EnvLocale));
         assert_eq!(
-            serde_json::from_str::<Origin>("\"brew:system-data\"").ok(),
-            Some(Origin::BrewSystemData)
+            serde_json::from_str::<Origin>("\"env:locale\"").ok(),
+            Some(Origin::EnvLocale)
         );
     }
 

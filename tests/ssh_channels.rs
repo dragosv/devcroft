@@ -313,8 +313,12 @@ fn shell_channel_allocates_a_pty_and_runs_commands() {
     });
 }
 
+/// `add-session-locale` D6: the client's `LANG` is refused like any other
+/// variable outside the allowlist; the session keeps the locale `up`
+/// resolved (`C.UTF-8` by default on macOS, none on Linux until that
+/// change's group 4).
 #[test]
-fn env_allowlist_passes_term_and_lang_but_not_arbitrary_vars() {
+fn env_allowlist_passes_term_but_not_lang_or_arbitrary_vars() {
     if skip_if_no_real_ssh_tools() {
         return;
     }
@@ -340,8 +344,17 @@ fn env_allowlist_passes_term_and_lang_but_not_arbitrary_vars() {
             "TERM should pass the allowlist, got {stdout:?}"
         );
         assert!(
-            stdout.contains("LANG=en_US.UTF-8"),
-            "LANG should pass the allowlist, got {stdout:?}"
+            !stdout.contains("LANG=en_US.UTF-8"),
+            "the client's LANG must not pass the allowlist, got {stdout:?}"
+        );
+        let expected = if cfg!(target_os = "macos") {
+            "LANG=C.UTF-8 "
+        } else {
+            "LANG= "
+        };
+        assert!(
+            stdout.contains(expected),
+            "the session keeps the locale `up` resolved, got {stdout:?}"
         );
         assert!(
             stdout.contains("DEVCROFT_NOT_ALLOWED=unset"),

@@ -67,11 +67,16 @@ fn session_shell() -> String {
 }
 
 /// Env vars accepted from the client's `env_request` (ssh spec: "env
-/// passthrough of an allowlist (TERM, LANG, LC_*)"). Anything else is
-/// refused outright — a client that wants more has no way to get it,
-/// which is the point of an allowlist.
+/// passthrough of an allowlist (TERM)"). Anything else is refused outright —
+/// a client that wants more has no way to get it, which is the point of an
+/// allowlist.
+///
+/// **Not `LANG` or `LC_*`** (`add-session-locale` D6): OpenSSH on macOS
+/// sends the host's by default (`SendEnv LANG LC_*`), which would override
+/// the locale `up` resolved and checked with one the sandbox may not load.
+/// A project that wants the host's says `[env] forward = ["LANG"]`.
 fn env_allowed(name: &str) -> bool {
-    name == "TERM" || name == "LANG" || name.starts_with("LC_")
+    name == "TERM"
 }
 
 /// Accumulated per-channel request state (`pty_request`/`env_request`)
@@ -700,6 +705,16 @@ mod tests {
     use russh::client;
     use russh::keys::Algorithm;
     use russh::keys::key::PrivateKeyWithHashAlg;
+
+    /// `add-session-locale` D6: only `TERM` crosses; the client's locale
+    /// never overrides the one `up` resolved.
+    #[test]
+    fn env_allowlist_is_term_only() {
+        assert!(env_allowed("TERM"));
+        for name in ["LANG", "LC_ALL", "LC_CTYPE", "LC_TERMINAL", "PATH"] {
+            assert!(!env_allowed(name), "{name}");
+        }
+    }
 
     /// Accepts any server host key (this crate's own client — `proxy`,
     /// task 6.2 — never verifies one either: `ssh-config`'s

@@ -69,6 +69,7 @@ pub fn prepare(
         )));
     }
     refuse_what_fleet_cannot_carry(manifest)?;
+    crate::locale::check_manifest(manifest).map_err(PrepareError::Config)?;
 
     let mut resolution = provider
         .resolve(workspace)
@@ -279,8 +280,10 @@ pub fn prepare(
     // `[env.vars]` and `[env] forward`, exactly as `up` applies them, over
     // the provider's environment. The services config above keeps the
     // provider's alone, as `up`'s does.
-    let mut env = resolution.env;
+    let mut env = resolution.env.clone();
     crate::lifecycle::apply_manifest_env(manifest, &mut env);
+    // `add-session-locale`, as `up` resolves it.
+    crate::locale::resolve(provider.static_name(), &resolution.env, manifest, &mut env);
     // Last, as in `up`: the `PATH` the record and the namespace came from.
     env.insert("PATH".to_owned(), path);
     let mut unset = resolution.unset;

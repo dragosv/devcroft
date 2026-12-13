@@ -71,6 +71,9 @@ pub struct SandboxStatus {
     pub runtime_shell: bool,
     /// Who the sandbox runs as; `None` before it had an identity of its own.
     pub sandbox_identity: Option<crate::identity::SandboxIdentity>,
+    /// The session locale `up` resolved (`add-session-locale` D7); `None`
+    /// when it wasn't recorded.
+    pub session_locale: Option<crate::locale::SessionLocale>,
 }
 
 /// What a sandbox's agent said needs a human, from `devcroft agent
@@ -191,6 +194,7 @@ pub fn status_with_provider(
     let base_runtime = meta.as_ref().and_then(|meta| meta.base_runtime.clone());
     let runtime_generation = meta.as_ref().and_then(|meta| meta.runtime_generation);
     let sandbox_identity = meta.as_ref().and_then(|meta| meta.sandbox_identity.clone());
+    let session_locale = meta.as_ref().and_then(|meta| meta.session_locale.clone());
     let runtime_shell = base_runtime.as_ref().is_some_and(|r| {
         r.entries
             .iter()
@@ -213,6 +217,7 @@ pub fn status_with_provider(
         runtime_generation,
         sandbox_identity,
         runtime_shell,
+        session_locale,
     })
 }
 
@@ -489,6 +494,7 @@ mod tests {
                     brew_prefix: None,
                     brew_hosts: Vec::new(),
                     host_shell_grants: Vec::new(),
+                    session_locale: None,
                 },
             )
             .unwrap();

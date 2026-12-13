@@ -607,6 +607,11 @@ pub struct Meta {
     /// now; read so the first `up` after can say it is gone.
     #[serde(default)]
     pub host_shell_grants: Vec<String>,
+    /// The session locale `up` resolved (`add-session-locale` D7). Absent
+    /// in a sandbox brought up before it was recorded: "not recorded",
+    /// never "none".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_locale: Option<crate::locale::SessionLocale>,
 }
 
 /// Persisted agent selection state in [`Meta`].
@@ -1173,6 +1178,7 @@ mod tests {
             brokers: Vec::new(),
             base_runtime: None,
             host_shell_grants: Vec::new(),
+            session_locale: None,
             runtime_generation: None,
             runtime_object_id: None,
             agent_object_id: None,
@@ -1223,6 +1229,7 @@ mod tests {
             brokers: Vec::new(),
             base_runtime: None,
             host_shell_grants: Vec::new(),
+            session_locale: None,
             runtime_generation: None,
             runtime_object_id: None,
             agent_object_id: None,

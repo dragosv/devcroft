@@ -117,6 +117,7 @@ fn minimal_meta(project_root: &Path, agent_state: AgentMetaState) -> Meta {
         brew_prefix: None,
         brew_hosts: Vec::new(),
         host_shell_grants: vec![],
+        session_locale: None,
     };
     let _ = &mut dummy;
     dummy

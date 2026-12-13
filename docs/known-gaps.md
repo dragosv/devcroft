@@ -726,30 +726,39 @@ the service outlives the session until `opencode service stop`, and on macOS
 one declared port opens every port to listening on the host's shared loopback.
 So the opencode recipe stays unqualified on `macos-arm64`.
 
-## On macOS, the system's locale data is readable only where something asks for it
+## The session locale is checked on macOS only, and its tables are the host's
 
-`/usr/share/locale` is in no baseline. Without a grant, a program that asks
-for a locale other than `C` doesn't get it: `initdb --locale=en_US.UTF-8`
-refuses it as an invalid locale name (measured 2026-12-13, macOS 15.8.3,
-postgresql@17 17.12 from a Homebrew bottle).
+A session starts with `LANG=C.UTF-8` unless the provider or the manifest sets
+`LANG` or `LC_ALL` (`add-session-locale`). `up` resolves it once. The invoking
+shell's `LANG` never reaches a session, and neither does an SSH client's:
+the SSH server accepts `TERM` only. A project that wants the host's value
+declares `[env] forward = ["LANG"]`. A project that wants another locale sets
+`[env] vars = { LANG = "ro_RO.UTF-8" }`. `status` and `doctor` show which
+locale a sandbox got and where it came from.
 
-Two consumers grant it read-only, the way `/usr/share/icu` is granted:
+On macOS, every sandbox reads `/usr/share/locale`, read-only, with origin
+`env:locale`. `up` refuses a manifest value that isn't there, at layer
+`config` (exit 2). Measured 2026-12-13 on macOS 15.8.3 with the pixi and
+`test` rows:
 
-- a sandbox with a brew prefix, with origin `brew:system-data`;
-- an agent recipe that names `system_data = ["locale"]`, with origin
-  `agent:<recipe>`.
-
-With the grant, `setlocale` takes `en_US.UTF-8` and `ro_RO.UTF-8`, and
-writes to the directory are still denied (measured 2026-12-13, macOS 15.8.3,
-conda-forge Python 3.12 in a sandbox with a brew prefix).
+- the default reaches `exec`, SSH sessions and hooks, while the invoking
+  shell had `LANG=ro_RO.UTF-8`;
+- an SSH client sending `LANG` and `LC_ALL` gets `C.UTF-8`;
+- `ro_RO.UTF-8` from the manifest takes effect;
+- `xx_YY.UTF-8`, set or forwarded, fails `up` and leaves the running sandbox
+  as it was;
+- writes under `/usr/share/locale` and reads of `/usr/share/i18n` are denied.
 
 What remains:
 
-- A session still starts with `LANG` empty. A program that wants a locale
-  has to be given one.
-- The tables are the host's, so collation and character classes follow the
-  host's macOS version, not a closure. This is consistent with `libSystem`,
+- **Linux doesn't check yet.** devcroft can't yet tell which C library a
+  Linux environment loads (task group 4). So no default is applied there,
+  and a manifest value passes unchecked. Each case prints one warning.
+- **The tables are the host's.** Collation and character classes follow the
+  host's macOS version, not a closure. That is consistent with `libSystem`,
   which is the host's too, but it isn't reproducible across hosts.
+- **The provider's value isn't checked.** A provider that sets a locale its
+  environment doesn't define still gets it.
 
 ## MariaDB's installer cannot look up the host name in a macOS sandbox
 

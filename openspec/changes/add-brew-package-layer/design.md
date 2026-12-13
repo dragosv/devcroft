@@ -226,16 +226,12 @@ trust it.
   and initializes `var/mysql`. mysql's initializer and every Linux row are
   unmeasured.
 - **Host locale tables (macOS):** bottles link the host's `libSystem`, whose
-  `setlocale` reads `/usr/share/locale`. A sandbox with a brew prefix gets
-  that directory read-only, with origin `brew:system-data`. The grant names
-  `locale` from the closed list agent recipes use for `system_data`, so no
-  path enters the policy from anywhere else, and a sandbox without a brew
-  prefix doesn't get it. The tables are host data, so they follow the host's
-  macOS version: this is part of the layer's non-reproducibility, not a
-  guarantee. `LANG` isn't set for the user. Measured 2026-12-13 on macOS
-  15.8.3: `en_US.UTF-8` and `ro_RO.UTF-8` take effect, and writes are
-  denied. Linux gets its locales from glibc's `locale-archive` (7.4)
-  instead.
+  `setlocale` reads `/usr/share/locale`. A brew-specific grant
+  (`brew:system-data`) was superseded by `add-session-locale`. That change
+  grants the directory to every macOS sandbox with origin `env:locale`, and
+  gives sessions a checked default `LANG=C.UTF-8`. The tables are host data,
+  so they follow the host's macOS version. Linux gets its locales from
+  glibc's `locale-archive` (7.4) instead.
 - **Window:** between link and verification, unverified binaries are on
   `PATH` for a moment. Under the accident-protection threat model that's
   acceptable and documented. A separate link step would need an upstream API.
