@@ -5,6 +5,10 @@ use super::recipe::{LoadedRecipe, RecipeSource, parse_recipe};
 
 const EMBEDDED_RECIPE_TEXTS: &[(&str, &str)] = &[
     (
+        "claude-code/2.1.332.toml",
+        include_str!("../../agents/recipes/claude-code/2.1.332.toml"),
+    ),
+    (
         "goose/1.62.0.toml",
         include_str!("../../agents/recipes/goose/1.62.0.toml"),
     ),

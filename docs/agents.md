@@ -234,8 +234,12 @@ agents, stopped the rest, and each is fixed:
   `tests/broker_claude.rs` supplies both. `devenv-claude-sample` exports
   the temp variable from its `enterShell`, but a Claude Code started from a
   provider closure gets no ICU data, so the sample still aborts on macOS
-  ([below](#macos)). A recipe-installed Claude Code gets both once the
-  Claude recipe (`add-claude-agent-recipe` 1.3) declares them.
+  ([below](#macos)). The `claude-code` recipe (2.1.332) declares both:
+  `system_data = ["icu"]` and `temp_env = ["CLAUDE_CODE_TMPDIR"]`, which the
+  keeper points at the session's `TMPDIR`. Through `agent run` from a user
+  copy of it, `claude -p` reached `api.anthropic.com` through the broker on
+  macOS (2026-12-13). The embedded recipe isn't qualified yet, so `up`
+  refuses it (`add-claude-agent-recipe`).
 
 Earlier, from the same measurement: devcroft's resolved shell is now `SHELL`
 and the last entry on `PATH`, since agents and npm look for `sh` by name.
@@ -328,8 +332,8 @@ before sending a request, for three causes:
   link alone (`filesystem.metadata` in `policy --render`); nothing under
   `/etc` is readable.
 - **ICU data** (Claude Code), not fixed for a closure's agent. See
-  [above](#what-devcroft-had-to-fix); a recipe's `system_data = ["icu"]`
-  grants it (`add-claude-agent-recipe` 1.3).
+  [above](#what-devcroft-had-to-fix); the `claude-code` recipe's
+  `system_data = ["icu"]` grants it.
 - **A literal `/tmp` path** (Claude Code), fixed in the sample:
   `devenv-claude-sample` exports `CLAUDE_CODE_TMPDIR="$TMPDIR"`. On
   2026-12-13 the session's `CLAUDE_CODE_TMPDIR` named its `TMPDIR`, and
