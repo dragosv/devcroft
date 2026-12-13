@@ -1906,3 +1906,41 @@ rendered as `host:macos-sdk (no-exec)`), setting `SDKROOT` and
   with `EPERM`.
 - Revisit if Conda distributes an open-source Apple SDK sysroot archive with a
   clean redistributable license under `conda-forge`.
+
+---
+
+### Deferred: WASM plugins that compute an agent recipe
+
+**Considered (2026-12-13), while `add-claude-agent-recipe` needed a variable
+set to the session's temp directory:** a WASM plugin per agent that decides
+its grants, hosts and launch variables at `up`, signed by devcroft.
+
+**Not taken now, because four properties fail when a plugin decides at run
+time:**
+
+- **Inspectable policy.** A recipe's request is readable before anything
+  runs (`system_data = ["icu"]` renders as `/usr/share/icu  agent:<recipe>`).
+  A reviewer of a plugin reads code, not the grants it will produce.
+- **`recipe_digest` is the agent's authority.** Recreation is not an upgrade
+  (`add-agent-packages`): the digest covers the resolved recipe. Output that
+  can differ by host, network or time would let one recipe version produce
+  two policies.
+- **The proto gate (`add-proto-provider` P2).** A plugin that derives what to
+  fetch at install time bounds *what* is accepted by checksum, not *where* it
+  connects or what it runs. The same holds for an agent plugin.
+- **A signature proves provenance, not the review.** It would also split the
+  trust path: user recipes, which pass the same validation as embedded ones
+  today, would need an unsigned or third-party-signed route, plus key
+  rotation and revocation.
+
+The need that prompted it fits a closed vocabulary: `system_data` names host
+data, `temp_env` names variables the keeper points at `TMPDIR`. Two cases
+don't justify a WASM runtime host-side.
+
+**Revisit when** several agents need things a closed list can't express.
+The shape that keeps the properties above is a plugin as a **pure function
+that emits a declarative recipe**: no host imports (no network, filesystem
+or clock), run when recipes are generated or at most once at `up`, its
+output validated like any recipe and recorded in `recipe_digest`, `Meta` and
+`policy --render`, and its signature covering the plugin's bytes. That is
+its own OpenSpec change.
