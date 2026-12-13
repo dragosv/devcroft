@@ -2,6 +2,7 @@
 
 - [ ] 1.1 Pin the standalone Claude Code CLI, private Node, adapter, paired SDK and platform payloads. Record URLs, checksums, component versions, libc, runtime dependencies, self-update controls, Linux-only `procfs = true` requirement (confirming `macos-arm64` is unaffected), `state_paths = [".claude", ".claude.json"]` and the `login` paths per target.
 - [ ] 1.2 Implement and test the script-free `node-tarball` and `npm-lock` layouts described in design.md. Refuse an unqualified install script, an unsafe entry or a missing or invalid integrity value. Verify a read-only installation initializes and runs a project task. If script-free layout fails, record the blocked combination before proposing a confined install as its own change.
+- [ ] 1.3 On `macos-arm64`, declare `system_data = ["icu"]` and set `CLAUDE_CODE_TMPDIR` to the sandbox's `TMPDIR` in the recipe's launch environment. Measured 2026-12-13 with claude-code 2.1.293 (`docs/agents.md`): without the first, Bun's `Intl.NumberFormat` throws `Failed to format a number`; without the second, `mkdir '/tmp/claude-<uid>'` fails with `EPERM`.
 
 ## 2. Qualify both entrypoints
 

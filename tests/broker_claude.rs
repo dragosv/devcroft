@@ -57,7 +57,16 @@ impl ProviderEntry for Row {
                 ("SSL_CERT_FILE".to_owned(), self.ca.display().to_string()),
             ]),
             unset: Vec::new(),
-            read_only_grants: vec!["/nix/store".to_owned()],
+            // `/usr/share/icu`: Claude Code is a Bun binary, and on macOS Bun
+            // links the system ICU (`libicucore`), whose data lives there.
+            // Without it `Intl.NumberFormat` throws `Failed to format a
+            // number` (measured with claude-code 2.1.293). An agent recipe
+            // names it as `system_data = ["icu"]`, as opencode's does.
+            read_only_grants: if cfg!(target_os = "macos") {
+                vec!["/nix/store".to_owned(), "/usr/share/icu".to_owned()]
+            } else {
+                vec!["/nix/store".to_owned()]
+            },
             activation_script: None,
             services: ServiceSupport::Unsupported,
             ran_activation_hook: false,
@@ -316,13 +325,18 @@ fn run_once(exe: &Path, claude: &Path, bash: &Path, isolated: bool) {
 
     let mut child = Command::new(exe)
         .current_dir(&project)
+        // Claude Code keeps its scratch in `/tmp/claude-<uid>` unless
+        // `CLAUDE_CODE_TMPDIR` names another directory, and a macOS sandbox
+        // has a private temp, not the host's `/tmp` (measured with
+        // claude-code 2.1.293: `EPERM ... mkdir '/tmp/claude-501'`). The
+        // sandbox's own `TMPDIR` is the place, and only the session knows it.
         .args([
             "exec",
             &name,
             "--",
-            "claude",
-            "-p",
-            "Reply with the word you are given.",
+            "bash",
+            "-c",
+            "CLAUDE_CODE_TMPDIR=\"$TMPDIR\" exec claude -p 'Reply with the word you are given.'",
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

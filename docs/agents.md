@@ -220,6 +220,20 @@ agents, stopped the rest, and each is fixed:
   `/proc/self/maps` and friends. A sandbox with a PID namespace of its own is
   granted `/proc` (`pid-namespace`); see
   [known-gaps.md](known-gaps.md) for a host that cannot give one.
+- **macOS: ICU data and `/tmp`.** Claude Code 2.1.293 needs two things a
+  macOS sandbox doesn't give it by default (measured 2026-12-13, macOS
+  15.8.3, nixpkgs `claude-code`):
+  - **ICU data.** On macOS, Bun links the system ICU, so `claude -p` throws
+    `Failed to format a number` without `/usr/share/icu`. That is the data
+    opencode's recipe names as `system_data = ["icu"]`.
+  - **A temp directory.** Claude Code writes `/tmp/claude-<uid>` unless
+    `CLAUDE_CODE_TMPDIR` names another directory. A macOS sandbox's temp is
+    private, so the `mkdir` fails with `EPERM`. Setting
+    `CLAUDE_CODE_TMPDIR="$TMPDIR"` in the session fixes it.
+
+  `tests/broker_claude.rs` supplies both. A Claude Code started from a
+  provider closure, such as `devenv-claude-sample`, gets neither until the
+  Claude recipe (`add-claude-agent-recipe` 1.3) declares them.
 
 Earlier, from the same measurement: devcroft's resolved shell is now `SHELL`
 and the last entry on `PATH`, since agents and npm look for `sh` by name.

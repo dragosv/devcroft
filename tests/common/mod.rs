@@ -643,15 +643,32 @@ const ROW_SHELL_ENV: &str = "DEVCROFT_TEST_ROW_SHELL";
 /// The shell this row uses by default: devcroft's own `examples/test-row-sh`,
 /// a one-line wrapper around the `brush` crate.
 ///
-/// Located relative to the running test binary rather than built here, so a
+/// Located beside the build's own artifacts rather than built here, so a
 /// fixture never shells out to cargo mid-suite. `cargo build --example
 /// test-row-sh` puts it there; the row reports itself unavailable, with that
 /// command, when it is missing.
 fn bundled_row_shell() -> Option<PathBuf> {
-    // .../target/<profile>/deps/<test binary>  ->  .../target/<profile>/examples/
-    let exe = std::env::current_exe().ok()?;
-    let candidate = exe.parent()?.parent()?.join("examples").join("test-row-sh");
+    let candidate = row_shell_path()?;
     candidate.is_file().then_some(candidate)
+}
+
+/// Where `cargo build --example test-row-sh` puts the row's shell:
+/// `<artifact dir>/examples/test-row-sh`.
+///
+/// **From `CARGO_BIN_EXE_devcroft`, not from the test binary.** This used to
+/// walk up from `current_exe()` (`target/<profile>/deps/<test>`). Newer cargo
+/// puts test binaries under the build directory
+/// (`target/<profile>/build/devcroft/<hash>/out/`), which made the walk land
+/// in the wrong directory, and every test row skipped as "not built" while
+/// the shell was there (measured 2026-12-13, cargo 1.100). The devcroft
+/// binary is always in the artifact directory, next to `examples/`.
+fn row_shell_path() -> Option<PathBuf> {
+    Some(
+        Path::new(env!("CARGO_BIN_EXE_devcroft"))
+            .parent()?
+            .join("examples")
+            .join("test-row-sh"),
+    )
 }
 
 /// The Nix-free row: a shell devcroft builds itself (`examples/test-row-sh`,

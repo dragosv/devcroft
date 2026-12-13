@@ -157,9 +157,13 @@ mod live_tests {
     use devcroft::test_support::up_with_provider;
     use std::collections::BTreeMap;
 
+    /// Beside the build's artifacts; see `common::row_shell_path` for why
+    /// not relative to the test binary.
     fn test_shell_bin() -> Option<PathBuf> {
-        let exe = std::env::current_exe().ok()?;
-        let candidate = exe.parent()?.parent()?.join("examples").join("test-row-sh");
+        let candidate = std::path::Path::new(env!("CARGO_BIN_EXE_devcroft"))
+            .parent()?
+            .join("examples")
+            .join("test-row-sh");
         candidate.is_file().then_some(candidate)
     }
 
