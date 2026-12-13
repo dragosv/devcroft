@@ -13,6 +13,15 @@ pub fn render(compiled: &CompiledPolicy) -> String {
     render_section(&mut out, "filesystem.allow", &compiled.filesystem_allow);
     render_section(&mut out, "filesystem.read", &compiled.filesystem_read);
     render_section(&mut out, "filesystem.deny", &compiled.filesystem_deny);
+    // A path's own metadata, so a path through it resolves; never what lies
+    // beneath it (`fix-macos-agent-baseline` D3). Rendered on both platforms, as
+    // `unix_socket.bind` is, so an empty one on Linux says so rather than
+    // leaving a reader to wonder.
+    render_section(
+        &mut out,
+        "filesystem.metadata",
+        &compiled.filesystem_metadata,
+    );
     if cfg!(target_os = "macos") {
         let parent = crate::runtime::local_temp::parent();
         write!(
@@ -389,6 +398,13 @@ pub fn render_materialization(policy: &CompiledPolicy, provider: &str) -> String
     for (title, values) in sections {
         render_section(&mut out, title, values);
     }
+    if !policy.filesystem_metadata.is_empty() {
+        render_section(
+            &mut out,
+            "materialization.filesystem.metadata",
+            &policy.filesystem_metadata,
+        );
+    }
     if let Some(own) = &policy.local_temp {
         writeln!(out, "materialization.filesystem.private_temp: except {own}").unwrap();
     }
@@ -530,6 +546,62 @@ mod tests {
             !allow.contains("/nix/store"),
             "never a write grant:\n{runtime}"
         );
+    }
+
+    /// The lines of one `name:` section, up to the next heading.
+    fn section<'a>(out: &'a str, name: &str) -> Vec<&'a str> {
+        let heading = format!("{name}:");
+        out.lines()
+            .skip_while(|l| *l != heading)
+            .skip(1)
+            .take_while(|l| l.starts_with("  "))
+            .collect()
+    }
+
+    /// `fix-macos-agent-baseline`: the metadata-only rule has a section of
+    /// its own, after `filesystem.deny`, on both platforms; on macOS it
+    /// lists the `/etc` link with origin `baseline` and no other section
+    /// lists `/etc` in either spelling. Neither platform's baseline renders
+    /// the ICU data.
+    #[test]
+    fn metadata_rules_render_in_their_own_section() {
+        let (manifest, _) = parse("[sandbox]\nname = \"m\"\n").unwrap();
+        let out = render(&compile(&manifest));
+        let deny = out.find("filesystem.deny:").unwrap();
+        let metadata = out.find("filesystem.metadata:").expect("section rendered");
+        assert!(deny < metadata, "{out}");
+        let rules = section(&out, "filesystem.metadata");
+        if cfg!(target_os = "macos") {
+            assert_eq!(rules, [format!("  {:<40} baseline", "/etc")], "{out}");
+            for other in ["filesystem.allow", "filesystem.read", "filesystem.deny"] {
+                assert!(
+                    !section(&out, other).iter().any(|l| l
+                        .split_whitespace()
+                        .next()
+                        .is_some_and(|p| p.ends_with("/etc"))),
+                    "{other}: {out}"
+                );
+            }
+        } else {
+            assert_eq!(rules, ["  (none)"], "{out}");
+        }
+        // The ICU data is named by whoever needs it, never by the baseline
+        // (D1, withdrawn).
+        assert!(!out.contains("/usr/share/icu"), "{out}");
+    }
+
+    /// An artifact written before the list existed reads back, as a policy
+    /// with no metadata rule, and renders whole.
+    #[test]
+    fn an_artifact_without_the_metadata_list_reads_and_renders() {
+        let (manifest, _) = parse("[sandbox]\nname = \"old\"\n").unwrap();
+        let mut json = serde_json::to_value(compile(&manifest)).unwrap();
+        json.as_object_mut().unwrap().remove("filesystem_metadata");
+        let old: CompiledPolicy = serde_json::from_value(json).expect("old artifact reads");
+        assert!(old.filesystem_metadata.is_empty());
+        let out = render(&old);
+        assert_eq!(section(&out, "filesystem.metadata"), ["  (none)"], "{out}");
+        assert!(old.to_capability_plan().filesystem_metadata.is_empty());
     }
 
     #[test]
@@ -744,12 +816,18 @@ mod tests {
             .chain(&plan.filesystem_read)
             .chain(&plan.filesystem_deny)
             .chain(&plan.filesystem_write_deny)
+            .chain(&plan.filesystem_metadata)
             .chain(&plan.unix_socket_bind)
             .chain(&plan.mach_lookup_deny)
             .chain(&plan.mach_lookup_allow)
         {
             assert!(text.contains(value.as_str()), "{value} missing:\n{text}");
         }
+        // The baseline's metadata rule is kept, like its other rules.
+        assert_eq!(
+            plan.filesystem_metadata.len(),
+            cfg!(target_os = "macos") as usize
+        );
         assert!(text.contains("127.0.0.1:4242"), "{text}");
         assert!(text.contains(&plan.signal_mode), "{text}");
         for (host, origin) in [

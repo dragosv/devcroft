@@ -1062,6 +1062,7 @@ fn bind_probe_main(args: &[String]) -> i32 {
         filesystem_write_deny: Vec::new(),
         local_temp: None,
         filesystem_write_except: Vec::new(),
+        filesystem_metadata: Vec::new(),
         network_block: true,
         network_ports: vec![port],
         network_loopback_any: false,

@@ -61,18 +61,27 @@ real `~/.claude` is not readable from inside.
 
 ## What it depends on
 
-Measured 2026-10-18, each of these stopped an agent before it was fixed:
+Each of these stopped an agent before it was fixed, measured on Linux on
+2026-10-18 and on macOS on 2026-12-06:
 
-- **A procfs of its own.** Claude Code is a Bun binary (the nixpkgs one
-  too: a native ELF with its interpreter pointed at the closure's glibc),
-  and Bun aborts within milliseconds without `/proc/self/maps` and
-  friends. devcroft grants `/proc` only when the sandbox has its own PID
-  namespace, so `policy --render` shows `/proc  pid-namespace` here. On a
-  host that cannot give it one (Docker without `--security-opt
-  systempaths=unconfined`, or macOS), `up` warns and the agent will not
-  start.
+- **A procfs of its own, on Linux.** Claude Code is a Bun binary (the
+  nixpkgs one too: a native ELF with its interpreter pointed at the
+  closure's glibc), and Bun aborts within milliseconds without
+  `/proc/self/maps` and friends. devcroft grants `/proc` only when the
+  sandbox has its own PID namespace, so `policy --render` shows
+  `/proc  pid-namespace` here. On a Linux host that cannot give it one
+  (Docker without `--security-opt systempaths=unconfined`), `up` warns and
+  the agent will not start. macOS has no procfs, and Bun doesn't look for
+  one there.
 - **A shell by name.** The agent and npm look for `sh` on `PATH` and in
   `SHELL`; devcroft supplies its resolved shell for both.
+- **Its temporary directory, on macOS.** Claude Code creates
+  `/tmp/claude-<uid>` by that fixed path. A macOS sandbox doesn't share the
+  host's `/tmp`, and devcroft's `/tmp` redirect library doesn't reach Bun's
+  `mkdir`, so the agent stopped with `EPERM: mkdir '/tmp/claude-501'`.
+  `devenv.nix` exports `CLAUDE_CODE_TMPDIR="$TMPDIR"` from `enterShell`,
+  which devcroft runs inside the sandbox, so the variable names the
+  sandbox's own temp directory and every session inherits it.
 - **CA certificates.** devenv's environment names no bundle at all, so
   devcroft grants the host's system one and sets `SSL_CERT_FILE` to it
   (`trust-store` in `policy --render`). Claude Code brings its own roots
@@ -80,6 +89,14 @@ Measured 2026-10-18, each of these stopped an agent before it was fixed:
 
 ## What is not covered
 
+- **On macOS the agent still aborts.** Bun formats numbers with the
+  system's ICU. devcroft's macOS baseline grants the library (`/usr/lib`)
+  but not its data (`/usr/share/icu`), so `claude -p` aborts with
+  `TypeError: Failed to format a number` (measured 2026-12-06). devcroft
+  grants that data only where something names it, as an agent recipe's
+  `system_data = ["icu"]`, and this sample's Claude Code comes from the
+  devenv closure, not a recipe. The temporary-directory fix above was
+  measured with the data granted for the test.
 - **Subscription login is unmeasured.** `claude` stores a login in
   `~/.claude/.credentials.json`, which here is the sandbox's own home, so a
   login made inside persists across `up` and is removed by `rm`. Whether

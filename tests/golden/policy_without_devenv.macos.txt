@@ -65,6 +65,12 @@ CompiledPolicy {
     local_temp: None,
     filesystem_write_deny: [],
     filesystem_write_except: [],
+    filesystem_metadata: [
+        AnnotatedValue {
+            value: "/etc",
+            origin: Baseline,
+        },
+    ],
     network_block: true,
     network_allow_domain: [
         AnnotatedValue {

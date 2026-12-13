@@ -63,13 +63,19 @@ const KEEPER_SYSTEM_READ: &[&str] = &[
     "/dev/urandom",
 ];
 
-/// macOS equivalent of [`KEEPER_SYSTEM_READ`]. Not live-verified against a
-/// running Seatbelt keeper the way the Linux list is (this repo's
-/// devcontainer is Linux-only) — derived from `nono profile groups
-/// system_read_macos --json`'s own path list, narrowed to what a
+/// macOS equivalent of [`KEEPER_SYSTEM_READ`]. Derived from `nono profile
+/// groups system_read_macos --json`'s own path list, narrowed to what a
 /// dynamically-linked binary and its runtime crypto need rather than the
-/// full 35-entry group. Revisit against a real macOS run before relying on
-/// it.
+/// full 35-entry group.
+///
+/// First run against real workloads on 2026-12-06 (macOS 15.8.3 arm64, the
+/// coding-agent matrix, `fix-macos-agent-baseline`): seven of eleven agents
+/// ran on this list. `/usr/lib` grants `libicucore` but not its data in
+/// `/usr/share/icu`, which a Bun binary such as Claude Code or opencode needs.
+/// That stays out of the baseline: whoever needs it names it, an agent recipe
+/// as `system_data = ["icu"]` and the Swift provider as its own grant. A
+/// missing file under `/etc` was the run's other macOS gap; it is a metadata
+/// rule, not a read grant (see [`KEEPER_SYSTEM_METADATA`]).
 #[cfg(target_os = "macos")]
 const KEEPER_SYSTEM_READ: &[&str] = &[
     "/usr/lib",
@@ -78,6 +84,32 @@ const KEEPER_SYSTEM_READ: &[&str] = &[
     "/var/db/dyld",
     "/dev/urandom",
 ];
+
+/// macOS only: paths whose own metadata a session may read, so a path
+/// through them resolves, and nothing beneath them (`fix-macos-agent-baseline`
+/// D2).
+///
+/// `/etc` is a symlink to `private/etc`, and Seatbelt checks reading the link
+/// as `file-read-metadata` on the link itself. Nothing granted it, so every
+/// path spelled `/etc/...` failed with `EPERM` before the lookup got as far
+/// as `/private/etc`, and an optional configuration file read as forbidden
+/// rather than missing: Codex stopped on `/etc/codex/requirements.toml` and
+/// Crush on `/etc/crush/crush.json`, neither of which exists. Measured with
+/// `sandbox-exec` under `(deny default)` on 2026-12-06: a missing name under
+/// a denied *directory* (`/private/etc`, `/Library`, `/opt`) already fails
+/// with `ENOENT`; under `/etc` it gave `EPERM` until this one link was
+/// granted, after which it gave `ENOENT` while `cat /etc/hosts`,
+/// `stat /etc/hosts` and `ls /etc` still gave `Operation not permitted`.
+/// Granting the subtree's metadata as well also fixed it, and exposed every
+/// file's size and times; the link alone is all the fix needs.
+///
+/// Linux needs none: the mount view has no such file, and the open fails
+/// with `ENOENT` there already.
+#[cfg(target_os = "macos")]
+const KEEPER_SYSTEM_METADATA: &[&str] = &["/etc"];
+
+#[cfg(not(target_os = "macos"))]
+const KEEPER_SYSTEM_METADATA: &[&str] = &[];
 
 /// Read+write baseline grants — separate from [`KEEPER_SYSTEM_READ`]
 /// because these actually need both, discovered the same way both times:
@@ -401,6 +433,17 @@ pub struct CompiledPolicy {
     /// grant: writable only where `filesystem_allow` says so.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub filesystem_write_except: Vec<AnnotatedValue>,
+    /// Paths whose own metadata a session may read, so a path through them
+    /// resolves: the path itself, never what lies beneath it, its contents
+    /// or a listing (`fix-macos-agent-baseline` D3). Not a read grant: exec
+    /// scoping and the Linux mount view never see it, and `why` keeps
+    /// answering from the grant lists. macOS only, from
+    /// `KEEPER_SYSTEM_METADATA`; empty on Linux, and rendered on both.
+    ///
+    /// Skipped when empty, and defaulted when absent, so an artifact from
+    /// before the list existed reads as a policy without one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filesystem_metadata: Vec<AnnotatedValue>,
     pub network_block: bool,
     pub network_allow_domain: Vec<AnnotatedValue>,
     /// Loopback TCP ports the sandbox may bind and connect on. Governed
@@ -606,6 +649,10 @@ pub fn compile(manifest: &Manifest) -> CompiledPolicy {
         unix_socket_bind: Vec::new(),
         filesystem_write_deny: Vec::new(),
         filesystem_write_except: Vec::new(),
+        filesystem_metadata: KEEPER_SYSTEM_METADATA
+            .iter()
+            .map(|p| AnnotatedValue::new(*p, Origin::Baseline))
+            .collect(),
         credentials_broker: Vec::new(),
         agent_launch_env: Vec::new(),
         mach_lookup_deny: Vec::new(),
@@ -1010,6 +1057,9 @@ impl CompiledPolicy {
             local_temp: None,
             filesystem_write_deny: Vec::new(),
             filesystem_write_except: Vec::new(),
+            // A baseline rule like the others kept here: an installer that
+            // probes an optional file under `/etc` gets `ENOENT` too.
+            filesystem_metadata: baseline(&self.filesystem_metadata),
             network_block: true,
             network_allow_domain,
             network_ports: Vec::new(),
@@ -1412,6 +1462,64 @@ mod tests {
 
     use super::*;
     use crate::config::parse;
+
+    /// `fix-macos-agent-baseline` D2 and D3: on macOS the `/etc` link is a
+    /// baseline metadata rule, never a read grant, and the baseline's read
+    /// list is the one it had, without the ICU data (D1, withdrawn); Linux
+    /// gets no metadata rule, and its read list is the one it had.
+    #[test]
+    fn the_macos_baseline_resolves_etc_and_the_read_lists_are_unchanged() {
+        let (manifest, _) = parse("[sandbox]\nname = \"b\"\n").unwrap();
+        let compiled = compile(&manifest);
+        let baseline_reads: Vec<&str> = compiled
+            .filesystem_read
+            .iter()
+            .filter(|a| a.origin == Origin::Baseline)
+            .map(|a| a.value.as_str())
+            .collect();
+        let is_etc = |a: &AnnotatedValue| a.value == "/etc" || a.value == "/private/etc";
+        assert!(
+            !compiled
+                .filesystem_allow
+                .iter()
+                .chain(&compiled.filesystem_read)
+                .any(is_etc),
+            "/etc is never a grant"
+        );
+        if cfg!(target_os = "macos") {
+            assert_eq!(
+                compiled.filesystem_metadata,
+                [AnnotatedValue::new("/etc", Origin::Baseline)]
+            );
+            assert_eq!(
+                baseline_reads,
+                [
+                    "/usr/lib",
+                    "/System/Library",
+                    "/private/var/db/dyld",
+                    "/var/db/dyld",
+                    "/dev/urandom",
+                ]
+            );
+        } else {
+            assert!(compiled.filesystem_metadata.is_empty());
+            assert_eq!(
+                baseline_reads,
+                [
+                    "/lib",
+                    "/lib64",
+                    "/lib/x86_64-linux-gnu",
+                    "/lib/aarch64-linux-gnu",
+                    "/usr/lib",
+                    "/usr/lib64",
+                    "/usr/lib/x86_64-linux-gnu",
+                    "/usr/lib/aarch64-linux-gnu",
+                    "/etc/ld.so.cache",
+                    "/dev/urandom",
+                ]
+            );
+        }
+    }
 
     #[test]
     fn minimal_manifest_grants_workspace_and_denies_all_credentials() {

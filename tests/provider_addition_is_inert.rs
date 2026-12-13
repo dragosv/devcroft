@@ -39,6 +39,10 @@
 //! compiled policy gained `base_runtime`, a reporting record `up` folds in
 //! and `compile` leaves `None`. One line in each golden; no rule moved, and
 //! `profile.json` omits the field when absent.
+//!
+//! **And once more, a baseline change** (`fix-macos-agent-baseline`): on
+//! macOS `/etc` fills the new `filesystem_metadata` list (six lines), and on
+//! Linux the list is empty (one line). No other rule moved.
 
 use devcroft::policy::compile;
 

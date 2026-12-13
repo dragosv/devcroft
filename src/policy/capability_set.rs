@@ -64,6 +64,11 @@ pub struct CapabilityPlan {
     /// See [`CompiledPolicy::filesystem_write_except`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub filesystem_write_except: Vec<String>,
+    /// See [`CompiledPolicy::filesystem_metadata`]. Skipped when empty, so a
+    /// Linux `profile.json` serializes as before, and defaulted, so one
+    /// written before the field existed still deserializes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filesystem_metadata: Vec<String>,
     pub network_block: bool,
     pub network_ports: Vec<u16>,
     /// See [`CompiledPolicy::network_loopback_any`]. Skipped when false, so
@@ -189,6 +194,11 @@ impl CompiledPolicy {
                 .collect(),
             filesystem_write_except: self
                 .filesystem_write_except
+                .iter()
+                .map(|a| a.value.clone())
+                .collect(),
+            filesystem_metadata: self
+                .filesystem_metadata
                 .iter()
                 .map(|a| a.value.clone())
                 .collect(),
@@ -493,6 +503,8 @@ impl CapabilityPlan {
         {
             caps = scope_exec_to_read_grants(caps, &self.filesystem_read_noexec, project_root)?;
             caps = grant_pty_slaves(caps)?;
+            // Before devcroft's own denials, so any of them still wins.
+            caps = allow_metadata(caps, &self.filesystem_metadata)?;
             caps = deny_writes(
                 caps,
                 &self.filesystem_write_deny,
@@ -748,6 +760,35 @@ fn scope_exec_to_read_grants(
 #[cfg(target_os = "macos")]
 fn grant_pty_slaves(caps: CapabilitySet) -> Result<CapabilitySet, CapabilitySetError> {
     Ok(caps.platform_rule("(allow file-read* file-write* (regex #\"^/dev/ttys[0-9]+$\"))")?)
+}
+
+/// macOS only: `filesystem_metadata`, one `file-read-metadata` rule per
+/// entry, on the path itself (`literal`), never its subtree
+/// (`fix-macos-agent-baseline` D3). For a symlink such as `/etc` that is
+/// what lets a path through it resolve: a missing name beneath then fails
+/// with `ENOENT` instead of `EPERM`, and what exists there stays as denied
+/// as before, contents, listing and attributes alike. Emitted before
+/// [`deny_writes`] and [`protect_local_temp`], so under Seatbelt's
+/// last-rule-wins evaluation a later denial still wins where they meet.
+/// Verbatim, not canonicalized: canonicalizing `/etc` would name
+/// `/private/etc`, the directory, and leave the link unresolvable.
+#[cfg(target_os = "macos")]
+fn allow_metadata(
+    mut caps: CapabilitySet,
+    paths: &[String],
+) -> Result<CapabilitySet, CapabilitySetError> {
+    for path in paths {
+        caps = caps.platform_rule(metadata_rule(path))?;
+    }
+    Ok(caps)
+}
+
+#[cfg(target_os = "macos")]
+fn metadata_rule(path: &str) -> String {
+    format!(
+        "(allow file-read-metadata (literal \"{}\"))",
+        seatbelt_escape(Path::new(path))
+    )
 }
 
 /// macOS only: `filesystem_write_deny`, after every grant, so it wins under
@@ -1006,6 +1047,52 @@ mod tests {
                 .position(|r| r == "(deny process-exec*)")
                 .is_some_and(|exec| exec < secd.unwrap()),
             "{rules:#?}"
+        );
+    }
+
+    /// `fix-macos-agent-baseline` D3: one metadata rule per entry, on the
+    /// path itself and escaped, after the grants and before devcroft's own
+    /// denials, so a denial that meets it still wins; and none of it reaches
+    /// exec scoping or the resolved grants the Linux mount view is built from.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn metadata_rules_precede_the_denials_and_grant_nothing_else() {
+        let (manifest, _) = crate::config::parse("[sandbox]\nname = \"m\"\n").unwrap();
+        let mut plan = crate::policy::compile(&manifest).to_capability_plan();
+        assert_eq!(plan.filesystem_metadata, ["/etc"]);
+        plan.filesystem_metadata.push("/odd\"dir".into());
+        plan.filesystem_write_deny = vec!["/p/.devcroft/m".into()];
+        let caps = plan
+            .to_capability_set(std::path::Path::new("/tmp"))
+            .unwrap();
+        let rules = caps.platform_rules();
+        let position = |r: &str| rules.iter().position(|x| x == r);
+        let etc = position("(allow file-read-metadata (literal \"/etc\"))");
+        let odd = position("(allow file-read-metadata (literal \"/odd\\\"dir\"))");
+        assert!(etc.is_some() && odd.is_some(), "{rules:#?}");
+        assert!(
+            !rules
+                .iter()
+                .any(|r| r.contains("subpath \"/etc") || r.contains("/private/etc")),
+            "the link only, never the tree: {rules:#?}"
+        );
+        let first_deny = rules
+            .iter()
+            .position(|r| r.starts_with("(deny file-"))
+            .expect("write and temp denials");
+        assert!(odd.unwrap() < first_deny, "{rules:#?}");
+        let exec = position("(deny process-exec*)").unwrap();
+        assert!(exec < etc.unwrap(), "{rules:#?}");
+        assert!(
+            !rules
+                .iter()
+                .any(|r| r.contains("process-exec") && r.contains("/etc")),
+            "{rules:#?}"
+        );
+        let grants = plan.resolved_grants(std::path::Path::new("/tmp")).unwrap();
+        assert!(
+            !grants.iter().any(|g| g.path.ends_with("etc")),
+            "{grants:#?}"
         );
     }
 

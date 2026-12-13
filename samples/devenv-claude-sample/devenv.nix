@@ -11,4 +11,14 @@
     pkgs.claude-code
     pkgs.git
   ];
+
+  # Claude Code creates `/tmp/claude-<uid>` by that fixed path. On macOS the
+  # host's /tmp isn't shared and devcroft's /tmp redirect doesn't reach
+  # Bun's mkdir, so the agent stopped there (measured 2026-12-06). devcroft
+  # runs this inside the sandbox, where TMPDIR is the sandbox's own, and
+  # every session inherits the result. Harmless on Linux, where TMPDIR is
+  # the sandbox's own too.
+  enterShell = ''
+    export CLAUDE_CODE_TMPDIR="$TMPDIR"
+  '';
 }
