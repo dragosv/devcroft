@@ -313,6 +313,7 @@ mod tests {
             cwd: "/".to_string(),
             env: BTreeMap::new(),
             unset_env: Vec::new(),
+            temp_env: Vec::new(),
             pty,
         }
     }

@@ -259,6 +259,7 @@ fn keeper_spawn(
             cwd: cwd.to_string_lossy().into_owned(),
             env,
             unset_env,
+            temp_env: Vec::new(),
             pty: pty.then_some(PtySize { rows: 24, cols: 80 }),
         }),
     )

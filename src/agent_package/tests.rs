@@ -840,3 +840,76 @@ fn system_data_is_a_closed_macos_only_list_that_changes_the_digest() {
     assert_eq!(err.layer(), "config", "{err}");
     assert!(err.to_string().contains("macOS-only"), "{err}");
 }
+
+/// `add-claude-agent-recipe` 1.3: `temp_env` names variables the keeper sets
+/// to the session's `TMPDIR`. Merged per platform, in the digest only when
+/// declared, and refused for a name devcroft owns or another table sets.
+#[test]
+fn temp_env_names_variables_and_changes_the_digest_only_when_declared() {
+    let base = minimal_valid_recipe_toml();
+    let user_src = RecipeSource::User("/tmp/temp-env-recipe.toml".into());
+    let with = |table: &str| {
+        base.replace(
+            "[auth.api-key.broker]",
+            &format!("{table}\n\n[auth.api-key.broker]"),
+        )
+    };
+
+    let mac_only = with("[requires.macos-arm64]\ntemp_env = [\"FIXTURE_TMPDIR\"]");
+    let loaded = parse_recipe(&mac_only, user_src.clone()).unwrap();
+    let mac = loaded.resolve("macos-arm64", None).unwrap();
+    assert_eq!(mac.requires.temp_env, vec!["FIXTURE_TMPDIR".to_owned()]);
+    let linux = loaded.resolve("linux-aarch64", None).unwrap();
+    assert!(linux.requires.temp_env.is_empty());
+
+    let plain = parse_recipe(base, user_src.clone())
+        .unwrap()
+        .resolve("macos-arm64", None)
+        .unwrap();
+    assert_ne!(mac.recipe_digest(), plain.recipe_digest());
+    assert_eq!(mac.object_id(), plain.object_id());
+    assert_eq!(
+        linux.recipe_digest(),
+        parse_recipe(base, user_src.clone())
+            .unwrap()
+            .resolve("linux-aarch64", None)
+            .unwrap()
+            .recipe_digest()
+    );
+
+    // Allowed in the top-level table too, and merged with a platform's.
+    let top = base.replace(
+        "runtime_env = [\"FIXTURE_RUNTIME\"]",
+        "runtime_env = [\"FIXTURE_RUNTIME\"]\ntemp_env = [\"FIXTURE_TOP\"]",
+    );
+    let both = top.replace(
+        "[auth.api-key.broker]",
+        "[requires.macos-arm64]\ntemp_env = [\"FIXTURE_TMPDIR\"]\n\n[auth.api-key.broker]",
+    );
+    let merged = parse_recipe(&both, user_src.clone())
+        .unwrap()
+        .resolve("macos-arm64", None)
+        .unwrap();
+    assert_eq!(merged.requires.temp_env, ["FIXTURE_TMPDIR", "FIXTURE_TOP"]);
+
+    // Names devcroft owns, invalid names, and names another table sets.
+    for bad in [
+        "TMPDIR",
+        "TMP",
+        "TEMP",
+        "PATH",
+        "HOME",
+        "XDG_CACHE_HOME",
+        "DYLD_INSERT_LIBRARIES",
+        "1BAD",
+        "FIXTURE_MODE",
+        "FIXTURE_RESERVED",
+        "FIXTURE_RUNTIME",
+        "FIXTURE_API_KEY",
+        "FIXTURE_BASE_URL",
+    ] {
+        let toml = with(&format!("[requires.macos-arm64]\ntemp_env = [\"{bad}\"]"));
+        let err = parse_recipe(&toml, user_src.clone()).unwrap_err();
+        assert_eq!(err.layer(), "config", "{bad}: {err}");
+    }
+}

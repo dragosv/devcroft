@@ -44,6 +44,8 @@ pub struct PtyExecRequest {
     pub cwd: String,
     pub env: BTreeMap<String, String>,
     pub unset_env: Vec<String>,
+    /// See [`SpawnRequest::temp_env`].
+    pub temp_env: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -90,6 +92,7 @@ pub fn exec(sandbox_name: &str, req: &ExecRequest) -> Result<i32, ExecError> {
         cwd: req.cwd.clone(),
         env: BTreeMap::new(),
         unset_env: Vec::new(),
+        temp_env: Vec::new(),
         pty: None,
     };
     let stream = connect_and_spawn(sandbox_name, &spawn_req)?;
@@ -154,6 +157,7 @@ pub fn shell(sandbox_name: &str, req: &ShellRequest) -> Result<i32, ExecError> {
         cwd: req.cwd.clone(),
         env: BTreeMap::new(),
         unset_env: Vec::new(),
+        temp_env: Vec::new(),
         pty: interactive.then_some(size),
     };
 
@@ -187,6 +191,7 @@ pub fn run_pty(sandbox_name: &str, req: &PtyExecRequest) -> Result<i32, ExecErro
         cwd: req.cwd.clone(),
         env: req.env.clone(),
         unset_env: req.unset_env.clone(),
+        temp_env: req.temp_env.clone(),
         pty: interactive.then_some(size),
     };
     let stream = connect_and_spawn(sandbox_name, &spawn_req)?;
@@ -640,6 +645,7 @@ mod tests {
                 cwd: "/".to_string(),
                 env: BTreeMap::new(),
                 unset_env: Vec::new(),
+                temp_env: Vec::new(),
                 pty: None,
             }),
         )

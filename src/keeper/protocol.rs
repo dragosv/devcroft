@@ -52,6 +52,12 @@ pub struct SpawnRequest {
     /// `reserved_env` and authorized `[agent] strip_runtime_env`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unset_env: Vec<String>,
+    /// Variables set to the session's own `TMPDIR` after `env` and
+    /// `unset_env` (`add-claude-agent-recipe` 1.3: a recipe's
+    /// `requires.temp_env`). Resolved here because only the keeper holds
+    /// the session's environment. Keeper protocol 3.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub temp_env: Vec<String>,
     /// `None` for a piped `exec`-style session; `Some` allocates a pty
     /// sized as given for a `shell`-style session.
     pub pty: Option<PtySize>,
@@ -259,6 +265,7 @@ mod tests {
             cwd: "/proj".to_string(),
             env: BTreeMap::from([("FOO".to_string(), "bar".to_string())]),
             unset_env: Vec::new(),
+            temp_env: Vec::new(),
             pty: Some(PtySize { rows: 24, cols: 80 }),
         };
         assert_eq!(roundtrip(Frame::Spawn(req.clone())), Frame::Spawn(req));

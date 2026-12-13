@@ -70,3 +70,35 @@ The recipe SHALL apply credential collision checks to every supported mode and m
 #### Scenario: Project already registers the hook
 - **WHEN** the project ran `devcroft init --agent claude-code` and the packaged recipe also manages the hook in the sandbox HOME
 - **THEN** a denied tool call is reported once, and the project's settings file is unchanged by `up`
+
+### Requirement: A recipe can point a variable at the session's temp directory
+A recipe MAY list, in `[requires]` or a `[requires.<platform>]` table,
+`temp_env`: names of variables the agent reads as its temporary directory.
+The keeper SHALL set each to the session's own `TMPDIR` when it starts the
+agent through `agent run`, after `[launch.env]` and the removals, so a recipe
+names the variable and devcroft decides its value. A name devcroft owns
+(`TMPDIR`, `TMP`, `TEMP`, `PATH`, `HOME`, `XDG_*`, `LD_*`, `DYLD_*`), an invalid
+name, or a name the recipe also sets in `[launch.env]`, `reserved_env`,
+`requires.runtime_env` or its credential names SHALL be refused at layer
+`config`. Like `[launch.env]`, the variables SHALL reach the agent's processes
+only. A recipe that declares none SHALL keep its recipe digest. `agent run`
+SHALL refuse a keeper too old to set them, naming `up [--name <n>] --recreate`,
+and SHALL NOT refuse an older keeper for a recipe that declares none.
+
+#### Scenario: Claude Code's temp directory on macOS
+- **WHEN** the Claude recipe, declaring `temp_env = ["CLAUDE_CODE_TMPDIR"]`
+  under `[requires.macos-arm64]`, is started by `agent run` on `macos-arm64`
+- **THEN** Claude Code creates its `claude-<uid>` directory under the
+  sandbox's `TMPDIR`, not `/tmp`
+- **AND** `devcroft exec -- env` doesn't list `CLAUDE_CODE_TMPDIR`
+
+#### Scenario: A name devcroft owns
+- **WHEN** a recipe declares `temp_env = ["TMPDIR"]` or `temp_env = ["PATH"]`
+- **THEN** the recipe is refused at layer `config`
+
+#### Scenario: An older keeper
+- **WHEN** a sandbox's running keeper predates `temp_env` and its recipe
+  declares one
+- **THEN** `agent run` fails at layer `config` naming `up --recreate`, before
+  connecting
+

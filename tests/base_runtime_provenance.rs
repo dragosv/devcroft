@@ -30,6 +30,7 @@ fn run_in_sandbox(paths: &StatePaths, shell: &str, cwd: &Path, script: &str) -> 
             cwd: cwd.to_string_lossy().into_owned(),
             env: BTreeMap::new(),
             unset_env: Vec::new(),
+            temp_env: Vec::new(),
             pty: None,
         }),
     )

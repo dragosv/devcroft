@@ -42,6 +42,9 @@ const PROJECT_SEARCH_PATH_VARS: &[&str] = &[
 /// Environment variable names and prefixes forbidden in `[launch.env]`.
 const LAUNCH_FORBIDDEN_EXACT: &[&str] = &["PATH", "HOME"];
 const LAUNCH_FORBIDDEN_PREFIXES: &[&str] = &["XDG_", "LD_", "DYLD_"];
+/// The sandbox's own temp variables, which devcroft sets: a recipe's
+/// `temp_env` copies `TMPDIR` into other names, never into these.
+const TEMP_VARS: &[&str] = &["TMPDIR", "TMP", "TEMP"];
 
 /// Where a recipe originated.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -270,6 +273,14 @@ pub struct RequiresDecl {
     /// grant with origin `agent:<recipe>`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub system_data: Vec<String>,
+    /// Variables the agent reads as its temporary directory, each set at
+    /// launch to the session's own `TMPDIR` by the keeper
+    /// (`add-claude-agent-recipe` 1.3). A recipe names the variable, never a
+    /// value: the sandbox's temp directory differs per sandbox on macOS, and
+    /// a tool that creates a fixed `/tmp/...` path outside the redirect
+    /// library (Claude Code, a Bun binary) needs it moved there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub temp_env: Vec<String>,
 }
 
 /// The closed list of host system data a recipe may name in
@@ -428,6 +439,8 @@ struct RawRequiresFields {
     commands: Vec<String>,
     #[serde(default)]
     system_data: Vec<String>,
+    #[serde(default)]
+    temp_env: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -832,6 +845,32 @@ pub fn parse_recipe(text: &str, source: RecipeSource) -> Result<LoadedRecipe, Ag
         }
     }
 
+    let temp_env_all: BTreeSet<&str> = requires
+        .temp_env
+        .iter()
+        .chain(requires_by_platform.values().flat_map(|r| &r.temp_env))
+        .map(String::as_str)
+        .collect();
+    for var in temp_env_all {
+        let clash = if raw.launch.env.contains_key(var) {
+            Some("launch.env")
+        } else if raw.reserved_env.iter().any(|r| r == var) {
+            Some("reserved_env")
+        } else if runtime_env_all.contains(var) {
+            Some("requires.runtime_env")
+        } else if broker_vars.iter().any(|b| b == var) {
+            Some("an auth broker variable")
+        } else {
+            None
+        };
+        if let Some(what) = clash {
+            return Err(cfg_err(
+                &source,
+                format!("requires temp_env `{var}` collides with {what}"),
+            ));
+        }
+    }
+
     Ok(LoadedRecipe {
         source,
         schema_version: raw.schema_version,
@@ -915,7 +954,7 @@ fn parse_requires(
     for (k, v) in table {
         if matches!(
             k.as_str(),
-            "runtime_env" | "procfs" | "loopback_any" | "commands" | "system_data"
+            "runtime_env" | "procfs" | "loopback_any" | "commands" | "system_data" | "temp_env"
         ) {
             top_table.insert(k.clone(), v.clone());
         } else if v.is_table() {
@@ -982,12 +1021,33 @@ fn validate_requires_fields(
             ));
         }
     }
+    for var in &raw.temp_env {
+        if !is_env_var_name(var) {
+            return Err(cfg_err(
+                source,
+                format!("{ctx}.temp_env entry {var:?} is not a valid environment variable name"),
+            ));
+        }
+        let upper = var.to_ascii_uppercase();
+        if LAUNCH_FORBIDDEN_EXACT.contains(&upper.as_str())
+            || LAUNCH_FORBIDDEN_PREFIXES
+                .iter()
+                .any(|pfx| upper.starts_with(pfx))
+            || TEMP_VARS.contains(&upper.as_str())
+        {
+            return Err(cfg_err(
+                source,
+                format!("{ctx}.temp_env may not name `{var}`"),
+            ));
+        }
+    }
     Ok(RequiresDecl {
         runtime_env: raw.runtime_env,
         procfs: raw.procfs,
         loopback_any: raw.loopback_any,
         commands: raw.commands,
         system_data: raw.system_data,
+        temp_env: raw.temp_env,
     })
 }
 
@@ -1200,10 +1260,16 @@ impl LoadedRecipe {
                     merged_req.system_data.push(name.clone());
                 }
             }
+            for var in &plat_req.temp_env {
+                if !merged_req.temp_env.contains(var) {
+                    merged_req.temp_env.push(var.clone());
+                }
+            }
         }
         merged_req.runtime_env.sort();
         merged_req.commands.sort();
         merged_req.system_data.sort();
+        merged_req.temp_env.sort();
 
         Ok(ResolvedRecipe {
             source: self.source.clone(),
@@ -1374,6 +1440,11 @@ impl ResolvedRecipe {
         if !self.requires.system_data.is_empty() {
             h.update(b"system_data");
             feed_str_slice(&mut h, &self.requires.system_data);
+        }
+        // The same: fed only when declared.
+        if !self.requires.temp_env.is_empty() {
+            h.update(b"temp_env");
+            feed_str_slice(&mut h, &self.requires.temp_env);
         }
 
         h.finalize().iter().map(|b| format!("{b:02x}")).collect()

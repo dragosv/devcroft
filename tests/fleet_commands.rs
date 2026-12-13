@@ -291,6 +291,7 @@ fn session(socket: &Path, cwd: &Path, script: &str) -> (Option<i32>, String) {
             cwd: cwd.to_string_lossy().into_owned(),
             env: Default::default(),
             unset_env: Vec::new(),
+            temp_env: Vec::new(),
             pty: None,
         }),
     )

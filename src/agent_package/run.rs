@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::config::UserConfig;
-use crate::lifecycle::{AgentMetaState, KEEPER_PROTOCOL_VERSION, RecordedAgent};
+use crate::lifecycle::{AgentMetaState, RecordedAgent, required_keeper_protocol};
 
 use super::AgentPackageError;
 use super::abi::HostPlatform;
@@ -113,7 +113,9 @@ pub fn plan_agent_run(
                         )));
                     }
                     if healthy {
-                        if meta.keeper_protocol_version < KEEPER_PROTOCOL_VERSION {
+                        if meta.keeper_protocol_version
+                            < required_keeper_protocol(&rec.resolved_recipe.requires.temp_env)
+                        {
                             let cmd = format_up_remedy(
                                 remedy_target.cwd,
                                 remedy_target.project_root,
@@ -122,7 +124,7 @@ pub fn plan_agent_run(
                                 &["--recreate"],
                             );
                             return Err(AgentPackageError::Config(format!(
-                                "sandbox `{}` is running an older keeper that does not support agent variable unsetting; recreate it with:\n  {cmd}",
+                                "sandbox `{}` is running an older keeper that does not support this agent's launch variables; recreate it with:\n  {cmd}",
                                 target.sandbox_name
                             )));
                         }

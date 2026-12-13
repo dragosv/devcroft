@@ -73,6 +73,7 @@ fn down_terminates_a_live_session_process_not_just_the_keeper() {
                 cwd: project_root.to_str().unwrap().to_string(),
                 env: BTreeMap::new(),
                 unset_env: Vec::new(),
+                temp_env: Vec::new(),
                 pty: None,
             }),
         )

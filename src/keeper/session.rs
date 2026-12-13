@@ -201,6 +201,22 @@ fn apply_session_args_and_env(cmd: &mut Command, req: &SpawnRequest) {
     for var in &req.unset_env {
         cmd.env_remove(var);
     }
+    if !req.temp_env.is_empty()
+        && let Some(tmpdir) = session_tmpdir(cmd)
+    {
+        for var in &req.temp_env {
+            cmd.env(var, &tmpdir);
+        }
+    }
+}
+
+/// The `TMPDIR` the session will see: the activation overlay's, where `up`
+/// put the sandbox's own temp directory, else the keeper's inherited one.
+fn session_tmpdir(cmd: &Command) -> Option<std::ffi::OsString> {
+    match cmd.get_envs().find(|(k, _)| *k == "TMPDIR") {
+        Some((_, value)) => value.map(ToOwned::to_owned),
+        None => std::env::var_os("TMPDIR"),
+    }
 }
 
 fn spawn_piped(req: &SpawnRequest) -> io::Result<SpawnedSession> {
@@ -376,6 +392,45 @@ mod tests {
         assert_eq!(got, Some(std::ffi::OsStr::new("/l")));
     }
 
+    /// `add-claude-agent-recipe` 1.3: each `temp_env` name gets the
+    /// session's `TMPDIR`, after `env`, so a request can't point it elsewhere
+    /// by also setting it; with no `temp_env`, nothing is added.
+    #[test]
+    fn temp_env_names_take_the_sessions_tmpdir() {
+        let req = |env: &[(&str, &str)], temp_env: &[&str]| SpawnRequest {
+            cmd: "true".into(),
+            args: Vec::new(),
+            cwd: "/".into(),
+            env: env
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect(),
+            unset_env: Vec::new(),
+            temp_env: temp_env.iter().map(|v| v.to_string()).collect(),
+            pty: None,
+        };
+        let env_of = |req: &SpawnRequest| {
+            let mut cmd = Command::new("true");
+            apply_session_args_and_env(&mut cmd, req);
+            cmd.get_envs()
+                .map(|(k, v)| {
+                    (
+                        k.to_string_lossy().into_owned(),
+                        v.map(|v| v.to_string_lossy().into_owned()),
+                    )
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let set = env_of(&req(
+            &[("TMPDIR", "/private/tmp/dc-1/abc"), ("AGENT_TMP", "/tmp")],
+            &["AGENT_TMP", "OTHER_TMP"],
+        ));
+        assert_eq!(set["AGENT_TMP"].as_deref(), Some("/private/tmp/dc-1/abc"));
+        assert_eq!(set["OTHER_TMP"].as_deref(), Some("/private/tmp/dc-1/abc"));
+        let none = env_of(&req(&[("TMPDIR", "/x")], &[]));
+        assert!(!none.contains_key("AGENT_TMP"), "{none:?}");
+    }
+
     #[test]
     fn a_missing_program_and_a_missing_directory_are_told_apart() {
         let req = |cmd: &str, cwd: &str| SpawnRequest {
@@ -384,6 +439,7 @@ mod tests {
             cwd: cwd.into(),
             env: Default::default(),
             unset_env: Vec::new(),
+            temp_env: Vec::new(),
             pty: None,
         };
         let program = spawn(&req("devcroft-no-such-program", "/")).err().unwrap();
@@ -409,6 +465,7 @@ mod tests {
             cwd: "/".to_string(),
             env: BTreeMap::new(),
             unset_env: Vec::new(),
+            temp_env: Vec::new(),
             pty,
         }
     }

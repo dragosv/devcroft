@@ -82,6 +82,7 @@ fn status_logs_and_ps_reflect_a_real_running_keeper() {
                 cwd: project_root.to_str().unwrap().to_string(),
                 env: BTreeMap::new(),
                 unset_env: Vec::new(),
+                temp_env: Vec::new(),
                 pty: None,
             }),
         )

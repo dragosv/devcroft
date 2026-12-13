@@ -295,6 +295,7 @@ fn run_one_in_keeper(
             cwd: project_root.to_string_lossy().into_owned(),
             env: BTreeMap::new(),
             unset_env: Vec::new(),
+            temp_env: Vec::new(),
             pty: None,
         })
         .map_err(|e| HookError::Failed {

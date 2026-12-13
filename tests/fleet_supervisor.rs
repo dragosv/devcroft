@@ -161,6 +161,7 @@ fn session(socket: &Path, cwd: &Path, script: &str) -> (Option<i32>, String) {
             cwd: cwd.to_string_lossy().into_owned(),
             env: Default::default(),
             unset_env: Vec::new(),
+            temp_env: Vec::new(),
             pty: None,
         }),
     )
@@ -432,6 +433,7 @@ fn an_oom_killed_agent_is_retired_with_the_reason() {
             cwd: WORKSPACE.into(),
             env: Default::default(),
             unset_env: Vec::new(),
+            temp_env: Vec::new(),
             pty: None,
         }),
     )

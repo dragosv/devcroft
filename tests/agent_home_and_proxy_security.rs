@@ -240,6 +240,7 @@ fn exec_shell_cmd(sandbox_name: &str, shell: &str, project: &Path, script: &str)
             cwd: project.to_string_lossy().into_owned(),
             env: BTreeMap::new(),
             unset_env: Vec::new(),
+            temp_env: Vec::new(),
             pty: None,
         }),
     )

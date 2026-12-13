@@ -846,6 +846,7 @@ min_os = "{os_ver}"
                 cwd: project.to_string_lossy().into_owned(),
                 env: BTreeMap::new(),
                 unset_env: Vec::new(),
+                temp_env: Vec::new(),
             },
         )
         .expect("run_pty should launch agent inside live sandbox");

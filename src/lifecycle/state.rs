@@ -376,8 +376,17 @@ pub(super) fn data_dir() -> io::Result<PathBuf> {
 }
 
 /// Protocol version supported by keepers started by this devcroft build
-/// (2 = supports `SpawnRequest.unset_env`, `add-agent-packages` Task 3.2).
-pub const KEEPER_PROTOCOL_VERSION: u32 = 2;
+/// (2 = supports `SpawnRequest.unset_env`, `add-agent-packages` Task 3.2;
+/// 3 = supports `SpawnRequest.temp_env`, `add-claude-agent-recipe` 1.3).
+pub const KEEPER_PROTOCOL_VERSION: u32 = 3;
+
+/// The oldest keeper protocol `agent run` accepts for a recipe: 3 when it
+/// declares `requires.temp_env`, which an older keeper would ignore, and 2
+/// otherwise, so a sandbox whose recipe doesn't need it isn't made to
+/// recreate after an upgrade.
+pub fn required_keeper_protocol(temp_env: &[String]) -> u32 {
+    if temp_env.is_empty() { 2 } else { 3 }
+}
 
 /// Recorded at `up`, alongside the compiled profile: what `status`/`ps`
 /// (task 4.3) need but can't ask the keeper for — the project root (the
@@ -579,7 +588,8 @@ pub struct Meta {
     /// sandbox's HOME mapped to its relative `state_paths`, retained until `rm`.
     #[serde(default)]
     pub mode1_recipes: std::collections::BTreeMap<String, Vec<String>>,
-    /// Protocol version supported by the running keeper (2 = supports `SpawnRequest.unset_env`).
+    /// Protocol version supported by the running keeper (2 = supports
+    /// `SpawnRequest.unset_env`, 3 = `SpawnRequest.temp_env`).
     #[serde(default)]
     pub keeper_protocol_version: u32,
     /// `requires.runtime_env` variables authorized via `[agent] strip_runtime_env` at `up`.
@@ -998,6 +1008,15 @@ fn terminate_and_wait_pid(pid: libc::pid_t, start_time: u64, grace: Duration) {
 
 #[cfg(test)]
 mod tests {
+    /// A recipe without `temp_env` runs on a protocol-2 keeper, so an
+    /// upgrade doesn't force its sandbox to recreate; one with it needs 3.
+    #[test]
+    fn only_a_temp_env_recipe_needs_keeper_protocol_three() {
+        assert_eq!(super::required_keeper_protocol(&[]), 2);
+        assert_eq!(super::required_keeper_protocol(&["X_TMP".into()]), 3);
+        const { assert!(super::KEEPER_PROTOCOL_VERSION >= 3) };
+    }
+
     /// A child that has exited but is not reaped keeps its pid and start
     /// time; it is still not the running process its pidfile names.
     #[cfg(any(target_os = "linux", target_os = "macos"))]

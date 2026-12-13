@@ -5406,6 +5406,7 @@ fn cli_agent_run(args: &[String]) -> i32 {
         cwd: sandbox_cwd.to_string_lossy().into_owned(),
         env: launch_env,
         unset_env,
+        temp_env: recorded.resolved_recipe.requires.temp_env.clone(),
     };
     match devcroft::exec::run_pty(&target.sandbox_name, &req) {
         Ok(code) => code,
@@ -7168,6 +7169,7 @@ fn start_services_if_requested(registry: Arc<Registry>, backend: Arc<dyn Session
         cwd: root.to_string_lossy().into_owned(),
         env: std::collections::BTreeMap::new(),
         unset_env: Vec::new(),
+        temp_env: Vec::new(),
         pty: None,
     };
 
