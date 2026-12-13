@@ -537,12 +537,13 @@ fn regular_files(root: &Path) -> Result<BTreeSet<PathBuf>, AgentPackageError> {
     Ok(out)
 }
 
-/// Replace the signature of every Mach-O the artifact `art` added under
-/// `stage` with devcroft's ad-hoc one (`add-agent-adhoc-resign` D2, D3): after
-/// its published digest verified, before the header check sees the bytes
-/// that will run. An artifact that yields no Mach-O, or a file the signer
-/// refuses, fails materialization; staging is removed and nothing is
-/// published.
+/// Replace the signature of every signable Mach-O image the artifact `art`
+/// added under `stage` with devcroft's ad-hoc one (`add-agent-adhoc-resign`
+/// D2, D3); an image already ad-hoc without the hardened runtime is kept as
+/// it is. Runs after the published digest verified, before the header check
+/// sees the bytes that will run. An artifact that yields no signable image,
+/// or a file the signer refuses, fails materialization; staging is removed
+/// and nothing is published.
 fn resign_artifact(
     art: &ArtifactDecl,
     stage: &Path,
@@ -552,7 +553,7 @@ fn resign_artifact(
     for path in regular_files(stage)?.difference(before) {
         let rel = path.strip_prefix(stage).unwrap_or(path);
         match crate::macho::adhoc::sign_file(path) {
-            Ok(Some(s)) => signed += s.slices,
+            Ok(Some(s)) => signed += s.slices + s.kept,
             Ok(None) => {}
             Err(e) => {
                 return Err(AgentPackageError::Provider(format!(
@@ -565,7 +566,8 @@ fn resign_artifact(
     }
     if signed == 0 {
         return Err(AgentPackageError::Provider(format!(
-            "artifact `{}` declares macos_signature = \"adhoc\" but yields no Mach-O to re-sign",
+            "artifact `{}` declares macos_signature = \"adhoc\" but yields no signable Mach-O \
+             image (an executable, dylib or bundle)",
             art.url
         )));
     }

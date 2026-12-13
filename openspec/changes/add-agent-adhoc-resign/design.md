@@ -67,9 +67,13 @@ how much is lost today.
 **D2. Declared per artifact, macOS only.** A recipe artifact for a macOS
 platform MAY set `macos_signature = "adhoc"`. Absent, the artifact is
 published as downloaded. Declared on a Linux artifact, or with another value,
-the recipe is refused at layer `config`. Every Mach-O file the artifact
-yields is re-signed: the single binary, or each Mach-O member of an archive.
-A declared artifact that yields no Mach-O fails materialization.
+the recipe is refused at layer `config`. Every signable Mach-O image the
+artifact yields (`MH_EXECUTE`, `MH_DYLIB`, `MH_DYLINKER`, `MH_BUNDLE`) is
+re-signed: the single binary, or each such member of an archive. Object files
+and other Mach-O types are left alone. An image already signed ad-hoc without
+`CS_RUNTIME` and without a CMS blob (what the linker writes for a dylib) is
+kept byte for byte: the redirect already reaches it. A declared artifact that
+yields neither a re-signed nor a kept image fails materialization.
 Alternatives: re-sign every agent's Mach-O by default (silent change to
 vendor bytes, rejected); a global user setting (it isn't the user's per-agent
 knowledge, and the record couldn't qualify it).
@@ -91,7 +95,13 @@ the signature's offset; special slots hash the blobs written. It goes in the
 `LC_CODE_SIGNATURE` region the old signature occupied, padded with zeros;
 `datasize` keeps the region's size, as `codesign` does when it reserves room,
 so the load commands don't change. A file whose new signature wouldn't fit
-is refused, not grown. The output is a pure function of the input bytes:
+is refused, not grown, and so is one the in-place rewrite would misdescribe:
+an unsigned image, a signature that doesn't end the slice (bytes after it
+would be outside the code slots), and an executable without `__TEXT` (no
+exec segment to record). Each slice of a fat file is signed on its own, but
+`verify_object_headers` still refuses a universal agent artifact, so for
+agents the signer only sees thin files. The output is a pure function of
+the input bytes:
 same input, same output. The signer lives in `src/macho/` beside the brew
 applet's re-hasher, which the spike already became.
 Found while implementing: the page size is the old signature's, not 4096.
@@ -112,19 +122,42 @@ declaration, so `object_id` and `recipe_digest` change when it is declared
 and don't when it isn't (existing objects keep their ids). The object's
 receipt digest covers the re-signed content, as it already covers whatever is
 published. The qualification record keeps `artifact_digest` (published) and
-gains `object_digest` for an artifact that was re-signed; a row without it
-can't qualify a re-signing recipe. This amends `add-agent-packages`'
-qualification-record requirement, by an explicit task.
+gains `object_digest`, the receipt of the whole re-signed object (one per row,
+so per platform object, not per artifact), when any artifact of the recipe on
+that platform declares the field; a row without it can't qualify a
+re-signing recipe. A digest that is only present proves nothing, so `up`
+binds it: for an embedded recipe that re-signs, after materializing it reads
+the object's receipt and refuses at layer `config`, before teardown, unless
+it equals the `object_digest` of a qualified row for that recipe, version,
+platform, launch path and auth mode. A changed signer then fails loudly
+instead of running bytes nobody measured. User recipes aren't gated by the
+record, as before. This amends `add-agent-packages`' qualification-record
+requirement, by an explicit task. Binding `artifact_digest` to the recipe's
+own declared SHA-256 is the existing record's concern, outside this change.
 
 **D6. Said where it's decided.** `agent list` marks such a recipe
-`re-signed (ad-hoc)` on that platform. `up` prints one line when it publishes
-or uses a re-signed object: what was re-signed, that the vendor's signature
-and the hardened runtime were removed, and why. `docs/threat-model.md` names
-what the agent process loses (the hardened runtime's protection against code
-injection by other processes of the same user, and library validation) and
-that the policy is unchanged. `docs/known-gaps.md` gets the measurement and
-what a vendor Keychain item does now: keyed to the vendor's team, it no
-longer matches the agent, so a host login can't leak into the sandbox.
+`re-signed (ad-hoc)` on that platform, on any host, since a recipe lists
+every platform it pins. One line names the recipe, says that the vendor's
+signature and the hardened runtime were removed, and why. `up` prints it
+next to the egress lines, after its checks (the digest binding of D5
+included) have passed, and also when the sandbox is already up; a failed
+`up` doesn't print it. `agent install` prints it when it publishes the
+object, and `agent run` when it materializes the object again.
+`docs/threat-model.md` names what the agent process loses: the hardened
+runtime's protection against code injection by other processes of the same
+user, and library validation for a vendor binary that still had it (Claude
+Code 2.1.332 already carried `disable-library-validation`, so it loses only
+the former). On macOS every sandbox runs as the host user, so that "same
+user" includes other sandboxes' workloads; a per-sandbox user (Mode 2, a
+design) would narrow it. The policy is unchanged. `docs/known-gaps.md` gets
+the measurement and what is observed of the Keychain: in the sandbox Claude
+Code ran `/bin/sh -c security find-generic-password … "Claude Code-credentials"`,
+and `security` isn't in the sandbox, so the lookup failed before any Keychain
+call. That a vendor item, keyed to the vendor's team, no longer matches the
+re-signed agent, and whether a direct Keychain call would raise a GUI prompt,
+are inferred, not measured.
+`--file-only` doesn't change this: it governs the project environment, not
+agent objects, and a re-signing recipe is materialized the same way under it.
 
 ## Risks / Trade-offs
 
@@ -155,4 +188,6 @@ the old object id returns.
   measured agent (Claude Code's `automation.apple-events` or
   `device.audio-input`)? Answered by running each declared recipe.
 - Is a fat binary with both slices needed, or only `arm64` for `macos-arm64`?
-  The first recipe is thin.
+  The first recipe is thin, and agent artifacts stay thin until
+  `verify_object_headers` accepts a universal binary; the signer already
+  handles fat files.

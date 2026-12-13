@@ -9,8 +9,14 @@
 //! is replaced, after its published digest has been verified, so devcroft's
 //! redirect library reaches the agent and what it starts.
 //!
-//! What is written, for each slice that can run (an executable, a dylib,
-//! the dynamic linker or a bundle):
+//! A slice that is already ad-hoc without the hardened runtime and carries
+//! no CMS blob (what `ld64` and `lld` write for a dylib or a native addon) is
+//! left as it is: dyld already honours `DYLD_*` for it, it has no team to
+//! drop, and a linker signature's region is sized for one CodeDirectory, so
+//! the signature below wouldn't fit in it.
+//!
+//! What is written, for every other slice that can run (an executable, a
+//! dylib, the dynamic linker or a bundle):
 //!
 //! - an embedded-signature SuperBlob with exactly two blobs: one SHA-256
 //!   CodeDirectory (version `0x20400`, flags `CS_ADHOC` only, so no
@@ -26,8 +32,10 @@
 //! - the old Info.plist slot hash, when the old SHA-256 directory had one: it
 //!   hashes a section this step doesn't change.
 //!
-//! The new signature goes inside the old one's `LC_CODE_SIGNATURE` region,
-//! padded with zeros; the load commands are untouched, so `datasize` keeps
+//! The old signature must end the slice, as `codesign` and the linkers
+//! place it, and an executable must have a `__TEXT` segment; anything else is
+//! refused. The new signature goes inside the old one's `LC_CODE_SIGNATURE`
+//! region, padded with zeros; the load commands are untouched, so `datasize` keeps
 //! the region's size, as `codesign` does when it reserves room. A file whose
 //! new signature wouldn't fit is refused, never grown. The output is a pure
 //! function of the input bytes.
@@ -39,8 +47,9 @@ use sha2::{Digest, Sha256};
 
 use super::{
     CS_ADHOC, CSMAGIC_CODEDIRECTORY, CSMAGIC_EMBEDDED_SIGNATURE, CSSLOT_ALTERNATE_CODEDIRECTORIES,
-    CSSLOT_ALTERNATE_CODEDIRECTORY_LIMIT, CSSLOT_CODEDIRECTORY, LC_CODE_SIGNATURE, MH_MAGIC,
-    MH_MAGIC_64, SIGNED_FILETYPES, be32, is_macho, le32, le64, slices, write_back,
+    CSSLOT_ALTERNATE_CODEDIRECTORY_LIMIT, CSSLOT_CODEDIRECTORY, CSSLOT_SIGNATURESLOT,
+    LC_CODE_SIGNATURE, MH_MAGIC, MH_MAGIC_64, SIGNED_FILETYPES, be32, is_macho, le32, le64, slices,
+    write_back,
 };
 
 const LC_SEGMENT_64: u32 = 0x19;
@@ -53,6 +62,7 @@ const CSMAGIC_REQUIREMENTS: u32 = 0xfade_0c01;
 const CSSLOT_REQUIREMENTS: u32 = 2;
 const CS_HASHTYPE_SHA256: u8 = 2;
 const CS_EXECSEG_MAIN_BINARY: u64 = 0x1;
+const CS_RUNTIME: u32 = 0x1_0000;
 const CD_VERSION: u32 = 0x2_0400;
 /// The CodeDirectory header up to and including `execSegFlags` (version
 /// `0x20400`).
@@ -77,6 +87,9 @@ pub struct Signed {
     /// Slices of a file type that is never signed (an object file), left
     /// as they were.
     pub skipped: usize,
+    /// Slices already ad-hoc without the hardened runtime, left as they
+    /// were.
+    pub kept: usize,
     /// The identifier carried over, from the first slice re-signed.
     pub identifier: String,
 }
@@ -106,7 +119,8 @@ pub fn sign(data: &mut [u8]) -> Result<Signed, String> {
 }
 
 /// Re-sign the file at `path` in place: `Ok(None)` if it isn't a Mach-O,
-/// so the caller can walk a tree and count what it signed.
+/// so the caller can walk a tree and count what it signed. Nothing is
+/// written when no slice was re-signed.
 ///
 /// # Errors
 ///
@@ -117,12 +131,18 @@ pub fn sign_file(path: &std::path::Path) -> Result<Option<Signed>, String> {
         return Ok(None);
     }
     let signed = sign(&mut data)?;
-    write_back(path, &data)?;
+    if signed.slices > 0 {
+        write_back(path, &data)?;
+    }
     Ok(Some(signed))
 }
 
 /// The parts of the old signature the new one keeps.
 struct Old {
+    /// The primary CodeDirectory's flags.
+    flags: u32,
+    /// Whether a non-empty CMS blob (a certificate signature) is present.
+    cms: bool,
     identifier: Vec<u8>,
     page_shift: u8,
     info_slot: [u8; HASH_SIZE],
@@ -146,7 +166,7 @@ fn sign_thin(d: &mut [u8], out: &mut Signed) -> Result<(), String> {
         .ok_or("load commands extend past the file")?;
     let mut at = MACH_HEADER_64;
     let mut region = None;
-    let mut text = (0u64, 0u64);
+    let mut text = None;
     for _ in 0..ncmds {
         if at + 8 > cmds_end {
             return Err("load commands overrun sizeofcmds".into());
@@ -164,7 +184,7 @@ fn sign_thin(d: &mut [u8], out: &mut Signed) -> Result<(), String> {
                 region = Some((le32(d, at + 8)? as usize, le32(d, at + 12)? as usize));
             }
             LC_SEGMENT_64 if size >= SEGMENT_COMMAND_64 && d[at + 8..at + 24] == TEXT_SEGMENT => {
-                text = (le64(d, at + 40)?, le64(d, at + 48)?);
+                text = Some((le64(d, at + 40)?, le64(d, at + 48)?));
             }
             _ => {}
         }
@@ -178,7 +198,23 @@ fn sign_thin(d: &mut [u8], out: &mut Signed) -> Result<(), String> {
     if sig_off < cmds_end {
         return Err("signature overlaps the load commands".into());
     }
+    if sig_end != d.len() {
+        return Err(format!(
+            "signature region ends at {sig_end:#x}, not at the end of the slice ({:#x}): \
+             data after the signature would be left unsigned",
+            d.len()
+        ));
+    }
     let old = read_old(&d[sig_off..sig_end])?;
+    if old.flags & CS_ADHOC != 0 && old.flags & CS_RUNTIME == 0 && !old.cms {
+        out.kept += 1;
+        return Ok(());
+    }
+    let text = match (text, filetype) {
+        (Some(t), _) => t,
+        (None, MH_EXECUTE) => return Err("executable without a __TEXT segment".into()),
+        (None, _) => (0, 0),
+    };
 
     let page = 1usize << old.page_shift;
     let n_code = sig_off.div_ceil(page);
@@ -269,10 +305,15 @@ fn read_old(sig: &[u8]) -> Result<Old, String> {
         return Err(format!("signature index of {count} blobs is malformed"));
     }
     let mut primary = None;
+    let mut cms = false;
     let mut info_slot = [0u8; HASH_SIZE];
     for i in 0..count {
         let ty = be32(sig, 12 + i * 8)?;
         let off = be32(sig, 16 + i * 8)? as usize;
+        if ty == CSSLOT_SIGNATURESLOT {
+            cms |= be32(sig, off.saturating_add(4))? > 8;
+            continue;
+        }
         let is_cd = ty == CSSLOT_CODEDIRECTORY
             || (CSSLOT_ALTERNATE_CODEDIRECTORIES..CSSLOT_ALTERNATE_CODEDIRECTORY_LIMIT)
                 .contains(&ty);
@@ -312,6 +353,8 @@ fn read_old(sig: &[u8]) -> Result<Old, String> {
         ));
     }
     Ok(Old {
+        flags: be32(&cd, 12)?,
+        cms,
         identifier,
         page_shift,
         info_slot,
@@ -337,8 +380,6 @@ mod tests {
     use super::super::tests::{fat, synth};
     use super::super::{CS_LINKER_SIGNED, Mode, process};
     use super::*;
-
-    const CS_RUNTIME: u32 = 0x1_0000;
 
     /// Grow the signature region of a thin `synth` file by `extra` bytes, as
     /// `codesign` reserves room.
@@ -389,22 +430,50 @@ mod tests {
     }
 
     #[test]
-    fn ad_hoc_and_linker_signed_inputs_are_re_signed_when_they_have_room() {
+    fn ad_hoc_and_linker_signed_inputs_without_the_runtime_are_kept() {
         for flags in [CS_ADHOC, CS_ADHOC | CS_LINKER_SIGNED] {
-            let mut d = with_room(synth(3 * 4096, flags, &[2], None), 256);
-            sign(&mut d).unwrap();
-            assert_eq!(describe(&d).0, CS_ADHOC, "{flags:#x}");
-            assert_eq!(process(&mut d, Mode::Check).unwrap().stale_slots, 0);
+            let mut d = synth(3 * 4096, flags, &[2], None);
+            let before = d.clone();
+            let signed = sign(&mut d).unwrap();
+            assert_eq!((signed.slices, signed.kept), (0, 1), "{flags:#x}");
+            assert_eq!(d, before, "{flags:#x}: never rewritten");
         }
     }
 
     #[test]
+    fn an_ad_hoc_hardened_file_with_room_is_re_signed() {
+        // `codesign -s - -o runtime` reserves room; the runtime flag goes.
+        let mut d = with_room(synth(3 * 4096, CS_ADHOC | CS_RUNTIME, &[2], None), 256);
+        assert_eq!(sign(&mut d).unwrap().slices, 1);
+        assert_eq!(describe(&d).0, CS_ADHOC);
+        assert_eq!(process(&mut d, Mode::Check).unwrap().stale_slots, 0);
+    }
+
+    #[test]
     fn a_signature_that_would_not_fit_is_refused() {
-        // A linker signature is exactly one directory: the requirements and
-        // special slots don't fit in its region.
-        let mut d = synth(3 * 4096, CS_ADHOC | CS_LINKER_SIGNED, &[2], None);
+        // A hardened signature with one directory and no CMS blob leaves no
+        // room for the requirements and special slots.
+        let mut d = synth(3 * 4096, CS_ADHOC | CS_RUNTIME, &[2], None);
         let e = sign(&mut d).unwrap_err();
         assert!(e.contains("doesn't fit"), "{e}");
+    }
+
+    #[test]
+    fn a_signature_that_does_not_end_the_slice_is_refused() {
+        let mut d = vendor(2 * 4096);
+        d.extend_from_slice(&[0u8; 64]);
+        let e = sign(&mut d).unwrap_err();
+        assert!(e.contains("not at the end"), "{e}");
+    }
+
+    #[test]
+    fn an_executable_without_text_is_refused_and_a_dylib_is_not() {
+        let mut d = vendor(2 * 4096);
+        d[16..20].copy_from_slice(&1u32.to_le_bytes()); // only LC_CODE_SIGNATURE
+        let e = sign(&mut d.clone()).unwrap_err();
+        assert!(e.contains("__TEXT"), "{e}");
+        d[12..16].copy_from_slice(&6u32.to_le_bytes()); // MH_DYLIB
+        assert_eq!(sign(&mut d).unwrap().slices, 1);
     }
 
     #[test]

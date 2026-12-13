@@ -21,7 +21,7 @@ use devcroft::agent_package::abi::HostPlatform;
 use devcroft::agent_package::catalog::Catalog;
 use devcroft::agent_package::extract::ExtractLimits;
 use devcroft::agent_package::fetch::FetchLimits;
-use devcroft::agent_package::recipe::{CpuArch, LinuxLibc, RecipeSource, parse_recipe};
+use devcroft::agent_package::recipe::{CpuArch, LinuxLibc, OsVersion, RecipeSource, parse_recipe};
 use devcroft::agent_package::store::{AgentStore, MaterializeOptions};
 
 fn scratch(tag: &str) -> PathBuf {
@@ -724,8 +724,8 @@ fn cli_agent_list_help_and_wrong_side_enforcement() {
 /// A hardened, certificate-signed-looking arm64/x86_64 executable that
 /// passes the header check: `LC_BUILD_VERSION` (minos 13.0) and an
 /// `LC_CODE_SIGNATURE` region holding a `CS_RUNTIME` CodeDirectory and a CMS
-/// blob, as a vendor's signature has (`add-agent-adhoc-resign` 3.2).
-#[cfg(target_os = "macos")]
+/// blob, as a vendor's signature has (`add-agent-adhoc-resign` 3.2), and a
+/// `__TEXT` segment.
 fn hardened_vendor_macho(host: &HostPlatform) -> Vec<u8> {
     let cputype = match host.arch {
         CpuArch::Aarch64 => object::macho::CPU_TYPE_ARM64,
@@ -737,8 +737,8 @@ fn hardened_vendor_macho(host: &HostPlatform) -> Vec<u8> {
     le(&mut b, 0, 0xFEED_FACF);
     le(&mut b, 4, cputype);
     le(&mut b, 12, 2); // MH_EXECUTE
-    le(&mut b, 16, 2); // ncmds
-    le(&mut b, 20, 24 + 16); // sizeofcmds
+    le(&mut b, 16, 3); // ncmds
+    le(&mut b, 20, 24 + 16 + 72); // sizeofcmds
     le(&mut b, 32, object::macho::LC_BUILD_VERSION);
     le(&mut b, 36, 24);
     le(&mut b, 40, 1); // platform macOS
@@ -748,7 +748,11 @@ fn hardened_vendor_macho(host: &HostPlatform) -> Vec<u8> {
     le(&mut b, 60, 16);
     le(&mut b, 64, code_limit as u32);
     le(&mut b, 68, region as u32);
-    for (i, byte) in b.iter_mut().enumerate().skip(72) {
+    le(&mut b, 72, 0x19); // LC_SEGMENT_64 __TEXT over the code
+    le(&mut b, 76, 72);
+    b[80..86].copy_from_slice(b"__TEXT");
+    b[120..128].copy_from_slice(&(code_limit as u64).to_le_bytes()); // filesize
+    for (i, byte) in b.iter_mut().enumerate().skip(144) {
         *byte = (i % 241) as u8;
     }
     let be = |v: &mut Vec<u8>, x: u32| v.extend_from_slice(&x.to_be_bytes());
@@ -790,13 +794,18 @@ fn hardened_vendor_macho(host: &HostPlatform) -> Vec<u8> {
 /// `add-agent-adhoc-resign` 3.2: a declared artifact's Mach-O is re-signed
 /// ad-hoc before publishing, reproducibly; a digest mismatch refuses before
 /// anything is re-signed; an artifact with no Mach-O fails; an undeclared
-/// artifact is published as downloaded.
-#[cfg(target_os = "macos")]
+/// artifact is published as downloaded. Nothing here runs the binary, so it
+/// runs on any host, materializing for a synthetic `macos-arm64` one.
 #[test]
 fn a_declared_macos_artifact_is_re_signed_ad_hoc_reproducibly_after_verification() {
     let dir = scratch("adhoc");
     let tls = tls_fixture();
-    let host = HostPlatform::current().unwrap();
+    let host = HostPlatform {
+        platform_id: "macos-arm64".to_owned(),
+        arch: CpuArch::Aarch64,
+        os_version: OsVersion::parse("15.0").unwrap(),
+        linux_libc: None,
+    };
     let vendor = hardened_vendor_macho(&host);
     let agent_tgz = build_single_tar_gz(b"bin/agent", &vendor);
     let script_tgz = build_single_tar_gz(b"bin/agent", b"#!/bin/sh\necho agent\n");
@@ -892,7 +901,7 @@ fn a_declared_macos_artifact_is_re_signed_ad_hoc_reproducibly_after_verification
         .err()
         .unwrap();
     assert_eq!(err.layer(), "provider", "{err}");
-    assert!(err.to_string().contains("no Mach-O"), "{err}");
+    assert!(err.to_string().contains("no signable Mach-O"), "{err}");
     assert_eq!(published(&store), 0);
     let _ = std::fs::remove_dir_all(dir);
 }

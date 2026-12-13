@@ -677,8 +677,30 @@ fn prepare_agent_before_lock(
         .map_err(map_agent_pkg_err)?;
     crate::agent_package::verify_agent_executable_grants(&mat.content_dir, resolved_recipe)
         .map_err(map_agent_pkg_err)?;
-    if let Some(line) = resolved_recipe.resign_disclosure() {
-        eprintln!("devcroft: note: {line}");
+    // A qualified row names the bytes it measured: for a re-signed object,
+    // the store receipt must be the row's `object_digest`
+    // (`add-agent-adhoc-resign` D5), checked before any teardown.
+    if rec.source == crate::agent_package::recipe::RecipeSource::Embedded.display_label()
+        && resolved_recipe.resigns()
+    {
+        let receipt = mat.object_dir.join(crate::provider::artifacts::RECEIPT);
+        let digest = std::fs::read_to_string(&receipt).map_err(|e| {
+            UpError::Provider(ProviderError::ResolutionFailed(format!(
+                "{}: {e}",
+                receipt.display()
+            )))
+        })?;
+        crate::agent_qualification::QualificationRecord::embedded()
+            .map_err(|e| UpError::Config(format!("reading qualification record: {e}")))?
+            .check_object_digest(
+                &rec.recipe,
+                &rec.resolved_version,
+                &resolved_recipe.platform,
+                crate::agent_qualification::LaunchPath::AgentRun,
+                &rec.auth_mode,
+                &format!("sha256:{}", digest.trim()),
+            )
+            .map_err(UpError::Config)?;
     }
     if agent_opts.flags.drop_auth_state
         && let Some(tr) = &sel_outcome.auth_transition
@@ -707,6 +729,19 @@ fn prepare_agent_before_lock(
         user_strip_runtime_env: user_strip.to_vec(),
         removed_cred_vars,
     })
+}
+
+/// The one line `up` prints for an agent whose object is re-signed
+/// (`add-agent-adhoc-resign` D6), once the start can no longer fail on a
+/// check, beside the agent's egress line and on the same stream.
+fn print_resign_disclosure(p: &PreparedAgent) {
+    if let Some(line) = p
+        .materialized
+        .as_ref()
+        .and_then(|m| m.resolved.resign_disclosure())
+    {
+        println!("devcroft: note: {line}");
+    }
 }
 
 fn preflight(
@@ -878,6 +913,9 @@ fn up_locked(
                         rec.recipe,
                         p.active_hosts.join(", ")
                     );
+                }
+                if let Some(p) = prepared {
+                    print_resign_disclosure(p);
                 }
                 return Ok(UpOutcome::AlreadyUp);
             }
@@ -1201,6 +1239,7 @@ fn up_locked(
                 p.active_hosts.join(", ")
             );
         }
+        print_resign_disclosure(p);
         let active_recipe = match &p.next_state {
             state::AgentMetaState::Selected(rec) => Some(rec.recipe.as_str()),
             _ => None,

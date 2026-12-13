@@ -389,3 +389,52 @@ fn a_re_signing_recipe_needs_object_digest_on_its_row() {
     let err = QualificationRecord::parse(&bad).unwrap_err().to_string();
     assert!(err.contains("object_digest"), "{err}");
 }
+
+/// `add-agent-adhoc-resign` D5: for a re-signing embedded recipe, `up`
+/// accepts the materialized object only when its store receipt is the
+/// qualified row's `object_digest`.
+#[test]
+fn the_re_signed_object_must_be_the_one_the_row_measured() {
+    let measured = format!("sha256:{}", "ab".repeat(32));
+    let other = format!("sha256:{}", "cd".repeat(32));
+    let mut row = sample_row(passing_mandatory_probes());
+    row.recipe = "claude-code".to_owned();
+    row.recipe_version = "2.1.332".to_owned();
+    row.object_digest = Some(measured.clone());
+    let record = QualificationRecord {
+        schema_version: SCHEMA_VERSION,
+        rows: vec![row],
+    };
+    let check = |observed: &str| {
+        record.check_object_digest(
+            "claude-code",
+            "2.1.332",
+            "macos-arm64",
+            LaunchPath::AgentRun,
+            "api-key",
+            observed,
+        )
+    };
+    assert!(check(&measured).is_ok());
+    let err = check(&other).unwrap_err();
+    assert!(err.contains(&other) && err.contains(&measured), "{err}");
+
+    // An unqualified row records nothing that counts.
+    let mut unqualified = record.clone();
+    unqualified.rows[0]
+        .probes
+        .get_mut("osc7501-transport")
+        .unwrap()
+        .status = ProbeStatus::Skipped;
+    let err = unqualified
+        .check_object_digest(
+            "claude-code",
+            "2.1.332",
+            "macos-arm64",
+            LaunchPath::AgentRun,
+            "api-key",
+            &measured,
+        )
+        .unwrap_err();
+    assert!(err.contains("none recorded"), "{err}");
+}

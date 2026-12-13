@@ -1405,21 +1405,24 @@ impl LoadedRecipe {
 }
 
 impl ResolvedRecipe {
+    /// Whether any artifact of this platform declares `macos_signature`, so
+    /// the published object is re-signed (`add-agent-adhoc-resign`).
+    pub fn resigns(&self) -> bool {
+        self.artifacts.iter().any(|a| a.macos_signature.is_some())
+    }
+
     /// The one line `up` prints when the agent's object is re-signed
     /// (`add-agent-adhoc-resign` D6), or `None` when it is published as
     /// downloaded.
     pub fn resign_disclosure(&self) -> Option<String> {
-        self.artifacts
-            .iter()
-            .any(|a| a.macos_signature.is_some())
-            .then(|| {
-                format!(
-                    "agent `{}` {} runs re-signed ad-hoc on {}: after its published SHA-256 \
+        self.resigns().then(|| {
+            format!(
+                "agent `{}` {} runs re-signed ad-hoc on {}: after its published SHA-256 \
                      verified, devcroft removed the vendor's signature and the hardened runtime \
                      so the exec redirect loads into it (recipe `macos_signature`)",
-                    self.name, self.version, self.platform
-                )
-            })
+                self.name, self.version, self.platform
+            )
+        })
     }
 
     /// Content-addressed 64-hex object ID identifying the installed package bytes

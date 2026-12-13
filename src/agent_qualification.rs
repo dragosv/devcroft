@@ -406,6 +406,48 @@ impl QualificationRecord {
         ))
     }
 
+    /// For an embedded recipe that re-signs its artifact: checks that a
+    /// qualified row for this key records `object_digest` equal to
+    /// `observed`, the store receipt of the object just materialized
+    /// (`add-agent-adhoc-resign` D5). A row qualifies the bytes it measured,
+    /// so a re-signed object that differs from them (a signer change, a stale
+    /// row) is refused.
+    pub fn check_object_digest(
+        &self,
+        recipe: &str,
+        version: &str,
+        platform: &str,
+        launch_path: LaunchPath,
+        auth_mode: &str,
+        observed: &str,
+    ) -> Result<(), String> {
+        let recorded: Vec<&str> = self
+            .rows
+            .iter()
+            .filter(|row| {
+                row.recipe == recipe
+                    && row.recipe_version == version
+                    && row.platform == platform
+                    && row.launch_path == launch_path
+                    && row.auth_mode == auth_mode
+                    && matches!(row.evaluate(), RowVerdict::Qualified)
+            })
+            .filter_map(|row| row.object_digest.as_deref())
+            .collect();
+        if recorded.contains(&observed) {
+            return Ok(());
+        }
+        Err(format!(
+            "embedded recipe `{recipe}` {version} on {platform}: the re-signed object's digest \
+             {observed} is not the one its qualification row measured ({})",
+            if recorded.is_empty() {
+                "none recorded".to_owned()
+            } else {
+                recorded.join(", ")
+            }
+        ))
+    }
+
     /// Validates the record for CI/release gating, returning all human-readable
     /// violations if any row fails structural checks.
     pub fn validate_for_release(&self) -> Result<(), Vec<String>> {

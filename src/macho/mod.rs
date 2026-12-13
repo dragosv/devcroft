@@ -387,14 +387,16 @@ mod tests {
         hash_types: &[u8],
         cms: Option<usize>,
     ) -> Vec<u8> {
-        let header = 32 + 16; // mach_header_64 + LC_CODE_SIGNATURE
+        // mach_header_64, LC_CODE_SIGNATURE at 32, then a `__TEXT`
+        // LC_SEGMENT_64 at 48 covering the code.
+        let header = 32 + 16 + 72;
         let code_limit = header.max(code_len).next_multiple_of(16);
         let mut out = vec![0u8; code_limit];
         out[0..4].copy_from_slice(&MH_MAGIC_64.to_le_bytes());
         out[4..8].copy_from_slice(&0x0100_000cu32.to_le_bytes()); // arm64
         out[12..16].copy_from_slice(&2u32.to_le_bytes()); // MH_EXECUTE
-        out[16..20].copy_from_slice(&1u32.to_le_bytes()); // ncmds
-        out[20..24].copy_from_slice(&16u32.to_le_bytes()); // sizeofcmds
+        out[16..20].copy_from_slice(&2u32.to_le_bytes()); // ncmds
+        out[20..24].copy_from_slice(&88u32.to_le_bytes()); // sizeofcmds
         for (i, b) in out.iter_mut().enumerate().skip(header) {
             *b = (i % 251) as u8;
         }
@@ -416,6 +418,10 @@ mod tests {
                 .map(|&t| 88 + 2 + n_code * size_of(t))
                 .sum::<usize>()
             + cms.map_or(0, |n| 8 + n);
+        out[48..52].copy_from_slice(&0x19u32.to_le_bytes()); // LC_SEGMENT_64
+        out[52..56].copy_from_slice(&72u32.to_le_bytes());
+        out[56..62].copy_from_slice(b"__TEXT");
+        out[96..104].copy_from_slice(&(code_limit as u64).to_le_bytes()); // filesize
         out[32..36].copy_from_slice(&LC_CODE_SIGNATURE.to_le_bytes());
         out[36..40].copy_from_slice(&16u32.to_le_bytes());
         out[40..44].copy_from_slice(&(code_limit as u32).to_le_bytes());

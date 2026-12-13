@@ -530,22 +530,31 @@ stopped at `Invalid API key`. It doesn't check its own signature or team, and
 a prompt needs neither `automation.apple-events` nor `device.audio-input`.
 `add-agent-adhoc-resign` re-signs such an agent after its published digest
 verifies. A recipe artifact declares it with `macos_signature = "adhoc"`;
-`agent list` marks the recipe and `up` prints one line saying so. In a
+`agent list` marks the recipe, and `up`, `agent install` and `agent run`
+print one line saying so. For an embedded recipe, `up` also refuses an object
+whose digest isn't the one its qualification row measured. In a
 sandbox (2026-12-13, `agent run`), a literal `/bin/sh -c` that Claude Code
 starts directly ran the sandbox's shell when re-signed, and failed with
 `EPERM` on the vendor's signature ([agents.md](agents.md)). Three
 consequences:
 
-- The agent no longer carries its vendor's team. A Keychain item the vendor's
-  binary created on the host is keyed to that team, so it doesn't match the
-  re-signed agent: a host login can't leak into the sandbox through it, and
-  the agent can't reuse it either. Sign in inside the sandbox, or use the
-  broker.
+- The agent no longer carries its vendor's team. Observed: in the sandbox,
+  Claude Code 2.1.332 looks its login up through
+  `/bin/sh -c security find-generic-password … "Claude Code-credentials"`,
+  and `security` isn't in the sandbox, so the lookup fails before any
+  Keychain call. Inferred, not measured: a Keychain item the vendor's binary
+  created on the host is keyed to that team, so it wouldn't match the
+  re-signed agent if it asked directly, and whether macOS would then show a
+  prompt is unknown. Sign in inside the sandbox, or use the broker.
 - An agent that checks its own signature or team at start can't declare the
   field: its recipe's measurement runs it, and a refusal there keeps the field
   out. Claude Code 2.1.332 doesn't check.
 - The hardened runtime's protections inside the agent process are gone
-  ([threat-model.md](threat-model.md)). The policy is unchanged.
+  ([threat-model.md](threat-model.md)): protection against code injection by
+  the same user's processes, and library validation where the vendor binary
+  still had it (Claude Code 2.1.332 carried `disable-library-validation`
+  already). On macOS every sandbox runs as the host user. The policy is
+  unchanged.
 
 Two further limits:
 

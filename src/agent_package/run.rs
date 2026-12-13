@@ -186,6 +186,9 @@ pub fn ensure_recorded_materialized(
         recorded.recipe, recorded.resolved_version
     );
     let mat = store.materialize(recorded.resolved_recipe.clone(), opts)?;
+    if let Some(line) = recorded.resolved_recipe.resign_disclosure() {
+        eprintln!("devcroft: note: {line}");
+    }
     let dir = mat.content_dir.clone();
     Ok((dir, Some(mat)))
 }

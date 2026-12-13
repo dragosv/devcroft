@@ -98,8 +98,14 @@ with an ad-hoc one without the hardened runtime. The policy doesn't change:
 Seatbelt decides what the agent may read, write, execute and reach, exactly as
 before. What the agent process loses is the hardened runtime's own
 protections: against code injection by other processes of the same user, and
-library validation. Those defend the agent from other code on the host, not
-the host from the agent, and an agent built by nixpkgs never had them. The
+library validation where the vendor binary still had it. Claude Code 2.1.332
+already carried `disable-library-validation`, so for it only the first goes;
+another recipe that declares the field may lose both. Those defend the agent
+from other code on the host, not the host from the agent, and an agent built
+by nixpkgs never had them. On macOS every sandbox's processes run as the host
+user, so "the same user" includes another sandbox's workload; how much such
+a process could do to the agent through its own Seatbelt profile isn't
+measured. A per-sandbox user (Mode 2) is a design, not shipped. The
 vendor's identity goes too: integrity rests on the published digest, checked
 before anything is modified, and the re-signed bytes are reproducible.
 

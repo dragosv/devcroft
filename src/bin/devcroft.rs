@@ -5625,6 +5625,17 @@ fn cli_agent_install(args: &[String]) -> i32 {
                 "installed {} {} [{}] object={}",
                 pin.recipe, pin.version, pin.source, pin.object_id
             );
+            // The object just published may be re-signed
+            // (`add-agent-adhoc-resign` D6): say so, as `up` does.
+            let platform = devcroft::agent_qualification::QualificationRecord::current_platform();
+            if let Some(line) = devcroft::agent_package::Catalog::load()
+                .ok()
+                .and_then(|c| c.find(&pin.recipe, Some(&pin.version)).ok().cloned())
+                .and_then(|r| r.resolve(platform, None).ok())
+                .and_then(|r| r.resign_disclosure())
+            {
+                println!("devcroft: note: {line}");
+            }
             0
         }
         Err(e) => {

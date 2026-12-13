@@ -25,3 +25,12 @@
 - [x] 5.1 `docs/threat-model.md`: what the agent process loses and that the policy is unchanged. `docs/known-gaps.md`: the measurement, the vendor Keychain consequence, and that an agent which checks its own signature can't declare the field. `docs/agents.md`: note the re-signed recipe. `add-claude-agent-recipe` 1.1: point its hardened-runtime note here.
 - [x] 5.2 Run `cargo fmt --all -- --check`, `cargo clippy --locked -- -D warnings` (also `--all-targets --features test-support`), `RUSTDOCFLAGS='-D warnings' cargo doc --locked --no-deps`, `cargo test --locked --test cli_help_and_version` and `DEVCROFT_TEST_PROVIDER=test cargo test --locked --features test-support --no-fail-fast -- --nocapture` on macOS. Report every skip and that Linux didn't run.
 - [x] 5.3 `openspec validate add-agent-adhoc-resign --type change --strict`.
+
+## 6. Review follow-ups
+
+- [x] 6.1 Keep an image already signed ad-hoc without `CS_RUNTIME` and without a CMS blob (a linker-signed dylib) instead of refusing it; count kept images toward "the artifact yields a signable image". Test a mixed archive.
+- [x] 6.2 Refuse a signature that doesn't end its slice and an executable without `__TEXT`; test both, and a dylib without `__TEXT` signs.
+- [x] 6.3 Bind `object_digest` in `up`: for an embedded re-signing recipe, compare the materialized object's receipt with the qualified rows' `object_digest` and refuse at layer `config` before teardown (design D5). Test a matching and a different digest.
+- [x] 6.4 Print the disclosure after `up`'s checks, also when already up, and from `agent install` and `agent run` re-materialization (design D6).
+- [x] 6.5 Spec, proposal and design: signable images instead of "every Mach-O", no thin-and-fat promise for agents, `object_digest` per platform object, the Keychain consequence as inferred, the threat nuance (library validation already off for Claude Code, one host user on macOS, Mode 2 a design), `--file-only` unaffected. Docs updated to match.
+- [x] 6.6 Run the store test on every host with a synthetic macOS platform instead of gating it on macOS.
