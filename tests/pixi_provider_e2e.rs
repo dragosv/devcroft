@@ -336,6 +336,31 @@ fn locked_restore_activation_boundaries_sharing_and_reclamation() {
     // The last `rm` removes it, with its lock file.
     let o = devcroft(&b.0, &["rm", "--yes"]);
     assert!(o.status.success(), "{}", text(&o));
+    // **Unless a sandbox outside this test uses it too.** The object is keyed
+    // on the recipe, and this test's recipe is the pixi sample's, so any
+    // sandbox on the host made from that sample shares it, and keeping it is
+    // then the behavior under test, not a failure (measured 2026-12-13: three
+    // probe sandboxes held it, and this assertion failed with "survived its
+    // last reference"). The interrupted-install check below forges a file
+    // inside the object, so it must not run on one that others use: it would
+    // break their environment.
+    let others: Vec<String> = devcroft::lifecycle::list_recorded_sandboxes()
+        .unwrap()
+        .into_iter()
+        .filter(|(_, meta)| meta.pixi_object_id.as_deref() == Some(id.as_str()))
+        .map(|(name, _)| name)
+        .collect();
+    if !others.is_empty() {
+        assert!(
+            store().join(&id).join("complete.sha256").is_file(),
+            "object {id} was removed while {others:?} still use it"
+        );
+        eprintln!(
+            "skipping: the last-reference removal and the interrupted-install check, \
+             because sandbox(es) {others:?} outside this test use object {id}"
+        );
+        return;
+    }
     assert!(
         !store().join(&id).exists(),
         "object {id} survived its last reference"
