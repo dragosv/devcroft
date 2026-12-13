@@ -726,12 +726,23 @@ the service outlives the session until `opencode service stop`, and on macOS
 one declared port opens every port to listening on the host's shared loopback.
 So the opencode recipe stays unqualified on `macos-arm64`.
 
+## On macOS, the system's locale data isn't readable in a sandbox
+
+`/usr/share/locale` is granted by no rule (`devcroft why --path
+/usr/share/locale/en_US.UTF-8/LC_CTYPE --op read` says `DENIED`), and a
+session starts with `LANG` empty. A program that asks for a locale other
+than `C` doesn't get it. `initdb --locale=en_US.UTF-8` refuses it as an
+invalid locale name. Measured 2026-12-13, macOS 15.8.3, postgresql@17 17.12
+from a Homebrew bottle. Granting the directory read-only is an open
+decision: it is host data, not part of any closure.
+
 ## MariaDB's installer cannot look up the host name in a macOS sandbox
 
 `mariadb-install-db` stops: `Neither host '<name>.local' nor 'localhost' could
 be looked up`, from its `resolveip`. With `--force` it installs, and the
 server and a client run (measured 2026-11-26, MariaDB 11.4.12 from nixpkgs).
-Not yet attributed.
+Not yet attributed. The `brew` applet passes `--force` on macOS when it
+initializes mariadb's data directory (measured 2026-12-13, mariadb 13.1.2).
 
 ## Literal temp paths on macOS depend on the redirect library
 
@@ -1555,10 +1566,12 @@ hyperfine, just and lazygit. With their dependencies, that's 121 bottles.
   found brought that to 56 (`docs/implementation-log.md`). python@3.13,
   ruby, go, redis, nmap and perl each ran afterwards. perl installed three
   times in a row once the hard-link fix was in.
-- **postgresql@17 is refused.** Its post-install step `init_data_dir` isn't
-  supported by zerobrew, so the install fails and is rolled back. That's
-  design D5's rule for every post-install failure other than
-  `ca-certificates`.
+- **postgresql@17 was refused** in this run: zerobrew doesn't support its
+  post-install step `init_data_dir`. Since 2026-12-13 the applet runs that
+  step itself (design D5). postgresql@17 now installs and `psql-17` runs,
+  but on macOS no data directory is created, because PostgreSQL can't run
+  in a macOS sandbox (see "PostgreSQL cannot start in a sandbox on macOS").
+  mariadb 13.1.2 installs and initializes its data directory.
 - **The Mach-O files in the 121 bottles:** 803 ad-hoc signed, 201
   linker-signed, 34 unsigned object files (`.o`, Go's `.syso`) and 97
   unsigned dSYM companions. A scan of the downloaded blobs found no

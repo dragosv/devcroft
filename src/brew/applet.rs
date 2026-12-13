@@ -201,9 +201,16 @@ fn lock(prefix: &Path) -> Result<std::fs::File, String> {
     Ok(file)
 }
 
+/// The session's `PATH`, as the applet received it, before
+/// [`private_tools`] replaced it. A post-install initializer the applet
+/// runs itself (`init_data_dir`) gets this one: it runs the formula's own
+/// scripts, which need the session's tools, never the signer (D4).
+static SESSION_PATH: std::sync::OnceLock<Option<OsString>> = std::sync::OnceLock::new();
+
 /// Point this process's `PATH` at the private tools directory. Called once,
 /// before any thread starts.
 fn private_tools(prefix: &Path) -> Result<(), String> {
+    SESSION_PATH.get_or_init(|| std::env::var_os("PATH"));
     let dir = crate::brew_prefix::zerobrew_root(prefix).join("tools");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -369,19 +376,33 @@ async fn install_locked(prefix: &Path, names: &[String]) -> i32 {
     // implement; the applet runs it after `execute` (D5). The formula's
     // other steps (`ld.so.conf`, `ldconfig`) stay with zerobrew.
     let mut glibc: Vec<(String, String, bool)> = Vec::new();
+    // `init_data_dir` (database servers) is another step zerobrew doesn't
+    // implement; the applet runs it after the install succeeds, and its
+    // failure never rolls the install back (D5).
+    let mut data_dirs: Vec<(String, String, DataDir)> = Vec::new();
     for item in &mut plan.items {
         if item.formula.name == "ca-certificates" {
             item.formula.post_install_steps.clear();
             ca_certificates = true;
         }
+        let version = item.formula.effective_version();
         let steps = &mut item.formula.post_install_steps;
         let before = steps.len();
         steps.retain(|s| s.action.kind() != GLIBC_STEP);
         if steps.len() != before {
             glibc.push((
                 item.install_name.clone(),
-                item.formula.effective_version(),
+                version.clone(),
                 item.formula.name != "glibc",
+            ));
+        }
+        let before = steps.len();
+        steps.retain(|s| s.action.kind() != DATA_DIR_STEP);
+        if steps.len() != before {
+            data_dirs.push((
+                item.install_name.clone(),
+                version,
+                DataDir::for_formula(&item.formula.name),
             ));
         }
     }
@@ -446,7 +467,195 @@ async fn install_locked(prefix: &Path, names: &[String]) -> i32 {
     for p in &planned {
         println!("brew: installed {} {}", p.name, p.version);
     }
+    for (name, version, data_dir) in &data_dirs {
+        let keg = inst.keg_path(name, version);
+        if let Some(why) = data_dir.blocked() {
+            eprintln!(
+                "brew: warning: {name}: {DATA_DIR_STEP} was not run: {why}; {name} stays installed with no data directory"
+            );
+            continue;
+        }
+        if let Err(why) = data_dir.initialize(prefix, &keg) {
+            let command = data_dir.command(prefix, &keg);
+            let remedy = if command.is_empty() {
+                String::new()
+            } else {
+                format!(", run `{}` to create one", command.join(" "))
+            };
+            eprintln!(
+                "brew: warning: {name}: {DATA_DIR_STEP}: {why}; {name} stays installed with no data directory{remedy}"
+            );
+        }
+    }
     0
+}
+
+/// The post-install step that initializes a database server's data
+/// directory.
+const DATA_DIR_STEP: &str = "init_data_dir";
+
+/// Which initializer `init_data_dir` runs, and where. zerobrew keeps only
+/// the type of a step it doesn't support, not its `using` and `path`, so the
+/// applet maps the formula to them. Every `init_data_dir` step in the formula
+/// API has one of these three shapes (measured 2026-12-12, 21 formulae):
+/// `postgresql*` initializes `var/<formula>` with `initdb`; `mysql*` and
+/// `percona-server*` initialize `var/mysql` with `mysqld --initialize-insecure`;
+/// `mariadb*` initializes `var/mysql` with `mysql_install_db`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DataDir {
+    Postgresql {
+        dir: String,
+    },
+    MysqlInitialize,
+    MariadbInstallDb,
+    /// A formula outside the measured shapes: nothing is run, and the
+    /// warning says so.
+    Unknown {
+        formula: String,
+    },
+}
+
+impl DataDir {
+    fn for_formula(formula: &str) -> Self {
+        if formula.starts_with("postgresql") {
+            Self::Postgresql {
+                dir: formula.to_owned(),
+            }
+        } else if formula.starts_with("mysql") || formula.starts_with("percona-server") {
+            Self::MysqlInitialize
+        } else if formula.starts_with("mariadb") {
+            Self::MariadbInstallDb
+        } else {
+            Self::Unknown {
+                formula: formula.to_owned(),
+            }
+        }
+    }
+
+    /// Why the initializer must not run on this host, if it must not.
+    /// PostgreSQL needs a System V shared memory segment, which a macOS
+    /// sandbox denies (`docs/known-gaps.md`): measured 2026-12-13 with
+    /// postgresql@17 17.12 on macOS 15.8.3, `initdb` failed at `shmget` and
+    /// left a 56-byte segment behind. macOS allows 32 of them system-wide
+    /// (`kern.sysv.shmmni`), so running it on every install would in the
+    /// end break PostgreSQL on the host as well.
+    fn blocked(&self) -> Option<&'static str> {
+        (cfg!(target_os = "macos") && matches!(self, Self::Postgresql { .. })).then_some(
+            "PostgreSQL needs System V shared memory, which a macOS sandbox denies (docs/known-gaps.md)",
+        )
+    }
+
+    /// The data directory, under the prefix's `var`.
+    fn path(&self, prefix: &Path) -> PathBuf {
+        let var = prefix.join("var");
+        match self {
+            Self::Postgresql { dir } => var.join(dir),
+            Self::MysqlInitialize | Self::MariadbInstallDb => var.join("mysql"),
+            Self::Unknown { formula } => var.join(formula),
+        }
+    }
+
+    /// The file whose presence means the directory is already initialized,
+    /// as Homebrew checks it.
+    fn marker(&self) -> Option<&'static str> {
+        match self {
+            Self::Postgresql { .. } => Some("PG_VERSION"),
+            Self::MysqlInitialize => Some("mysql/general_log.CSM"),
+            Self::MariadbInstallDb => Some("mysql/user.frm"),
+            Self::Unknown { .. } => None,
+        }
+    }
+
+    /// The command Homebrew runs, with these changes (D5):
+    /// - the scratch directory is the sandbox's `TMPDIR`, never the host's
+    ///   `/tmp`;
+    /// - no `--user`: a sandbox never runs as root, where the flag would
+    ///   matter, and `mysql_install_db` turns it into a `chown` that the
+    ///   runtime doesn't have;
+    /// - on macOS, `mysql_install_db` gets `--force`: its `resolveip` can't
+    ///   look up the host name in a sandbox (`docs/known-gaps.md`), and with
+    ///   `--force` it initializes (measured 2026-12-13, mariadb 13.1.2,
+    ///   macOS 15.8.3).
+    fn command(&self, prefix: &Path, keg: &Path) -> Vec<String> {
+        let bin = keg.join("bin");
+        let data = self.path(prefix).to_string_lossy().into_owned();
+        let tmp = std::env::temp_dir().to_string_lossy().into_owned();
+        let basedir = format!("--basedir={}", keg.display());
+        let mysql = |tool: &str, first: &str| {
+            let mut c = vec![
+                bin.join(tool).to_string_lossy().into_owned(),
+                first.to_owned(),
+            ];
+            c.extend([
+                basedir.clone(),
+                format!("--datadir={data}"),
+                format!("--tmpdir={tmp}"),
+            ]);
+            c
+        };
+        match self {
+            Self::Postgresql { .. } => vec![
+                bin.join("initdb").to_string_lossy().into_owned(),
+                format!("--locale={GLIBC_REQUIRED_LOCALE}"),
+                "-E".to_owned(),
+                "UTF-8".to_owned(),
+                data,
+            ],
+            Self::MysqlInitialize => mysql("mysqld", "--initialize-insecure"),
+            Self::MariadbInstallDb => {
+                let mut c = mysql("mysql_install_db", "--verbose");
+                if cfg!(target_os = "macos") {
+                    c.insert(1, "--force".to_owned());
+                }
+                c
+            }
+            Self::Unknown { .. } => Vec::new(),
+        }
+    }
+
+    /// Create and initialize the data directory unless it already is, and
+    /// say whether this call initialized it. On failure, a directory this
+    /// call created is removed, so a later manual initialization starts
+    /// from an empty one.
+    fn initialize(&self, prefix: &Path, keg: &Path) -> Result<bool, String> {
+        let Some(marker) = self.marker() else {
+            let Self::Unknown { formula } = self else {
+                unreachable!()
+            };
+            return Err(format!(
+                "no known initializer for {formula}; see its caveats (`brew info {formula}`)"
+            ));
+        };
+        let path = self.path(prefix);
+        if path.join(marker).exists() {
+            return Ok(false);
+        }
+        let created = std::fs::symlink_metadata(&path).is_err();
+        std::fs::create_dir_all(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let argv = self.command(prefix, keg);
+        let mut command = std::process::Command::new(&argv[0]);
+        command.args(&argv[1..]).stdin(std::process::Stdio::null());
+        match SESSION_PATH.get() {
+            Some(Some(path)) => command.env("PATH", path),
+            Some(None) => command.env_remove("PATH"),
+            None => &mut command,
+        };
+        let result = command.output();
+        let why = match result {
+            Ok(out) if out.status.success() => return Ok(true),
+            Ok(out) => {
+                let stderr = String::from_utf8_lossy(&out.stderr);
+                let lines: Vec<&str> = stderr.lines().filter(|l| !l.trim().is_empty()).collect();
+                let tail = lines[lines.len().saturating_sub(3)..].join(" | ");
+                format!("{} exited with {}: {tail}", argv[0], out.status)
+            }
+            Err(e) => format!("{}: {e}", argv[0]),
+        };
+        if created {
+            let _ = crate::brew_prefix::remove(&path);
+        }
+        Err(why)
+    }
 }
 
 /// Every Mach-O in the plan's kegs must carry a signature whose code-slot
@@ -864,6 +1073,108 @@ mod tests {
             .iter()
             .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn data_dir_follows_the_measured_shapes() {
+        let prefix = Path::new("/opt/zb/x");
+        let keg = Path::new("/opt/zb/x/Cellar/p/1");
+        let pg = DataDir::for_formula("postgresql@17");
+        assert_eq!(pg.path(prefix), Path::new("/opt/zb/x/var/postgresql@17"));
+        assert_eq!(pg.marker(), Some("PG_VERSION"));
+        assert_eq!(
+            pg.command(prefix, keg),
+            [
+                "/opt/zb/x/Cellar/p/1/bin/initdb",
+                "--locale=en_US.UTF-8",
+                "-E",
+                "UTF-8",
+                "/opt/zb/x/var/postgresql@17"
+            ]
+        );
+        for (formula, tool, first, marker) in [
+            (
+                "mysql@8.4",
+                "mysqld",
+                "--initialize-insecure",
+                "mysql/general_log.CSM",
+            ),
+            (
+                "percona-server",
+                "mysqld",
+                "--initialize-insecure",
+                "mysql/general_log.CSM",
+            ),
+            (
+                "mariadb@11.4",
+                "mysql_install_db",
+                "--verbose",
+                "mysql/user.frm",
+            ),
+        ] {
+            let d = DataDir::for_formula(formula);
+            assert_eq!(
+                d.path(prefix),
+                Path::new("/opt/zb/x/var/mysql"),
+                "{formula}"
+            );
+            assert_eq!(d.marker(), Some(marker), "{formula}");
+            let c = d.command(prefix, keg);
+            assert_eq!(
+                c[0],
+                format!("/opt/zb/x/Cellar/p/1/bin/{tool}"),
+                "{formula}"
+            );
+            assert!(c.contains(&first.to_owned()), "{c:?}");
+            assert!(!c.iter().any(|a| a.starts_with("--user")), "{c:?}");
+            assert_eq!(
+                c.contains(&"--force".to_owned()),
+                tool == "mysql_install_db" && cfg!(target_os = "macos"),
+                "{c:?}"
+            );
+            assert!(
+                c.contains(&"--datadir=/opt/zb/x/var/mysql".to_owned()),
+                "{c:?}"
+            );
+            assert!(
+                c.contains(&"--basedir=/opt/zb/x/Cellar/p/1".to_owned()),
+                "{c:?}"
+            );
+            // Never the host's /tmp: the sandbox's own scratch.
+            let tmp = format!("--tmpdir={}", std::env::temp_dir().display());
+            assert!(c.contains(&tmp), "{c:?}");
+        }
+        assert!(
+            DataDir::for_formula("redis")
+                .command(prefix, keg)
+                .is_empty()
+        );
+        assert_eq!(
+            pg.blocked().is_some(),
+            cfg!(target_os = "macos"),
+            "PostgreSQL's initializer runs only off macOS"
+        );
+        assert!(DataDir::for_formula("mysql").blocked().is_none());
+    }
+
+    #[test]
+    fn a_failed_data_dir_initializer_removes_the_directory_it_created() {
+        let dir = std::env::temp_dir().join(format!("devcroft-datadir-{}", std::process::id()));
+        let keg = dir.join("keg");
+        let pg = DataDir::for_formula("postgresql@17");
+        // No `bin/initdb` in this keg.
+        let err = pg.initialize(&dir, &keg).unwrap_err();
+        assert!(err.contains("initdb"), "{err}");
+        assert!(!pg.path(&dir).exists());
+        // Already initialized: nothing runs.
+        std::fs::create_dir_all(pg.path(&dir)).unwrap();
+        std::fs::write(pg.path(&dir).join("PG_VERSION"), "17\n").unwrap();
+        assert!(!pg.initialize(&dir, &keg).unwrap());
+        // A directory that was there before a failure is left as it was.
+        std::fs::remove_file(pg.path(&dir).join("PG_VERSION")).unwrap();
+        assert!(pg.initialize(&dir, &keg).is_err());
+        assert!(pg.path(&dir).is_dir());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

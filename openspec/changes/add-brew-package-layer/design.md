@@ -202,6 +202,29 @@ trust it.
   metadata on each platform. The three step types zerobrew lacks are
   `init_data_dir` (21 database servers), this one (3), and
   `bootstrap_cpython` (python@3.9–3.11).
+- **`init_data_dir`** (postgresql@13–19, mysql, percona-server, mariadb) is
+  another step zerobrew doesn't implement, and it drops the step's fields.
+  The applet maps the formula to the three shapes the API uses:
+  - `postgresql*`: `initdb` into `var/<formula>`;
+  - `mysql*` and `percona-server*`: `mysqld --initialize-insecure` into
+    `var/mysql`;
+  - `mariadb*`: `mysql_install_db` into `var/mysql`.
+
+  It runs the initializer after the install succeeds, with the session's
+  `PATH`, and skips it when Homebrew's marker file is already there. A
+  failure never rolls the install back: the package stays, a data directory
+  the applet created is removed, and one warning gives the command. Changes
+  from Homebrew: scratch in the sandbox's `TMPDIR`, never `/tmp`; no
+  `--user`, since a sandbox never runs as root and `mysql_install_db` turns
+  it into a `chown` the runtime lacks; on macOS, `--force` for
+  `mysql_install_db`, whose host-name lookup fails in a sandbox. On macOS,
+  PostgreSQL's `initdb` isn't run at all: it needs System V shared memory,
+  which Seatbelt denies, and every failed attempt leaks a segment out of the
+  32 macOS allows system-wide, which in the end breaks PostgreSQL on the
+  host too. Measured 2026-12-13 on macOS 15.8.3: postgresql@17 17.12
+  installs with that warning, and `psql-17` runs; mariadb 13.1.2 installs
+  and initializes `var/mysql`. mysql's initializer and every Linux row are
+  unmeasured.
 - **Window:** between link and verification, unverified binaries are on
   `PATH` for a moment. Under the accident-protection threat model that's
   acceptable and documented. A separate link step would need an upstream API.
