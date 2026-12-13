@@ -184,6 +184,24 @@ trust it.
 - **Any `post_install_failures`** are treated the same way, except
   `ca-certificates`: the applet writes devcroft's trust bundle into that keg's
   `cert.pem` instead of running the step, which needs `/usr/bin/security`.
+- **`configure_glibc_runtime`** (`glibc`, `glibc@2.13`, `glibc@2.17`) is a
+  step zerobrew doesn't implement, so it would fail every Linux install,
+  since D3 installs `glibc` first. The applet removes that one step from the
+  plan and runs it after `execute`, as Homebrew's
+  `install_steps/formula_actions.rb` does: it creates the keg's
+  `lib/locale` and compiles `en_US.UTF-8` plus the locales named by `LANG`,
+  `LC_*` and, for `glibc` itself, `HOMEBREW_LANG`, with the keg's own
+  `localedef`. It also links `<prefix>/etc/localtime` and the keg's
+  `share/zoneinfo` to the system's when those are readable and the links
+  don't exist. The formula's other steps (`ld.so.conf`, `ldconfig`) stay
+  with zerobrew. One deviation: Homebrew fails on any locale `localedef`
+  refuses. The applet fails only on `en_US.UTF-8` and warns for a locale
+  taken from the session's environment, which was captured from the host
+  and may name a locale this glibc doesn't define. Measured from the
+  formula API (2026-12-12): 8,609 active formulae, 97–98% installable by
+  metadata on each platform. The three step types zerobrew lacks are
+  `init_data_dir` (21 database servers), this one (3), and
+  `bootstrap_cpython` (python@3.9–3.11).
 - **Window:** between link and verification, unverified binaries are on
   `PATH` for a moment. Under the accident-protection threat model that's
   acceptable and documented. A separate link step would need an upstream API.

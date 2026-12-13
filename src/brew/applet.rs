@@ -365,10 +365,24 @@ async fn install_locked(prefix: &Path, names: &[String]) -> i32 {
     // `ca-certificates`' post-install needs `/usr/bin/security`; devcroft
     // writes its own trust bundle instead (D5).
     let mut ca_certificates = false;
+    // `glibc`'s `configure_glibc_runtime` is a step zerobrew doesn't
+    // implement; the applet runs it after `execute` (D5). The formula's
+    // other steps (`ld.so.conf`, `ldconfig`) stay with zerobrew.
+    let mut glibc: Vec<(String, String, bool)> = Vec::new();
     for item in &mut plan.items {
         if item.formula.name == "ca-certificates" {
             item.formula.post_install_steps.clear();
             ca_certificates = true;
+        }
+        let steps = &mut item.formula.post_install_steps;
+        let before = steps.len();
+        steps.retain(|s| s.action.kind() != GLIBC_STEP);
+        if steps.len() != before {
+            glibc.push((
+                item.install_name.clone(),
+                item.formula.effective_version(),
+                item.formula.name != "glibc",
+            ));
         }
     }
     let planned: Vec<Planned> = plan
@@ -406,6 +420,11 @@ async fn install_locked(prefix: &Path, names: &[String]) -> i32 {
             ca_certificates
                 .then(|| write_trust_bundle(prefix).err())
                 .flatten()
+        })
+        .or_else(|| {
+            glibc.iter().find_map(|(name, version, legacy)| {
+                configure_glibc_runtime(prefix, &inst.keg_path(name, version), *legacy).err()
+            })
         });
     if let Some(why) = failure {
         rollback(&mut inst, prefix, &before, &planned);
@@ -530,6 +549,99 @@ fn write_trust_bundle(prefix: &Path) -> Result<(), String> {
     let target = dir.join("cert.pem");
     let _ = std::fs::remove_file(&target);
     std::fs::write(&target, bundle).map_err(|e| format!("{}: {e}", target.display()))
+}
+
+/// The post-install step of `glibc` (and its versioned formulae) that the
+/// applet runs itself.
+const GLIBC_STEP: &str = "configure_glibc_runtime";
+
+/// The locales `configure_glibc_runtime` compiles, as Homebrew's
+/// `install_steps/formula_actions.rb` chooses them: the values of `LANG`
+/// and every `LC_*` (and `HOMEBREW_LANG` for `glibc` itself), never `C`
+/// (nor `C.*` for a versioned formula), plus `en_US.UTF-8`, sorted and
+/// deduplicated.
+fn glibc_locales<I: IntoIterator<Item = (String, String)>>(env: I, legacy: bool) -> Vec<String> {
+    let mut out: BTreeSet<String> = env
+        .into_iter()
+        .filter(|(key, _)| {
+            key == "LANG" || key.starts_with("LC_") || (!legacy && key == "HOMEBREW_LANG")
+        })
+        .map(|(_, value)| value)
+        .filter(|v| !v.is_empty() && v != "C" && !(legacy && v.starts_with("C.")))
+        .collect();
+    out.insert(GLIBC_REQUIRED_LOCALE.to_owned());
+    out.into_iter().collect()
+}
+
+/// The one locale Homebrew always compiles. Failing it fails the install;
+/// a locale taken from the environment that `localedef` refuses is a
+/// warning instead, since the session's environment was captured from the
+/// host and may name a locale this glibc doesn't define (D5).
+const GLIBC_REQUIRED_LOCALE: &str = "en_US.UTF-8";
+
+/// `localedef`'s arguments for `locale`, as Homebrew builds them: `-i
+/// <lang> [-f <charmap>] <locale>`, with `utf8` spelled `UTF-8`.
+fn localedef_args(locale: &str) -> Option<Vec<String>> {
+    let (lang, charmap) = match locale.split_once('.') {
+        Some((lang, charmap)) => (lang, Some(charmap)),
+        None => (locale, None),
+    };
+    if lang.is_empty() {
+        return None;
+    }
+    let mut args = vec!["-i".to_owned(), lang.to_owned()];
+    if let Some(charmap) = charmap.filter(|c| !c.is_empty()) {
+        let charmap = if charmap == "utf8" { "UTF-8" } else { charmap };
+        args.extend(["-f".to_owned(), charmap.to_owned()]);
+    }
+    args.push(locale.to_owned());
+    Some(args)
+}
+
+/// Homebrew's `configure_glibc_runtime` (`install_steps/formula_actions.rb`):
+/// create the keg's `lib/locale`, compile the locales with the keg's own
+/// `localedef`, and link `<prefix>/etc/localtime` and the keg's
+/// `share/zoneinfo` to the system's when those exist and the links don't.
+/// Everything it runs and writes is inside the sandbox's prefix.
+fn configure_glibc_runtime(prefix: &Path, keg: &Path, legacy: bool) -> Result<(), String> {
+    let locale_dir = keg.join("lib/locale");
+    std::fs::create_dir_all(&locale_dir)
+        .map_err(|e| format!("{GLIBC_STEP}: {}: {e}", locale_dir.display()))?;
+    let localedef = keg.join("bin/localedef");
+    for locale in glibc_locales(std::env::vars(), legacy) {
+        let Some(args) = localedef_args(&locale) else {
+            continue;
+        };
+        let status = std::process::Command::new(&localedef)
+            .args(&args)
+            .stdout(std::process::Stdio::null())
+            .status();
+        let failed = match status {
+            Ok(s) if s.success() => continue,
+            Ok(s) => format!("{} {}: {s}", localedef.display(), args.join(" ")),
+            Err(e) => format!("{}: {e}", localedef.display()),
+        };
+        if locale == GLIBC_REQUIRED_LOCALE {
+            return Err(format!("{GLIBC_STEP}: {failed}"));
+        }
+        eprintln!(
+            "brew: warning: {GLIBC_STEP}: locale {locale} from the environment was not compiled ({failed}); programs fall back to {GLIBC_REQUIRED_LOCALE} or C"
+        );
+    }
+    for (source, target) in [
+        (Path::new("/etc/localtime"), prefix.join("etc/localtime")),
+        (Path::new("/usr/share/zoneinfo"), keg.join("share/zoneinfo")),
+    ] {
+        if source.exists() && std::fs::symlink_metadata(&target).is_err() {
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("{GLIBC_STEP}: {}: {e}", parent.display()))?;
+            }
+            std::os::unix::fs::symlink(source, &target)
+                .map_err(|e| format!("{GLIBC_STEP}: {}: {e}", target.display()))?;
+        }
+    }
+    Ok(())
 }
 
 fn uninstall(prefix: &Path, names: &[String]) -> i32 {
@@ -746,6 +858,60 @@ fn walk(dir: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn env(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn glibc_locales_follow_homebrew() {
+        let vars = env(&[
+            ("LANG", "ro_RO.UTF-8"),
+            ("LC_TIME", "C"),
+            ("LC_CTYPE", "C.UTF-8"),
+            ("LC_ALL", "ro_RO.UTF-8"),
+            ("HOMEBREW_LANG", "de_DE.UTF-8"),
+            ("PATH", "/bin"),
+        ]);
+        assert_eq!(
+            glibc_locales(vars.clone(), false),
+            ["C.UTF-8", "de_DE.UTF-8", "en_US.UTF-8", "ro_RO.UTF-8"]
+        );
+        // A versioned glibc ignores `HOMEBREW_LANG` and every `C.*`.
+        assert_eq!(glibc_locales(vars, true), ["en_US.UTF-8", "ro_RO.UTF-8"]);
+        assert_eq!(glibc_locales(env(&[]), false), ["en_US.UTF-8"]);
+    }
+
+    #[test]
+    fn localedef_args_follow_homebrew() {
+        assert_eq!(
+            localedef_args("en_US.UTF-8").unwrap(),
+            ["-i", "en_US", "-f", "UTF-8", "en_US.UTF-8"]
+        );
+        assert_eq!(
+            localedef_args("de_DE.utf8").unwrap(),
+            ["-i", "de_DE", "-f", "UTF-8", "de_DE.utf8"]
+        );
+        assert_eq!(localedef_args("fr_FR").unwrap(), ["-i", "fr_FR", "fr_FR"]);
+        assert!(localedef_args(".UTF-8").is_none());
+    }
+
+    #[test]
+    fn configure_glibc_runtime_fails_without_the_required_locale() {
+        let dir = std::env::temp_dir().join(format!("devcroft-glibc-{}", std::process::id()));
+        let keg = dir.join("keg");
+        // No `bin/localedef` in this keg: the required locale fails.
+        let err = configure_glibc_runtime(&dir, &keg, false).unwrap_err();
+        assert!(
+            err.contains(GLIBC_STEP) && err.contains("localedef"),
+            "{err}"
+        );
+        assert!(keg.join("lib/locale").is_dir());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn dependents_ignore_targets_and_uninstalled() {
