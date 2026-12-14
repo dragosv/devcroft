@@ -197,6 +197,56 @@ generator can use, the generator fails. Take the text from the crate's own
 repository at the packaged revision, save it in `scripts/license-texts/`, and
 name the exact version in `SUPPLIED` in the script.
 
+## Update an embedded agent recipe
+
+This procedure is interim (`add-agent-recipe-bump`). The 1.0 update model
+isn't decided yet.
+
+Embedded recipes are generated from `agents/seed.toml`. Don't edit
+`agents/recipes/` or the generated list in `src/agent_package/embedded.rs` by
+hand. To see which recipes are behind their upstream:
+
+```sh
+python3 scripts/gen-agent-recipes.py --check-updates
+```
+
+To move one recipe to the latest upstream version, or to an exact version
+with `--to <version>`:
+
+```sh
+python3 scripts/gen-agent-recipes.py --bump goose
+```
+
+The bump makes these changes:
+
+- It downloads every artifact that carries the version and computes its
+  SHA-256.
+- It checks the SHA-256 against the vendor's published digest: the GitHub
+  asset digest or checksum file, npm's `integrity`, or Anthropic's
+  `manifest.json`.
+- When a Homebrew cask has the same download URL, it also checks the cask's
+  SHA-256. Any disagreement stops the bump before a file is written.
+- It rewrites only the version-bearing lines of the seed and regenerates the
+  recipes and the embedded list.
+- It removes the replaced version's rows from
+  `agents/qualification-record.toml`.
+
+The new version has no qualification row, so `up` refuses it until it's
+measured. To finish the update:
+
+1. Qualify the new version and add its row.
+2. Regenerate the `docs/agents.md` table:
+
+   ```sh
+   DEVCROFT_BLESS=1 cargo test --locked --test agent_qualification_record
+   ```
+
+3. Run `python3 scripts/gen-agent-recipes.py --check` and
+   `python3 -m unittest discover -s scripts/tests`, as CI does.
+
+A `GITHUB_TOKEN` in the environment raises the GitHub API rate limit. The
+script never prints it.
+
 ## Keep the package correct
 
 The published crate is an anchored `include` allowlist in `Cargo.toml`.

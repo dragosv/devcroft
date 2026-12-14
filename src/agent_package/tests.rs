@@ -79,8 +79,11 @@ fn embedded_recipes_load_and_validate() {
         .iter()
         .map(|r| (r.name.as_str(), r.version.as_str()))
         .collect();
-    assert!(names.contains(&("goose", "1.62.0")));
-    assert!(names.contains(&("opencode", "2.5.1")));
+    // By name only: `gen-agent-recipes.py --bump` moves versions
+    // (`add-agent-recipe-bump`).
+    for name in ["goose", "opencode", "claude-code"] {
+        assert!(names.iter().any(|(n, _)| *n == name), "{name} not embedded");
+    }
     for r in recipes {
         assert_eq!(r.source, RecipeSource::Embedded);
     }

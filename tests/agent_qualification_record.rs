@@ -47,12 +47,10 @@ fn embedded_qualification_record_is_valid_and_matches_docs() {
     assert_eq!(record.schema_version, SCHEMA_VERSION);
     assert!(record.validate_for_release().is_ok());
 
-    let docs = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("docs")
-            .join("agents.md"),
-    )
-    .unwrap();
+    let docs_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("docs")
+        .join("agents.md");
+    let docs = std::fs::read_to_string(&docs_path).unwrap();
     let start_marker = "<!-- qualification-record:start -->";
     let end_marker = "<!-- qualification-record:end -->";
     let start = docs
@@ -63,6 +61,22 @@ fn embedded_qualification_record_is_valid_and_matches_docs() {
         .find(end_marker)
         .expect("docs/agents.md missing qualification-record:end marker")
         + start;
+    // `DEVCROFT_BLESS=1` rewrites the table from the record, after
+    // `scripts/gen-agent-recipes.py --bump` removed rows or a qualification
+    // run added them (`add-agent-recipe-bump` design D6).
+    if std::env::var_os("DEVCROFT_BLESS").is_some_and(|v| v == "1") {
+        let blessed = format!(
+            "{}\n{}\n{}",
+            &docs[..start],
+            record.render_markdown_table().trim(),
+            &docs[end..]
+        );
+        if blessed != docs {
+            std::fs::write(&docs_path, blessed).unwrap();
+            eprintln!("blessed the qualification table in docs/agents.md");
+        }
+        return;
+    }
     assert_eq!(
         docs[start..end].trim(),
         record.render_markdown_table().trim(),
@@ -281,6 +295,9 @@ fn up_refuses_unqualified_embedded_recipes_and_agent_list_names_reasons() {
         );
     }
 
+    let record = QualificationRecord::embedded().expect("embedded qualification record parses");
+    let embedded =
+        devcroft::agent_package::embedded::load_embedded_recipes().expect("embedded recipes parse");
     for recipe in ["goose", "opencode"] {
         let up_out = std::process::Command::new(exe)
             .args(["up", "--agent", recipe])
@@ -300,21 +317,38 @@ fn up_refuses_unqualified_embedded_recipes_and_agent_list_names_reasons() {
         );
         let stderr = String::from_utf8_lossy(&up_out.stderr);
         assert!(stderr.contains("config:"), "missing config layer: {stderr}");
-        if platform == "macos-arm64" {
-            let expected_probe = if recipe == "goose" {
-                "osc7501-transport"
-            } else {
-                "broker-route"
-            };
-            assert!(
-                stderr.contains("unqualified") && stderr.contains(expected_probe),
-                "expected probe {expected_probe} in refusal: {stderr}"
-            );
-        } else {
-            assert!(
+        // Derive the expected reason from the embedded record, not from a
+        // pinned version: `gen-agent-recipes.py --bump` replaces a version
+        // and drops its rows (`add-agent-recipe-bump` D6).
+        let version = &embedded
+            .iter()
+            .find(|r| r.name == recipe)
+            .expect("embedded recipe")
+            .version;
+        let row = record.rows.iter().find(|row| {
+            row.recipe == recipe
+                && &row.recipe_version == version
+                && row.platform == platform
+                && row.launch_path == LaunchPath::AgentRun
+        });
+        match row {
+            Some(row) => {
+                let failing: Vec<&String> = row
+                    .probes
+                    .iter()
+                    .filter(|(_, p)| p.mandatory && p.status != ProbeStatus::Pass)
+                    .map(|(name, _)| name)
+                    .collect();
+                assert!(
+                    stderr.contains("unqualified")
+                        && failing.iter().any(|name| stderr.contains(name.as_str())),
+                    "expected one of {failing:?} in refusal: {stderr}"
+                );
+            }
+            None => assert!(
                 stderr.contains("no qualification record row exists"),
                 "expected missing row refusal: {stderr}"
-            );
+            ),
         }
         assert!(
             !home

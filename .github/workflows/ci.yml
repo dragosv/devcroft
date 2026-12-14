@@ -136,7 +136,11 @@ jobs:
           # Regression guard for exactly the gap that shipped once before:
           # a file the shipped NOTICE/README-crate.md promise, silently
           # missing from Cargo.toml's include allowlist.
-          for f in README-crate.md LICENSE-APACHE NOTICE THIRD-PARTY-LICENSES.md agents/qualification-record.toml agents/recipes/goose/1.62.0.toml agents/recipes/opencode/2.5.1.toml; do
+          for f in README-crate.md LICENSE-APACHE NOTICE THIRD-PARTY-LICENSES.md agents/qualification-record.toml; do
+            grep -qx "$f" /tmp/pkg-list.txt || { echo "missing from package: $f"; exit 1; }
+          done
+          # Every embedded recipe, whatever version `--bump` last pinned.
+          for f in agents/recipes/*/*.toml; do
             grep -qx "$f" /tmp/pkg-list.txt || { echo "missing from package: $f"; exit 1; }
           done
 
@@ -154,6 +158,12 @@ jobs:
 
       - name: verify agent qualification record and docs sync
         run: cargo test --locked --test agent_qualification_record
+
+      - name: verify embedded agent recipes and the embedded list match the seed
+        run: python3 scripts/gen-agent-recipes.py --check
+
+      - name: test the recipe generator and bump tool (offline fixtures)
+        run: python3 -m unittest discover -s scripts/tests -v
 
   openspec:
     name: openspec validate

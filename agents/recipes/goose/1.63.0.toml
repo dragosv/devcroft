@@ -1,8 +1,8 @@
 # Generated from agents/seed.toml by scripts/gen-agent-recipes.py; do not edit by hand.
-# upstream=aaif-goose/goose tag=v1.62.0 revision=2026-12-release-pin
+# upstream=aaif-goose/goose tag=v1.63.0 revision=2026-12-release-pin
 schema_version = 1
 name = "goose"
-version = "1.62.0"
+version = "1.63.0"
 acp = true
 state_paths = [".config/goose", ".local/share/goose", ".local/state/goose"]
 reserved_env = []
@@ -10,7 +10,7 @@ hosts = ["api.openai.com"]
 default_auth = "api-key"
 
 [components]
-goose = "1.62.0"
+goose = "1.63.0"
 
 [entrypoints]
 interactive = ["goose", "session"]
@@ -28,8 +28,8 @@ endpoint_env = "OPENAI_HOST"
 placeholder = "sk-devcroft-{}"
 
 [[platforms.linux-aarch64.artifacts]]
-url = "https://github.com/aaif-goose/goose/releases/download/v1.62.0/goose-aarch64-unknown-linux-musl.tar.gz"
-sha256 = "sha256:b82209c4400afb6b0ae325e224224e83317e54e8981891dccc877f05152a3582"
+url = "https://github.com/aaif-goose/goose/releases/download/v1.63.0/goose-aarch64-unknown-linux-musl.tar.gz"
+sha256 = "sha256:57a07d3ab07b18437fa2f85ad3a92157976564b6492f1e22bafcd494fa33bd77"
 layout = "archive"
 archive_format = "tar.gz"
 arch = "aarch64"
@@ -37,8 +37,8 @@ min_os = "0.0"
 libc = "musl"
 
 [[platforms.macos-arm64.artifacts]]
-url = "https://github.com/aaif-goose/goose/releases/download/v1.62.0/goose-aarch64-apple-darwin.tar.gz"
-sha256 = "sha256:cf716ea1590822f5cd8481703d759d14867d7f78a91e23e2afe139b28b9ad79c"
+url = "https://github.com/aaif-goose/goose/releases/download/v1.63.0/goose-aarch64-apple-darwin.tar.gz"
+sha256 = "sha256:853313024acb9430620321b9df012bb4de7fd11d62614e1b95012a86fe5563ca"
 layout = "archive"
 archive_format = "tar.gz"
 arch = "aarch64"

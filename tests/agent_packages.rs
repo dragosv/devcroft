@@ -663,8 +663,11 @@ fn cli_agent_list_help_and_wrong_side_enforcement() {
         String::from_utf8_lossy(&list.stderr)
     );
     let stdout = String::from_utf8_lossy(&list.stdout);
-    assert!(stdout.contains("goose 1.62.0 [embedded]"), "{stdout}");
-    assert!(stdout.contains("opencode 2.5.1 [embedded]"), "{stdout}");
+    // Versions come from the embedded catalog, which `--bump` moves.
+    for recipe in devcroft::agent_package::embedded::load_embedded_recipes().unwrap() {
+        let shown = format!("{} {} [embedded]", recipe.name, recipe.version);
+        assert!(stdout.contains(&shown), "missing {shown}: {stdout}");
+    }
     assert!(stdout.contains("user-custom 0.1.0 [user ("), "{stdout}");
     for line in stdout.lines() {
         let marked = line.contains("re-signed (ad-hoc)");
