@@ -5376,6 +5376,27 @@ fn cli_agent_run(args: &[String]) -> i32 {
             return e.exit_code();
         }
     };
+    // A recipe that takes its broker endpoint as an argument gets it before
+    // the user's own arguments (`add-agent-recipe-matrix` D3).
+    let endpoint_args = match devcroft::lifecycle::read_meta(&paths.meta) {
+        Ok(Some(meta)) => match devcroft::agent_package::broker_endpoint_args(
+            &recorded,
+            &meta.brokers,
+            meta.proxy_port,
+        ) {
+            Ok(a) => a,
+            Err(e) => {
+                eprintln!("devcroft agent run: {e}");
+                return e.exit_code();
+            }
+        },
+        Ok(None) => Vec::new(),
+        Err(e) => {
+            eprintln!("devcroft agent run: reading meta: {e}");
+            return 5;
+        }
+    };
+    let extra_args: Vec<String> = endpoint_args.into_iter().chain(extra_args).collect();
     let (cmd, argv) = match devcroft::agent_package::resolve_interactive_argv(
         &content_dir,
         &recorded,

@@ -232,6 +232,49 @@ pub fn check_qualified_object(
         .map_err(AgentPackageError::Config)
 }
 
+/// The arguments `[auth.<mode>.broker] endpoint_args` adds to the agent's
+/// `argv`, each `{endpoint}` replaced by the URL `up` gave the sandbox under
+/// the broker's `endpoint_env` (`add-agent-recipe-matrix` D3). It is the
+/// same `proxy::broker_endpoint` of the proxy port and the broker's index in
+/// `brokers`, `Meta::brokers` in the order `up` recorded and exported them. Empty when
+/// the recipe's mode declares none.
+///
+/// # Errors
+///
+/// [`AgentPackageError::Config`] when the sandbox records no proxy or no
+/// broker for the recipe's `endpoint_env`: it was brought up without it, and
+/// `up --recreate` gives it one.
+pub fn broker_endpoint_args(
+    recorded: &RecordedAgent,
+    brokers: &[crate::config::BrokerDecl],
+    proxy_port: Option<u16>,
+) -> Result<Vec<String>, AgentPackageError> {
+    let Some(broker) = &recorded.resolved_recipe.auth.broker else {
+        return Ok(Vec::new());
+    };
+    if broker.endpoint_args.is_empty() {
+        return Ok(Vec::new());
+    }
+    let missing = || {
+        AgentPackageError::Config(format!(
+            "recipe `{}` passes its broker endpoint as an argument, but this sandbox \
+             records no broker for `{}`; recreate it with `devcroft up --recreate`",
+            recorded.recipe, broker.endpoint_env
+        ))
+    };
+    let index = brokers
+        .iter()
+        .position(|b| b.endpoint_env == broker.endpoint_env)
+        .ok_or_else(missing)?;
+    let port = proxy_port.ok_or_else(missing)?;
+    let endpoint = crate::proxy::broker_endpoint(port, &crate::proxy::broker_prefix(index));
+    Ok(broker
+        .endpoint_args
+        .iter()
+        .map(|a| a.replace(super::recipe::ENDPOINT_PLACEHOLDER, &endpoint))
+        .collect())
+}
+
 /// Resolves the recorded recipe's interactive `argv` to an absolute executable
 /// path verified to lie inside `content_dir`, appending `extra_args`.
 pub fn resolve_interactive_argv(

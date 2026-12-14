@@ -1286,3 +1286,223 @@ fn empty_allowlist_agent_up_composes_one_policy_and_runs_credential_cmd_once() {
         "mode1_recipes should retain state_paths after --no-agent"
     );
 }
+
+/// A hardened, certificate-signed Mach-O (`CS_RUNTIME`, a CMS blob) whose
+/// signature devcroft's signer can replace; the same synthetic layout as
+/// `tests/agent_packages.rs`.
+fn hardened_vendor_macho(host: &HostPlatform) -> Vec<u8> {
+    let cputype = match host.arch {
+        CpuArch::Aarch64 => object::macho::CPU_TYPE_ARM64,
+        CpuArch::X86_64 => object::macho::CPU_TYPE_X86_64,
+    };
+    let (code_limit, region) = (4096usize, 4096usize);
+    let mut b = vec![0u8; code_limit];
+    let le = |b: &mut Vec<u8>, at: usize, v: u32| b[at..at + 4].copy_from_slice(&v.to_le_bytes());
+    le(&mut b, 0, 0xFEED_FACF);
+    le(&mut b, 4, cputype);
+    le(&mut b, 12, 2); // MH_EXECUTE
+    le(&mut b, 16, 3); // ncmds
+    le(&mut b, 20, 24 + 16 + 72); // sizeofcmds
+    le(&mut b, 32, object::macho::LC_BUILD_VERSION);
+    le(&mut b, 36, 24);
+    le(&mut b, 40, 1); // platform macOS
+    le(&mut b, 44, 13 << 16);
+    le(&mut b, 48, 13 << 16);
+    le(&mut b, 56, 0x1d); // LC_CODE_SIGNATURE
+    le(&mut b, 60, 16);
+    le(&mut b, 64, code_limit as u32);
+    le(&mut b, 68, region as u32);
+    le(&mut b, 72, 0x19); // LC_SEGMENT_64 __TEXT over the code
+    le(&mut b, 76, 72);
+    b[80..86].copy_from_slice(b"__TEXT");
+    b[120..128].copy_from_slice(&(code_limit as u64).to_le_bytes()); // filesize
+    for (i, byte) in b.iter_mut().enumerate().skip(144) {
+        *byte = (i % 241) as u8;
+    }
+    let be = |v: &mut Vec<u8>, x: u32| v.extend_from_slice(&x.to_be_bytes());
+    let ident = b"vendor.agent\0";
+    let mut cd = Vec::new();
+    let cd_len = 88 + ident.len() + 32;
+    for x in [
+        0xfade_0c02,
+        cd_len as u32,
+        0x2_0400,
+        0x1_0000, // CS_RUNTIME, no CS_ADHOC: certificate-signed
+        (88 + ident.len()) as u32,
+        88,
+        0,
+        1,
+        code_limit as u32,
+    ] {
+        be(&mut cd, x);
+    }
+    cd.extend_from_slice(&[32, 2, 0, 12]);
+    cd.resize(88, 0);
+    cd.extend_from_slice(ident);
+    cd.extend_from_slice(&[0u8; 32]);
+    let cms = 108usize;
+    let mut sig = Vec::new();
+    for x in [0xfade_0cc0, (28 + cd_len + cms) as u32, 2, 0, 28, 0x1_0000] {
+        be(&mut sig, x);
+    }
+    be(&mut sig, (28 + cd_len) as u32);
+    sig.extend_from_slice(&cd);
+    be(&mut sig, 0xfade_0b01);
+    be(&mut sig, cms as u32);
+    sig.resize(sig.len() + cms - 8, 0x5a);
+    sig.resize(region, 0);
+    b.extend_from_slice(&sig);
+    b
+}
+
+/// `add-agent-adhoc-resign` D6: `up` prints the re-sign disclosure once
+/// when it starts the sandbox, once when the sandbox was already up, and
+/// never when it fails. Before the fix the already-up `up` printed none.
+/// The in-process `up` prints with `println!`, which libtest captures, so
+/// this runs [`re_sign_disclosure_child`] as a child of this test binary
+/// with `--nocapture` and counts the lines on its stdout between markers.
+#[test]
+fn the_re_sign_disclosure_prints_once_per_successful_up() {
+    if !cfg!(target_os = "macos") {
+        eprintln!("skipping: macos_signature is macOS-only");
+        return;
+    }
+    if !devcroft::policy::backend_supported() {
+        eprintln!("skipping: this host has no usable Seatbelt support");
+        return;
+    }
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "re_sign_disclosure_child",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("DEVCROFT_TEST_DISCLOSURE_CHILD", "1")
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.status.success(),
+        "{stdout}\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut counts = Vec::new();
+    let mut n = 0;
+    for line in stdout.lines() {
+        if line.contains("runs re-signed ad-hoc") {
+            n += 1;
+        }
+        if line.contains("PHASE-END") {
+            counts.push(n);
+            n = 0;
+        }
+    }
+    assert_eq!(
+        counts,
+        [1, 1, 0],
+        "first up, already-up up, failed up:\n{stdout}"
+    );
+}
+
+/// The child half of [`the_re_sign_disclosure_prints_once_per_successful_up`];
+/// does nothing unless that test runs it.
+#[test]
+fn re_sign_disclosure_child() {
+    if std::env::var_os("DEVCROFT_TEST_DISCLOSURE_CHILD").is_none() {
+        return;
+    }
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (_scratch, _home, xdg_config, project, _env_guard, cleanup) =
+        setup_env_and_project("disclose").expect("the parent checked the backend");
+    let host = HostPlatform::current().unwrap();
+    let tls = tls_fixture();
+    let tar = write_tar_gz_bin_agent(&hardened_vendor_macho(&host));
+    let sha = sha256_hex(&tar);
+    let port = spawn_https_server(&tls, move |_| ServerBehavior::Bytes(tar.clone()));
+
+    let manifest_toml = format!(
+        "[sandbox]\nname = \"{}\"\n\n[network]\ndefault = \"deny\"\nallow = []\n",
+        cleanup.name
+    );
+    std::fs::write(project.join("devcroft.toml"), &manifest_toml).unwrap();
+    let (manifest, _) = parse(&manifest_toml).unwrap();
+    let recipes_dir = xdg_config.join("devcroft/agents");
+    std::fs::create_dir_all(&recipes_dir).unwrap();
+    let recipe = make_recipe_toml(
+        "fixture-agent",
+        "1.0.0",
+        &host.platform_id,
+        &format!("https://127.0.0.1:{port}/agent.tar.gz"),
+        &sha,
+        host.arch,
+        host.linux_libc,
+        "13.0",
+    )
+    .replace(
+        "min_os = \"13.0\"\n",
+        "min_os = \"13.0\"\nmacos_signature = \"adhoc\"\n",
+    );
+    assert!(recipe.contains("macos_signature"));
+    std::fs::write(recipes_dir.join("fixture-agent.toml"), recipe).unwrap();
+    std::fs::write(
+        xdg_config.join("devcroft/config.toml"),
+        "[agent]\nname = \"fixture-agent\"\nauth = \"api-key\"\n\n\
+         [agent.credentials.fixture-agent]\ncommand = [\"/bin/sh\", \"-c\", \"printf sk-fixture\"]\n",
+    )
+    .unwrap();
+
+    let user_cfg: UserConfig = load_user_config().unwrap();
+    let catalog = Catalog::load().unwrap();
+    let flags = AgentCliFlags::default();
+    let cred_opts = CredentialCmdOptions {
+        stdin_is_tty: false,
+        ..CredentialCmdOptions::from_host()
+    };
+    let agent_opts = UpAgentOptions {
+        flags: &flags,
+        user_config: &user_cfg,
+        catalog: &catalog,
+        cwd: &project,
+        manifest_sandbox_name: &cleanup.name,
+        materialize_opts: MaterializeOptions {
+            fetch_limits: FetchLimits::default(),
+            extract_limits: ExtractLimits::default(),
+            custom_roots: Some(tls.roots.clone()),
+            host: Some(host),
+        },
+        store: None,
+        credential_opts: Some(&cred_opts),
+    };
+    let provider = CountingProvider::new();
+    let up = |credentials: &[String]| {
+        up_with_provider(
+            &manifest,
+            &project,
+            &UpOptions {
+                recreate: false,
+                skip_hooks: true,
+                tools: None,
+                credentials,
+                brokers: &[],
+                agent: Some(&agent_opts),
+            },
+            &provider,
+        )
+    };
+
+    assert_eq!(up(&[]).unwrap(), UpOutcome::Started);
+    println!("PHASE-END first");
+    assert_eq!(up(&[]).unwrap(), UpOutcome::AlreadyUp);
+    println!("PHASE-END already-up");
+    down(&cleanup.name).unwrap();
+    // A requested credential the host doesn't have fails `up` before the
+    // keeper starts.
+    let missing = ["DEVCROFT_TEST_UNSET_CREDENTIAL".to_owned()];
+    let err = up(&missing).unwrap_err();
+    assert!(
+        err.to_string().contains("DEVCROFT_TEST_UNSET_CREDENTIAL"),
+        "{err}"
+    );
+    println!("PHASE-END failed");
+}

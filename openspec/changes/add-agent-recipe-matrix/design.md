@@ -86,6 +86,14 @@ starting point is `docs/agents.md`'s tables:
   `[auth.<mode>.broker] endpoint_args`, a list appended to the entrypoint
   whose `{endpoint}` the keeper replaces with the broker URL. That would be a
   spec addition here, decided by task 2.1's measurement, not before.
+  Measured 2026-12-13: Codex 0.177.4 ignores `OPENAI_BASE_URL`,
+  `CODEX_BASE_URL` and `OPENAI_API_BASE` (no request reached a local
+  listener), and with `-c openai_base_url=http://127.0.0.1:<p>/v1` it sent
+  `GET /v1/responses` (WebSocket upgrade) and then `POST /v1/responses` with
+  `Authorization: Bearer`. So the recipe uses `endpoint_args`. `agent run`
+  computes the URL from `Meta` (the proxy port and the broker's index in
+  `brokers`, the order `up` exported them in) with the same
+  `proxy::broker_endpoint`, and puts the arguments before the user's own.
 
 `broker-route` passes when, with a dummy key, the proxy log shows the
 agent's model request on `broker<n>` (a 401 from the vendor is expected), no

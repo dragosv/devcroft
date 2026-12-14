@@ -5,11 +5,14 @@ use crate::scenario::ScriptedToolCall;
 
 /// Wire protocol spoken by a `fake-llm` scenario.
 ///
-/// `OpenAiChatCompletions` is implemented completely here (`POST /v1/chat/completions`,
-/// `/chat/completions`, plus auxiliary `RawJson` rules such as `GET /v1/models`).
-/// `AnthropicMessages` keeps explicit protocol-level hook points so
-/// `add-claude-agent-recipe` can plug in Messages JSON/SSE without changing the
-/// matcher, header assertions or transcript recorder.
+/// `OpenAiChatCompletions`: `POST /v1/chat/completions` and `/chat/completions`,
+/// plus auxiliary `RawJson` rules such as `GET /v1/models`.
+/// `AnthropicMessages`: `POST /v1/messages` (rules name the path with
+/// `path_prefix`), JSON and SSE, text and `tool_use` content blocks
+/// (`add-claude-agent-recipe` 2.3). A `user` message whose content carries a
+/// `tool_result` block is reported as `last_role = "tool"`, so the matcher
+/// treats both protocols' tool results alike; trailing `system` messages
+/// are skipped.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Protocol {
     #[default]
@@ -38,7 +41,7 @@ pub fn parse_model_request(protocol: Protocol, body: &str) -> Result<ParsedModel
     let v: Value = serde_json::from_str(body).map_err(|e| format!("invalid JSON body: {e}"))?;
     match protocol {
         Protocol::OpenAiChatCompletions => Ok(parse_openai_request(&v)),
-        Protocol::AnthropicMessages => Ok(parse_anthropic_stub(&v)),
+        Protocol::AnthropicMessages => Ok(parse_anthropic_request(&v)),
     }
 }
 
@@ -102,10 +105,7 @@ fn parse_openai_request(v: &Value) -> ParsedModelRequest {
     }
 }
 
-fn parse_anthropic_stub(v: &Value) -> ParsedModelRequest {
-    // Structural hook for `add-claude-agent-recipe`: Anthropic Messages shares
-    // top-level `model`, `stream`, `tools` and `messages`, with `tool_result`
-    // content blocks in `user` messages instead of `role = "tool"`.
+fn parse_anthropic_request(v: &Value) -> ParsedModelRequest {
     let model = v.get("model").and_then(Value::as_str).map(str::to_owned);
     let stream = v.get("stream").and_then(Value::as_bool).unwrap_or(false);
     let tool_schemas = v
@@ -122,11 +122,36 @@ fn parse_anthropic_stub(v: &Value) -> ParsedModelRequest {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
-    let last_role = messages
-        .last()
+    // Claude Code 2.1.332 ends `messages` with a `system` message (its
+    // environment block); the turn being answered is the last other one.
+    let last = messages
+        .iter()
+        .rev()
+        .find(|m| m.get("role").and_then(Value::as_str) != Some("system"));
+    let mut last_role = last
         .and_then(|m| m.get("role"))
         .and_then(Value::as_str)
         .map(str::to_owned);
+    // The last `tool_result` block of the last message, if any.
+    let tool_result = last
+        .and_then(|m| m.get("content"))
+        .and_then(Value::as_array)
+        .and_then(|blocks| {
+            blocks
+                .iter()
+                .rev()
+                .find(|b| b.get("type").and_then(Value::as_str) == Some("tool_result"))
+        });
+    let (last_tool_name, last_tool_output) = match tool_result {
+        Some(block) => {
+            last_role = Some("tool".to_owned());
+            let id = block.get("tool_use_id").and_then(Value::as_str);
+            let name = id.and_then(|id| find_tool_use_name(&messages, id));
+            let output = block.get("content").map(anthropic_text);
+            (name, output)
+        }
+        None => (None, None),
+    };
     ParsedModelRequest {
         model,
         stream,
@@ -134,8 +159,36 @@ fn parse_anthropic_stub(v: &Value) -> ParsedModelRequest {
         tool_schemas,
         messages,
         last_role,
-        last_tool_name: None,
-        last_tool_output: None,
+        last_tool_name,
+        last_tool_output,
+    }
+}
+
+/// The name of the `tool_use` block with `id` in an assistant message.
+fn find_tool_use_name(messages: &[Value], id: &str) -> Option<String> {
+    messages
+        .iter()
+        .rev()
+        .filter_map(|m| m.get("content").and_then(Value::as_array))
+        .flatten()
+        .find(|b| {
+            b.get("type").and_then(Value::as_str) == Some("tool_use")
+                && b.get("id").and_then(Value::as_str) == Some(id)
+        })
+        .and_then(|b| b.get("name").and_then(Value::as_str))
+        .map(str::to_owned)
+}
+
+/// A `tool_result`'s content: a string, or the text of its text blocks.
+fn anthropic_text(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        Value::Array(blocks) => blocks
+            .iter()
+            .filter_map(|b| b.get("text").and_then(Value::as_str))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        other => other.to_string(),
     }
 }
 
@@ -367,4 +420,153 @@ pub fn format_openai_tool_calls_sse(model: &str, calls: &[ScriptedToolCall]) -> 
 
 fn sse_data(v: &Value) -> String {
     format!("data: {v}\n\n")
+}
+
+fn anthropic_tool_input(arguments: &Value) -> Value {
+    match arguments {
+        Value::String(s) => serde_json::from_str(s).unwrap_or_else(|_| json!({})),
+        other => other.clone(),
+    }
+}
+
+fn anthropic_message(model: &str, content: Value, stop_reason: &str) -> Value {
+    json!({
+        "id": "msg_fakellm",
+        "type": "message",
+        "role": "assistant",
+        "model": model,
+        "content": content,
+        "stop_reason": stop_reason,
+        "stop_sequence": Value::Null,
+        "usage": { "input_tokens": 1, "output_tokens": 1 },
+    })
+}
+
+pub fn format_anthropic_text_json(model: &str, content: &str) -> Value {
+    anthropic_message(
+        model,
+        json!([{ "type": "text", "text": content }]),
+        "end_turn",
+    )
+}
+
+pub fn format_anthropic_tool_use_json(model: &str, calls: &[ScriptedToolCall]) -> Value {
+    let blocks: Vec<Value> = calls
+        .iter()
+        .map(|c| {
+            json!({
+                "type": "tool_use",
+                "id": c.id,
+                "name": c.name,
+                "input": anthropic_tool_input(&c.arguments),
+            })
+        })
+        .collect();
+    anthropic_message(model, Value::Array(blocks), "tool_use")
+}
+
+fn sse_event(event: &str, v: &Value) -> String {
+    format!("event: {event}\ndata: {v}\n\n")
+}
+
+fn anthropic_stream(model: &str, blocks: Vec<Vec<String>>, stop_reason: &str) -> Vec<String> {
+    let mut start = anthropic_message(model, json!([]), "end_turn");
+    start["stop_reason"] = Value::Null;
+    let mut frames = vec![sse_event(
+        "message_start",
+        &json!({ "type": "message_start", "message": start }),
+    )];
+    for block in blocks {
+        frames.extend(block);
+    }
+    frames.push(sse_event(
+        "message_delta",
+        &json!({
+            "type": "message_delta",
+            "delta": { "stop_reason": stop_reason, "stop_sequence": Value::Null },
+            "usage": { "output_tokens": 1 },
+        }),
+    ));
+    frames.push(sse_event(
+        "message_stop",
+        &json!({ "type": "message_stop" }),
+    ));
+    frames
+}
+
+/// Two halves of `s`, split on a character boundary near the middle.
+fn halves(s: &str) -> Vec<&str> {
+    let mid = s.len() / 2;
+    let split = s
+        .char_indices()
+        .find(|(i, _)| *i >= mid)
+        .map(|(i, _)| i)
+        .unwrap_or(s.len());
+    if split > 0 && split < s.len() {
+        vec![&s[..split], &s[split..]]
+    } else {
+        vec![s]
+    }
+}
+
+pub fn format_anthropic_text_sse(model: &str, content: &str) -> Vec<String> {
+    let mut block = vec![sse_event(
+        "content_block_start",
+        &json!({
+            "type": "content_block_start",
+            "index": 0,
+            "content_block": { "type": "text", "text": "" },
+        }),
+    )];
+    for part in halves(content) {
+        block.push(sse_event(
+            "content_block_delta",
+            &json!({
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": { "type": "text_delta", "text": part },
+            }),
+        ));
+    }
+    block.push(sse_event(
+        "content_block_stop",
+        &json!({ "type": "content_block_stop", "index": 0 }),
+    ));
+    anthropic_stream(model, vec![block], "end_turn")
+}
+
+pub fn format_anthropic_tool_use_sse(model: &str, calls: &[ScriptedToolCall]) -> Vec<String> {
+    let blocks = calls
+        .iter()
+        .enumerate()
+        .map(|(index, c)| {
+            let input = anthropic_tool_input(&c.arguments).to_string();
+            let mut block = vec![sse_event(
+                "content_block_start",
+                &json!({
+                    "type": "content_block_start",
+                    "index": index,
+                    "content_block": {
+                        "type": "tool_use", "id": c.id, "name": c.name, "input": {},
+                    },
+                }),
+            )];
+            for part in halves(&input) {
+                block.push(sse_event(
+                    "content_block_delta",
+                    &json!({
+                        "type": "content_block_delta",
+                        "index": index,
+                        "delta": { "type": "input_json_delta", "partial_json": part },
+                    }),
+                ));
+            }
+            block.push(sse_event(
+                "content_block_stop",
+                &json!({ "type": "content_block_stop", "index": index }),
+            ));
+            block
+        })
+        .collect();
+    anthropic_stream(model, blocks, "tool_use")
 }

@@ -346,7 +346,16 @@ pub struct AuthBrokerDecl {
     pub env: String,
     pub endpoint_env: String,
     pub placeholder: Option<String>,
+    /// For an agent that takes its endpoint only as an argument (Codex
+    /// 0.177.4: `-c openai_base_url=…`): appended to the entrypoint by
+    /// `agent run`, each `{endpoint}` replaced by the broker URL the
+    /// sandbox's `endpoint_env` holds (`add-agent-recipe-matrix` D3).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub endpoint_args: Vec<String>,
 }
+
+/// The placeholder in [`AuthBrokerDecl::endpoint_args`].
+pub const ENDPOINT_PLACEHOLDER: &str = "{endpoint}";
 
 /// Platform-scoped authentication state kept under sandbox `HOME`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -488,6 +497,8 @@ struct RawAuthBroker {
     env: String,
     endpoint_env: String,
     placeholder: Option<String>,
+    #[serde(default)]
+    endpoint_args: Option<Vec<String>>,
 }
 
 #[derive(Deserialize, Default)]
@@ -762,12 +773,38 @@ pub fn parse_recipe(text: &str, source: RecipeSource) -> Result<LoadedRecipe, Ag
                         cfg_err(&source, format!("auth.{mode}.broker.placeholder: {e}"))
                     })?;
                 }
+                let endpoint_args = match b.endpoint_args {
+                    None => Vec::new(),
+                    Some(args) => {
+                        if args.is_empty() || !args.iter().any(|a| a.contains(ENDPOINT_PLACEHOLDER))
+                        {
+                            return Err(cfg_err(
+                                &source,
+                                format!(
+                                    "auth.{mode}.broker.endpoint_args must name \
+                                     `{ENDPOINT_PLACEHOLDER}` in at least one argument"
+                                ),
+                            ));
+                        }
+                        if let Some(bad) = args.iter().find(|a| a.is_empty() || a.contains('\0')) {
+                            return Err(cfg_err(
+                                &source,
+                                format!(
+                                    "auth.{mode}.broker.endpoint_args has an empty or NUL \
+                                     argument {bad:?}"
+                                ),
+                            ));
+                        }
+                        args
+                    }
+                };
                 Some(AuthBrokerDecl {
                     host: b.host.to_ascii_lowercase(),
                     header: b.header,
                     env: b.env,
                     endpoint_env: b.endpoint_env,
                     placeholder: b.placeholder,
+                    endpoint_args,
                 })
             }
         };
@@ -1513,6 +1550,12 @@ impl ResolvedRecipe {
                 feed_str(&mut h, &b.env);
                 feed_str(&mut h, &b.endpoint_env);
                 feed_opt_str(&mut h, b.placeholder.as_deref());
+                // Fed only when declared, so a recipe without it keeps
+                // its `recipe_digest`.
+                if !b.endpoint_args.is_empty() {
+                    h.update(b"endpoint_args");
+                    feed_str_slice(&mut h, &b.endpoint_args);
+                }
             }
         }
         if let Some(st) = self.auth.state.get(&self.platform) {

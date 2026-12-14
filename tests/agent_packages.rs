@@ -668,9 +668,14 @@ fn cli_agent_list_help_and_wrong_side_enforcement() {
     assert!(stdout.contains("user-custom 0.1.0 [user ("), "{stdout}");
     for line in stdout.lines() {
         let marked = line.contains("re-signed (ad-hoc)");
-        // The embedded `claude-code` re-signs on `macos-arm64` only.
+        // The embedded recipes whose macOS binary is hardened without
+        // `allow-dyld-environment-variables` re-sign on `macos-arm64` only
+        // (`add-agent-recipe-matrix` 1.2). Amp carries the entitlement, so it
+        // doesn't.
+        let embedded_resigned = ["claude-code ", "codex ", "copilot ", "crush "];
         let expected = line.starts_with("user-resigned ")
-            || (line.starts_with("claude-code ") && host.platform_id == "macos-arm64");
+            || (embedded_resigned.iter().any(|p| line.starts_with(p))
+                && host.platform_id == "macos-arm64");
         assert_eq!(marked, expected, "{line}");
         if marked {
             assert!(

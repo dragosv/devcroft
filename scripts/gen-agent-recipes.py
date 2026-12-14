@@ -92,7 +92,7 @@ def render_recipe(recipe: dict[str, object], registry_info: dict[str, object]) -
         emit_kv_section(lines, f"auth.{mode}", top_auth)
         if "broker" in mode_cfg:
             lines.append(f"[auth.{mode}.broker]")
-            for key in ("host", "header", "env", "endpoint_env", "placeholder"):
+            for key in ("host", "header", "env", "endpoint_env", "placeholder", "endpoint_args"):
                 if key in mode_cfg["broker"]:
                     lines.append(f"{key} = {fmt_val(mode_cfg['broker'][key])}")
             lines.append("")

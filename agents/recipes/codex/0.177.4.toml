@@ -1,0 +1,33 @@
+# Generated from agents/seed.toml by scripts/gen-agent-recipes.py; do not edit by hand.
+# upstream=openai/codex tag=rust-v0.177.4 revision=2026-12-release-pin
+schema_version = 1
+name = "codex"
+version = "0.177.4"
+acp = false
+state_paths = [".codex"]
+reserved_env = []
+hosts = ["api.openai.com"]
+default_auth = "api-key"
+
+[components]
+codex = "0.177.4"
+
+[entrypoints]
+interactive = ["codex-aarch64-apple-darwin"]
+
+[auth.api-key.broker]
+host = "api.openai.com"
+header = "authorization"
+env = "CODEX_API_KEY"
+endpoint_env = "OPENAI_BASE_URL"
+placeholder = "sk-devcroft-{}"
+endpoint_args = ["-c", "openai_base_url={endpoint}/v1"]
+
+[[platforms.macos-arm64.artifacts]]
+url = "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-aarch64-apple-darwin.tar.gz"
+sha256 = "sha256:3e43ec65bf306ff632639c68dda3be8569abae488898e5ac32fd33ddaf0338f1"
+layout = "archive"
+archive_format = "tar.gz"
+arch = "aarch64"
+min_os = "11.0"
+macos_signature = "adhoc"

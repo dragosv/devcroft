@@ -1,0 +1,33 @@
+# Generated from agents/seed.toml by scripts/gen-agent-recipes.py; do not edit by hand.
+# upstream=registry.npmjs.org/@ampcode/cli-darwin-arm64 tag=0.0.1797177637-gd129ff revision=2026-12-release-pin
+schema_version = 1
+name = "amp"
+version = "0.0.1797177637-gd129ff"
+acp = false
+state_paths = [".config/amp", ".local/share/amp", ".cache/amp"]
+reserved_env = []
+hosts = ["ampcode.com"]
+default_auth = "api-key"
+
+[components]
+amp = "0.0.1797177637-gd129ff"
+
+[entrypoints]
+interactive = ["package/amp"]
+
+[requires.macos-arm64]
+system_data = ["icu"]
+
+[auth.api-key.broker]
+host = "ampcode.com"
+header = "authorization"
+env = "AMP_API_KEY"
+endpoint_env = "AMP_URL"
+
+[[platforms.macos-arm64.artifacts]]
+url = "https://registry.npmjs.org/@ampcode/cli-darwin-arm64/-/cli-darwin-arm64-0.0.1797177637-gd129ff.tgz"
+sha256 = "sha256:c9fa6f4aed3e2dec7d34c78cf13008cbea78a296248b6397087e55e1c9732917"
+layout = "archive"
+archive_format = "tar.gz"
+arch = "aarch64"
+min_os = "13.0"

@@ -995,3 +995,68 @@ fn macos_signature_is_macos_only_adhoc_only_and_fed_to_ids_only_when_declared() 
         assert!(err.to_string().contains("macos_signature"), "{what}: {err}");
     }
 }
+
+/// `add-agent-recipe-matrix` D3: `endpoint_args` must name `{endpoint}`,
+/// is fed to `recipe_digest` only when declared, and `agent run` replaces
+/// `{endpoint}` with the URL `up` exported for the broker's `endpoint_env`.
+#[test]
+fn endpoint_args_are_validated_fed_only_when_declared_and_expanded() {
+    let base = minimal_valid_recipe_toml();
+    let anchor = "placeholder = \"sk-devcroft-{}\"\n";
+    assert_eq!(base.matches(anchor).count(), 1);
+    let with = |args: &str| base.replace(anchor, &format!("{anchor}endpoint_args = {args}\n"));
+    let declared = with(r#"["-c", "openai_base_url={endpoint}/v1"]"#);
+    for bad in [
+        r#"[]"#,
+        r#"["-c", "openai_base_url=x"]"#,
+        r#"["{endpoint}", ""]"#,
+    ] {
+        let err = parse_recipe(&with(bad), RecipeSource::Embedded).unwrap_err();
+        assert_eq!(err.layer(), "config", "{bad}: {err}");
+    }
+    let plain = parse_recipe(base, RecipeSource::Embedded)
+        .unwrap()
+        .resolve("macos-arm64", None)
+        .unwrap();
+    let args = parse_recipe(&declared, RecipeSource::Embedded)
+        .unwrap()
+        .resolve("macos-arm64", None)
+        .unwrap();
+    assert!(plain.auth.broker.as_ref().unwrap().endpoint_args.is_empty());
+    assert_eq!(plain.object_id(), args.object_id(), "artifacts unchanged");
+    assert_ne!(plain.recipe_digest(), args.recipe_digest());
+
+    let broker = |env: &str| crate::config::BrokerDecl {
+        host: "h.example".into(),
+        header: "authorization".into(),
+        env: format!("{env}_KEY"),
+        endpoint_env: env.into(),
+        placeholder: None,
+    };
+    let recorded = |resolved: super::recipe::ResolvedRecipe| crate::lifecycle::RecordedAgent {
+        recipe: resolved.name.clone(),
+        requested_version: None,
+        resolved_version: resolved.version.clone(),
+        auth_mode: "api-key".into(),
+        source: RecipeSource::Embedded.display_label(),
+        selection_provenance: "[agent]".into(),
+        protocol_version: 1,
+        object_id: resolved.object_id(),
+        recipe_digest: resolved.recipe_digest(),
+        resolved_recipe: resolved,
+    };
+    let brokers = [broker("OTHER_URL"), broker("FIXTURE_BASE_URL")];
+    assert_eq!(
+        super::run::broker_endpoint_args(&recorded(args.clone()), &brokers, Some(4242)).unwrap(),
+        ["-c", "openai_base_url=http://127.0.0.1:4242/broker1/v1"]
+    );
+    assert!(
+        super::run::broker_endpoint_args(&recorded(plain), &brokers, Some(4242))
+            .unwrap()
+            .is_empty()
+    );
+    let err =
+        super::run::broker_endpoint_args(&recorded(args), &brokers[..1], Some(4242)).unwrap_err();
+    assert_eq!(err.layer(), "config", "{err}");
+    assert!(err.to_string().contains("FIXTURE_BASE_URL"), "{err}");
+}

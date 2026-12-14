@@ -21,6 +21,29 @@ repository = "downloads.claude.ai/claude-code-releases"
 tag = "2.1.332"
 revision = "2026-12-release-pin"
 
+# add-agent-recipe-matrix (2026-12-13): each vendor's own release, macos-arm64
+# only. GitHub publishes an asset digest; npm an `integrity` (SHA-512) the
+# downloaded tarball was checked against before its SHA-256 was pinned.
+[registries.github_openai_codex]
+repository = "openai/codex"
+tag = "rust-v0.177.4"
+revision = "2026-12-release-pin"
+
+[registries.github_charmbracelet_crush]
+repository = "charmbracelet/crush"
+tag = "v1.0.0"
+revision = "2026-12-release-pin"
+
+[registries.github_github_copilot_cli]
+repository = "github/copilot-cli"
+tag = "v1.0.125"
+revision = "2026-12-release-pin"
+
+[registries.npm_ampcode_cli_darwin_arm64]
+repository = "registry.npmjs.org/@ampcode/cli-darwin-arm64"
+tag = "0.0.1797177637-gd129ff"
+revision = "2026-12-release-pin"
+
 [[recipes]]
 name = "goose"
 version = "1.62.0"
@@ -170,3 +193,147 @@ dest = "claude"
 arch = "aarch64"
 min_os = "13.0"
 macos_signature = "adhoc"
+
+[[recipes]]
+name = "codex"
+version = "0.177.4"
+registry = "github_openai_codex"
+acp = false
+state_paths = [".codex"]
+reserved_env = []
+hosts = ["api.openai.com"]
+default_auth = "api-key"
+
+[recipes.components]
+codex = "0.177.4"
+
+[recipes.entrypoints]
+interactive = ["codex-aarch64-apple-darwin"]
+
+# Codex 0.177.4 reads its endpoint only from config, not from a variable
+# (measured 2026-12-13): `agent run` passes it as `-c openai_base_url=…`.
+# `OPENAI_BASE_URL` still names where `up` exports the broker URL.
+[recipes.auth.api-key.broker]
+host = "api.openai.com"
+header = "authorization"
+env = "CODEX_API_KEY"
+endpoint_env = "OPENAI_BASE_URL"
+placeholder = "sk-devcroft-{}"
+endpoint_args = ["-c", "openai_base_url={endpoint}/v1"]
+
+# Hardened without allow-dyld-environment-variables (team 2DC432GLL2).
+[[recipes.platforms.macos-arm64.artifacts]]
+url = "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-aarch64-apple-darwin.tar.gz"
+sha256 = "sha256:3e43ec65bf306ff632639c68dda3be8569abae488898e5ac32fd33ddaf0338f1"
+layout = "archive"
+archive_format = "tar.gz"
+arch = "aarch64"
+min_os = "11.0"
+macos_signature = "adhoc"
+
+[[recipes]]
+name = "crush"
+version = "1.0.0"
+registry = "github_charmbracelet_crush"
+acp = false
+state_paths = [".config/crush", ".local/share/crush"]
+reserved_env = []
+hosts = ["api.anthropic.com"]
+default_auth = "api-key"
+
+[recipes.components]
+crush = "1.0.0"
+
+[recipes.entrypoints]
+interactive = ["crush_1.0.0_Darwin_arm64/crush"]
+
+[recipes.auth.api-key.broker]
+host = "api.anthropic.com"
+header = "x-api-key"
+env = "ANTHROPIC_API_KEY"
+endpoint_env = "ANTHROPIC_API_ENDPOINT"
+placeholder = "sk-ant-api03-{}"
+
+# Hardened without allow-dyld-environment-variables (team X3UBLT2DDB).
+[[recipes.platforms.macos-arm64.artifacts]]
+url = "https://github.com/charmbracelet/crush/releases/download/v1.0.0/crush_1.0.0_Darwin_arm64.tar.gz"
+sha256 = "sha256:028640796960b6c9533204d4ecf49ddda8617c81f934f71ebd66311ed0b351d7"
+layout = "archive"
+archive_format = "tar.gz"
+arch = "aarch64"
+min_os = "13.0"
+macos_signature = "adhoc"
+
+[[recipes]]
+name = "copilot"
+version = "1.0.125"
+registry = "github_github_copilot_cli"
+acp = false
+state_paths = [".copilot"]
+reserved_env = []
+# COPILOT_API_URL replaces api.github.com (measured 2026-12-13: unset, the
+# CLI CONNECTs only there; set, it sends GET /meta with the token). Model
+# traffic to api.githubcopilot.com is unmeasured with a dummy token.
+hosts = ["api.github.com", "api.githubcopilot.com"]
+default_auth = "api-key"
+
+[recipes.components]
+copilot = "1.0.125"
+
+[recipes.entrypoints]
+interactive = ["copilot"]
+
+# Copilot rejects a classic ghp_ token locally, so the placeholder has a
+# fine-grained token's shape.
+[recipes.auth.api-key.broker]
+host = "api.github.com"
+header = "authorization"
+env = "COPILOT_GITHUB_TOKEN"
+endpoint_env = "COPILOT_API_URL"
+placeholder = "github_pat_{}"
+
+# Hardened without allow-dyld-environment-variables (team VEKTX9H2N7).
+[[recipes.platforms.macos-arm64.artifacts]]
+url = "https://github.com/github/copilot-cli/releases/download/v1.0.125/copilot-darwin-arm64.tar.gz"
+sha256 = "sha256:9a516ad3f782ee68bc9e18d6b85e87ac4253c53cbf2e87154a9da750563b3c1b"
+layout = "archive"
+archive_format = "tar.gz"
+arch = "aarch64"
+min_os = "13.5"
+macos_signature = "adhoc"
+
+[[recipes]]
+name = "amp"
+version = "0.0.1797177637-gd129ff"
+registry = "npm_ampcode_cli_darwin_arm64"
+acp = false
+state_paths = [".config/amp", ".local/share/amp", ".cache/amp"]
+reserved_env = []
+hosts = ["ampcode.com"]
+default_auth = "api-key"
+
+[recipes.components]
+amp = "0.0.1797177637-gd129ff"
+
+[recipes.entrypoints]
+interactive = ["package/amp"]
+
+# Bun links the system ICU on macOS.
+[recipes.requires.macos-arm64]
+system_data = ["icu"]
+
+[recipes.auth.api-key.broker]
+host = "ampcode.com"
+header = "authorization"
+env = "AMP_API_KEY"
+endpoint_env = "AMP_URL"
+
+# Hardened, but carries allow-dyld-environment-variables (team PZT9BJUAA5):
+# the redirect reaches it without re-signing.
+[[recipes.platforms.macos-arm64.artifacts]]
+url = "https://registry.npmjs.org/@ampcode/cli-darwin-arm64/-/cli-darwin-arm64-0.0.1797177637-gd129ff.tgz"
+sha256 = "sha256:c9fa6f4aed3e2dec7d34c78cf13008cbea78a296248b6397087e55e1c9732917"
+layout = "archive"
+archive_format = "tar.gz"
+arch = "aarch64"
+min_os = "13.0"

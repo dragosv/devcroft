@@ -352,3 +352,119 @@ fn handles_client_cancellation_mid_sse_stream_cleanly() {
     assert!(transcript.violations.is_empty());
     assert_eq!(transcript.requests.len(), 1);
 }
+
+/// `add-claude-agent-recipe` 2.3: Anthropic Messages. A first turn answers
+/// with a streamed `tool_use` block, the `tool_result` that comes back is
+/// matched like an OpenAI tool message, and the last turn is a JSON text
+/// message.
+#[test]
+fn anthropic_messages_tool_use_sse_and_tool_result_matching() {
+    let rule = |id: &str, last_role: &str, tool: Option<&str>, out: Option<&str>, response| Rule {
+        id: id.into(),
+        method: None,
+        path_prefix: Some("/v1/messages".into()),
+        match_contains: vec![],
+        match_last_role: Some(last_role.into()),
+        match_last_tool_name: tool.map(Into::into),
+        match_last_tool_output_contains: out.map(Into::into),
+        expected_tools: vec!["Write".into()],
+        response,
+        sse_chunk_delay_ms: None,
+        abort_after_chunks: None,
+    };
+    let scenario = Scenario {
+        protocol: Protocol::AnthropicMessages,
+        expected_auth: Some(ExpectedAuth {
+            header: "x-api-key".into(),
+            expected_value: "sk-ant-synthetic".into(),
+            forbidden_values: vec![],
+        }),
+        forbidden_in_prompt: vec![],
+        rules: vec![
+            rule(
+                "after-write",
+                "tool",
+                Some("Write"),
+                Some("created"),
+                RuleResponse::Text {
+                    content: "ALL_DONE".into(),
+                },
+            ),
+            rule(
+                "write",
+                "user",
+                None,
+                None,
+                RuleResponse::ToolCalls {
+                    calls: vec![ScriptedToolCall {
+                        id: "toolu_1".into(),
+                        name: "Write".into(),
+                        arguments: serde_json::json!({"file_path": "a.txt", "content": "hi"}),
+                    }],
+                },
+            ),
+        ],
+    };
+    let handle = spawn_server(ServerConfig {
+        scenario_path: None,
+        scenario,
+        port_file: None,
+        ca_out: None,
+        record_out: None,
+        plain_http: true,
+    })
+    .unwrap();
+    let auth = [("x-api-key", "sk-ant-synthetic")];
+    let tools = r#"[{"name":"Write","input_schema":{"type":"object"}}]"#;
+
+    let body1 = format!(
+        r#"{{"model":"claude-x","stream":true,"tools":{tools},"messages":[{{"role":"user","content":"write a.txt"}}]}}"#
+    );
+    let r1 = plain_post(handle.port, "/v1/messages?beta=true", &auth, &body1);
+    assert!(r1.starts_with("HTTP/1.1 200 OK"), "{r1}");
+    assert!(r1.contains("text/event-stream"), "{r1}");
+    for event in [
+        "event: message_start",
+        "event: content_block_start",
+        "\"type\":\"tool_use\"",
+        "\"input_json_delta\"",
+        "event: content_block_stop",
+        "\"stop_reason\":\"tool_use\"",
+        "event: message_stop",
+    ] {
+        assert!(r1.contains(event), "{event} missing: {r1}");
+    }
+    // The partial JSON pieces join into the scripted input.
+    let joined: String = r1
+        .lines()
+        .filter_map(|l| l.strip_prefix("data: "))
+        .filter_map(|d| serde_json::from_str::<serde_json::Value>(d).ok())
+        .filter_map(|v| v["delta"]["partial_json"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(&joined).unwrap(),
+        serde_json::json!({"file_path": "a.txt", "content": "hi"})
+    );
+
+    let body2 = format!(
+        r#"{{"model":"claude-x","stream":false,"tools":{tools},"messages":[{{"role":"user","content":"write a.txt"}},{{"role":"assistant","content":[{{"type":"tool_use","id":"toolu_1","name":"Write","input":{{}}}}]}},{{"role":"user","content":[{{"type":"tool_result","tool_use_id":"toolu_1","content":[{{"type":"text","text":"File created"}}]}}]}},{{"role":"system","content":[{{"type":"text","text":"env"}}]}}]}}"#
+    );
+    let r2 = plain_post(handle.port, "/v1/messages", &auth, &body2);
+    assert!(r2.starts_with("HTTP/1.1 200 OK"), "{r2}");
+    assert!(r2.contains("\"type\":\"message\""), "{r2}");
+    assert!(r2.contains("ALL_DONE"), "{r2}");
+    assert!(r2.contains("\"stop_reason\":\"end_turn\""), "{r2}");
+
+    let transcript = handle.shutdown();
+    assert!(
+        transcript.violations.is_empty(),
+        "{:?}",
+        transcript.violations
+    );
+    let rules: Vec<_> = transcript
+        .requests
+        .iter()
+        .map(|r| r.matched_rule.as_deref())
+        .collect();
+    assert_eq!(rules, [Some("write"), Some("after-write")]);
+}

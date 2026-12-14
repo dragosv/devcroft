@@ -5,8 +5,24 @@ use super::recipe::{LoadedRecipe, RecipeSource, parse_recipe};
 
 const EMBEDDED_RECIPE_TEXTS: &[(&str, &str)] = &[
     (
+        "amp/0.0.1797177637-gd129ff.toml",
+        include_str!("../../agents/recipes/amp/0.0.1797177637-gd129ff.toml"),
+    ),
+    (
         "claude-code/2.1.332.toml",
         include_str!("../../agents/recipes/claude-code/2.1.332.toml"),
+    ),
+    (
+        "codex/0.177.4.toml",
+        include_str!("../../agents/recipes/codex/0.177.4.toml"),
+    ),
+    (
+        "copilot/1.0.125.toml",
+        include_str!("../../agents/recipes/copilot/1.0.125.toml"),
+    ),
+    (
+        "crush/1.0.0.toml",
+        include_str!("../../agents/recipes/crush/1.0.0.toml"),
     ),
     (
         "goose/1.62.0.toml",

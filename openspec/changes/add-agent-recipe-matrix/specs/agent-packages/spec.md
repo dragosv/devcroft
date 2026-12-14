@@ -34,3 +34,24 @@ pinned at first download.
 - **WHEN** the Cursor agent's `agent-cli-package.tar.gz` is pinned
 - **THEN** its row's `artifact-integrity` is `unknown`, naming the missing
   published digest, and the row is unqualified
+
+### Requirement: A recipe can pass its broker endpoint as an argument
+A recipe's `[auth.<mode>.broker]` MAY declare `endpoint_args`, a list of
+arguments at least one of which contains `{endpoint}`. `agent run` SHALL
+append them to the entrypoint's arguments, before the user's own, with each
+`{endpoint}` replaced by the URL the sandbox holds under the broker's
+`endpoint_env`. The list SHALL feed `recipe_digest` only when declared. An
+empty list, a list without `{endpoint}`, or an empty argument SHALL be
+refused at layer `config`; a sandbox that records no broker for that
+`endpoint_env` SHALL make `agent run` fail at layer `config`, naming it.
+
+#### Scenario: Codex takes its endpoint as a flag
+- **WHEN** the `codex` recipe declares
+  `endpoint_args = ["-c", "openai_base_url={endpoint}/v1"]` and the user runs
+  `agent run codex -- exec "say ok"`
+- **THEN** Codex starts with `-c openai_base_url=http://127.0.0.1:<port>/broker<n>/v1`
+  before `exec "say ok"`, and its first model request reaches the broker
+
+#### Scenario: A recipe without it
+- **WHEN** a recipe's broker declares no `endpoint_args`
+- **THEN** its `recipe_digest` is the one it had before the field existed

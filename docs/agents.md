@@ -238,8 +238,16 @@ agents, stopped the rest, and each is fixed:
   `system_data = ["icu"]` and `temp_env = ["CLAUDE_CODE_TMPDIR"]`, which the
   keeper points at the session's `TMPDIR`. Through `agent run` from a user
   copy of it, `claude -p` reached `api.anthropic.com` through the broker on
-  macOS (2026-12-13). The embedded recipe isn't qualified yet, so `up`
-  refuses it (`add-claude-agent-recipe`).
+  macOS (2026-12-13). Its qualification row (`agents/qualification-record.toml`)
+  passes every probe but `osc7501-transport`, which no agent has yet, so the
+  embedded recipe is unqualified like goose and `up` refuses it
+  (`add-claude-agent-recipe`). For the edit probe, `fake-llm` now speaks
+  Anthropic Messages: through `agent run` from a user copy with the broker
+  pointed at it, `claude -p --allowedTools Write,Bash` created
+  `src/hello.txt` with its Write tool and checked it with `grep` from its
+  Bash tool, over three streamed turns that each carried the host key the
+  broker added. Claude Code 2.1.332 ends each request's `messages` with a
+  `system` message, which `fake-llm` skips when it matches a turn.
 
   The recipe also declares `macos_signature = "adhoc"`: Anthropic signs
   2.1.332 with the hardened runtime and without the entitlement that keeps
@@ -427,5 +435,6 @@ from [agents/qualification-record.toml](../agents/qualification-record.toml).
 | opencode | 2.5.1 | `sha256:f24bb` | 0.0.1 | seatbelt macos-15.8.3 | macos-arm64 | `agent run` | `api-key` | unqualified | mandatory probe broker-route has status skipped; mandatory probe workspace-edit-test has status skipped; mandatory probe osc7501-transport has status skipped |
 | goose | 1.62.0 | `sha256:cf716` | 0.0.1 | seatbelt macos-15.8.3 | macos-arm64 | `agent run` | `api-key` | unqualified | mandatory probe osc7501-transport has status skipped |
 | fx | 0.0.19 | `sha256:851a5` | 0.0.1 | seatbelt macos-15.8.3 | macos-arm64 | `agent run` | `api-key` | unqualified | mandatory probe broker-route has status fail; mandatory probe workspace-edit-test has status skipped; mandatory probe osc7501-transport has status skipped |
+| claude-code | 2.1.332 | `sha256:5b821` | 0.0.1 | seatbelt macos-15.8.3 | macos-arm64 | `agent run` | `api-key` | unqualified | mandatory probe osc7501-transport has status skipped |
 <!-- qualification-record:end -->
 

@@ -1944,3 +1944,30 @@ or clock), run when recipes are generated or at most once at `up`, its
 output validated like any recipe and recorded in `recipe_digest`, `Meta` and
 `policy --render`, and its signature covering the plugin's bytes. That is
 its own OpenSpec change.
+
+---
+
+### Deferred: embedded recipes for Aider and Antigravity
+
+**Considered (2026-12-13), with `add-agent-recipe-matrix`, which pins a
+recipe for each agent measured in a closure sample:** recipes for Aider and
+Antigravity alongside the others.
+
+**Not taken now, because the property each needs fails:**
+
+- **Aider: a self-contained, verified artifact.** A recipe pins files a
+  vendor publishes with a digest and runs them from a read-only object
+  (`add-agent-packages`). Aider is a Python application installed from
+  dozens of wheels; it publishes no self-contained release. A recipe would
+  need a Python runtime plus a resolved, hashed wheel set, a new artifact
+  shape with its own install step, which `add-agent-packages` keeps out
+  (no install scripts).
+- **Antigravity: a platform that can run it.** It needs
+  `network.loopback = "any"`, which is Linux-only, so it can't run on
+  `macos-arm64`, the one platform the change measures.
+
+**Revisit when** Aider ships a standalone build (a PyInstaller-style
+binary or a relocatable bundle with published digests), or a recipe shape for
+a pinned interpreter plus a lockfile of hashed wheels exists; and for
+Antigravity, when a Linux host is measured, or macOS gets a loopback mode
+it can use.

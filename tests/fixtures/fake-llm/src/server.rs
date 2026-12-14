@@ -11,8 +11,10 @@ use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use rustls::pki_types::PrivateKeyDer;
 
 use crate::protocol::{
-    Protocol, format_openai_text_json, format_openai_text_sse, format_openai_tool_calls_json,
-    format_openai_tool_calls_sse, parse_model_request,
+    Protocol, format_anthropic_text_json, format_anthropic_text_sse,
+    format_anthropic_tool_use_json, format_anthropic_tool_use_sse, format_openai_text_json,
+    format_openai_text_sse, format_openai_tool_calls_json, format_openai_tool_calls_sse,
+    parse_model_request,
 };
 use crate::scenario::{
     ExpectedAuth, RecordedRequest, Rule, RuleResponse, Scenario, Transcript, Violation, match_rule,
@@ -469,38 +471,31 @@ fn process_http(io: &mut impl ReadWrite, state: &SharedState) {
             let _ = write_json_response(io, *status, &body.to_string());
         }
         RuleResponse::Text { .. } | RuleResponse::ToolCalls { .. } => {
-            if state.scenario.protocol == Protocol::AnthropicMessages {
-                let err_body = serde_json::json!({
-                    "error": "anthropic-messages response serializer not yet implemented (reserved for add-claude-agent-recipe)"
-                })
-                .to_string();
-                let _ = write_json_response(io, 501, &err_body);
-                record_entry(
-                    state,
-                    &req,
-                    &parsed,
-                    Some(rule.id.clone()),
-                    501,
-                    vec![Violation {
-                        sequence: next_seq,
-                        kind: "unimplemented-protocol".to_owned(),
-                        detail: "anthropic-messages stub".to_owned(),
-                    }],
-                );
-                return;
-            }
             record_entry(state, &req, &parsed, Some(rule.id.clone()), 200, Vec::new());
-            send_openai_response(io, model, rule, parsed.stream);
+            send_model_response(io, state.scenario.protocol, model, rule, parsed.stream);
         }
     }
 }
 
-fn send_openai_response(io: &mut impl Write, model: &str, rule: &Rule, stream: bool) {
+fn send_model_response(
+    io: &mut impl Write,
+    protocol: Protocol,
+    model: &str,
+    rule: &Rule,
+    stream: bool,
+) {
+    let anthropic = protocol == Protocol::AnthropicMessages;
     if stream {
-        let chunks = match &rule.response {
-            RuleResponse::Text { content } => format_openai_text_sse(model, content),
-            RuleResponse::ToolCalls { calls } => format_openai_tool_calls_sse(model, calls),
-            RuleResponse::RawJson { .. } => unreachable!(),
+        let chunks = match (&rule.response, anthropic) {
+            (RuleResponse::Text { content }, false) => format_openai_text_sse(model, content),
+            (RuleResponse::ToolCalls { calls }, false) => {
+                format_openai_tool_calls_sse(model, calls)
+            }
+            (RuleResponse::Text { content }, true) => format_anthropic_text_sse(model, content),
+            (RuleResponse::ToolCalls { calls }, true) => {
+                format_anthropic_tool_use_sse(model, calls)
+            }
+            (RuleResponse::RawJson { .. }, _) => unreachable!(),
         };
         let head = b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n";
         if io.write_all(head).is_err() || io.flush().is_err() {
@@ -521,10 +516,16 @@ fn send_openai_response(io: &mut impl Write, model: &str, rule: &Rule, stream: b
             }
         }
     } else {
-        let body = match &rule.response {
-            RuleResponse::Text { content } => format_openai_text_json(model, content),
-            RuleResponse::ToolCalls { calls } => format_openai_tool_calls_json(model, calls),
-            RuleResponse::RawJson { .. } => unreachable!(),
+        let body = match (&rule.response, anthropic) {
+            (RuleResponse::Text { content }, false) => format_openai_text_json(model, content),
+            (RuleResponse::ToolCalls { calls }, false) => {
+                format_openai_tool_calls_json(model, calls)
+            }
+            (RuleResponse::Text { content }, true) => format_anthropic_text_json(model, content),
+            (RuleResponse::ToolCalls { calls }, true) => {
+                format_anthropic_tool_use_json(model, calls)
+            }
+            (RuleResponse::RawJson { .. }, _) => unreachable!(),
         };
         let _ = write_json_response(io, 200, &body.to_string());
     }

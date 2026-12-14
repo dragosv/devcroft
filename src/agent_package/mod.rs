@@ -39,8 +39,8 @@ pub use recipe::{
     ResolvedRecipe, parse_recipe,
 };
 pub use run::{
-    AgentRunAction, build_agent_launch_env, check_qualified_object, ensure_recorded_materialized,
-    plan_agent_run, resolve_interactive_argv,
+    AgentRunAction, broker_endpoint_args, build_agent_launch_env, check_qualified_object,
+    ensure_recorded_materialized, plan_agent_run, resolve_interactive_argv,
 };
 pub use selection::{
     AGENT_PROTOCOL_VERSION, AgentCliFlags, AgentStaleness, AuthModeTransition, RemedyTarget,

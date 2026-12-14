@@ -1,0 +1,32 @@
+# Generated from agents/seed.toml by scripts/gen-agent-recipes.py; do not edit by hand.
+# upstream=charmbracelet/crush tag=v1.0.0 revision=2026-12-release-pin
+schema_version = 1
+name = "crush"
+version = "1.0.0"
+acp = false
+state_paths = [".config/crush", ".local/share/crush"]
+reserved_env = []
+hosts = ["api.anthropic.com"]
+default_auth = "api-key"
+
+[components]
+crush = "1.0.0"
+
+[entrypoints]
+interactive = ["crush_1.0.0_Darwin_arm64/crush"]
+
+[auth.api-key.broker]
+host = "api.anthropic.com"
+header = "x-api-key"
+env = "ANTHROPIC_API_KEY"
+endpoint_env = "ANTHROPIC_API_ENDPOINT"
+placeholder = "sk-ant-api03-{}"
+
+[[platforms.macos-arm64.artifacts]]
+url = "https://github.com/charmbracelet/crush/releases/download/v1.0.0/crush_1.0.0_Darwin_arm64.tar.gz"
+sha256 = "sha256:028640796960b6c9533204d4ecf49ddda8617c81f934f71ebd66311ed0b351d7"
+layout = "archive"
+archive_format = "tar.gz"
+arch = "aarch64"
+min_os = "13.0"
+macos_signature = "adhoc"

@@ -209,3 +209,73 @@ observed = "pending OSC 7501 implementation (task group 2)"
 status = "skipped"
 note = "Comparator run failed at broker-route before session turn."
 
+
+[[rows]]
+recipe = "claude-code"
+recipe_version = "2.1.332"
+artifact_digest = "sha256:5b8214f8f082f3187420b27b4063b9b4f4d9412cd66ea436d6d1966ad582700f"
+object_digest = "sha256:c5822d48d77cf027e2e96b33f1519f8bdf80b438e386f7cbfbed37a1a73bb933"
+devcroft_version = "0.0.1"
+platform = "macos-arm64"
+launch_path = "agent run"
+auth_mode = "api-key"
+
+[rows.backend]
+kind = "seatbelt"
+version = "macos-15.8.3"
+
+[rows.probes.artifact-integrity]
+mandatory = true
+declared = "sha256:5b8214f8f082f3187420b27b4063b9b4f4d9412cd66ea436d6d1966ad582700f"
+observed = "sha256:5b8214f8f082f3187420b27b4063b9b4f4d9412cd66ea436d6d1966ad582700f"
+status = "pass"
+note = "downloads.claude.ai claude-code-releases 2.1.332 darwin-arm64/claude verified against the release manifest's SHA-256 before devcroft re-signed it; the re-signed object's receipt is object_digest (add-agent-adhoc-resign), 2026-12-13."
+
+[rows.probes.header-abi]
+mandatory = true
+declared = "arm64 Mach-O dynamic system dylibs only"
+observed = "arm64 Mach-O dynamic system dylibs only"
+status = "pass"
+note = "Thin arm64 Mach-O (minos 13.0) linking /usr/lib/{libicucore.A,libresolv.9,libc++.1,libSystem.B}.dylib; after the re-sign, ad-hoc (flags 0x2), no team, identifier com.anthropic.claude-code."
+
+[rows.probes.readonly-object]
+mandatory = true
+declared = "0o555 immutable object outside workspace"
+observed = "0o555 immutable object outside workspace"
+status = "pass"
+note = "Invoked by absolute path from the 0o555 object directory under the agent store; state written under the sandbox HOME's .claude."
+
+[rows.probes.path-unchanged]
+mandatory = true
+declared = "sandbox PATH without bin overlay"
+observed = "sandbox PATH without bin overlay"
+status = "pass"
+note = "Executed by absolute object path without modifying sandbox PATH; its Bash tool ran the project's bash from the closure, as exec.log recorded."
+
+[rows.probes.sandbox-exec]
+mandatory = true
+declared = "starts cleanly under Seatbelt"
+observed = "starts cleanly under Seatbelt"
+status = "pass"
+note = "Re-signed, the redirect library loads in the agent: a literal /bin/sh -c from it ran the sandbox's shell (exec.log). On the vendor's signature the same spawn failed with EPERM. The recipe declares system_data = [\"icu\"] and temp_env = [\"CLAUDE_CODE_TMPDIR\"]."
+
+[rows.probes.broker-route]
+mandatory = true
+declared = "single-endpoint Anthropic Messages broker egress via ANTHROPIC_BASE_URL"
+observed = "single-endpoint Anthropic Messages broker egress via ANTHROPIC_BASE_URL"
+status = "pass"
+note = "Three POST /v1/messages?beta=true SSE turns through the proxy to Level 4 fake-llm (anthropic-messages), each carrying the host key in x-api-key while the sandbox held the placeholder; no violations (2026-12-13). Level 5 live provider API run pending."
+
+[rows.probes.workspace-edit-test]
+mandatory = true
+declared = "creates or edits workspace file and runs shell check"
+observed = "creates or edits workspace file and runs shell check"
+status = "pass"
+note = "claude -p with --allowedTools Write,Bash created src/hello.txt via the Write tool and ran grep via the Bash tool against Level 4 fake-llm inside Seatbelt; the final turn matched only after the check printed CHECK-PASSED."
+
+[rows.probes.osc7501-transport]
+mandatory = true
+declared = "in-band OSC 7501 broker transport"
+observed = "pending OSC 7501 implementation (task group 2)"
+status = "skipped"
+note = "Level 4 verified through the TCP proxy and fake-llm; OSC 7501 in-band transport and a Level 5 live API run remain pending, as for goose."
