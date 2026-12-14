@@ -210,3 +210,281 @@ declared = "in-band OSC 7501 broker transport"
 observed = "pending OSC 7501 implementation (task group 2)"
 status = "skipped"
 note = "Level 4 verified through the TCP proxy and fake-llm; OSC 7501 in-band transport and a Level 5 live API run remain pending, as for goose."
+
+[[rows]]
+recipe = "codex"
+recipe_version = "0.177.4"
+artifact_digest = "sha256:3e43ec65bf306ff632639c68dda3be8569abae488898e5ac32fd33ddaf0338f1"
+object_digest = "sha256:2bfd0156d1155f4a075911e7d5aaaf23761916a0e23c4a189ed11e6155c15a79"
+devcroft_version = "0.0.1"
+platform = "macos-arm64"
+launch_path = "agent run"
+auth_mode = "api-key"
+
+[rows.backend]
+kind = "seatbelt"
+version = "macos-15.8.3"
+
+[rows.probes.artifact-integrity]
+mandatory = true
+declared = "sha256:3e43ec65bf306ff632639c68dda3be8569abae488898e5ac32fd33ddaf0338f1"
+observed = "sha256:3e43ec65bf306ff632639c68dda3be8569abae488898e5ac32fd33ddaf0338f1"
+status = "pass"
+note = "openai/codex rust-v0.177.4 codex-aarch64-apple-darwin.tar.gz verified against GitHub's published asset digest before devcroft re-signed it; the re-signed object's receipt is object_digest (add-agent-adhoc-resign), 2026-12-14."
+
+[rows.probes.header-abi]
+mandatory = true
+declared = "arm64 Mach-O dynamic system libraries only"
+observed = "arm64 Mach-O dynamic system libraries only"
+status = "pass"
+note = "Thin arm64 Mach-O (minos 11.0) linking /usr/lib/{libbz2.1.0,libSystem.B,libobjc.A,libiconv.2}.dylib and /System/Library frameworks only; after the re-sign, ad-hoc (flags 0x2), no team, identifier codex."
+
+[rows.probes.readonly-object]
+mandatory = true
+declared = "0o555 immutable object outside workspace"
+observed = "0o555 immutable object outside workspace"
+status = "pass"
+note = "Started by absolute path from the 0o555 object directory under the agent store; state written only under the sandbox HOME's .codex."
+
+[rows.probes.path-unchanged]
+mandatory = true
+declared = "sandbox PATH without bin overlay"
+observed = "sandbox PATH without bin overlay"
+status = "pass"
+note = "Executed by absolute object path; the sandbox's PATH (devcroft exec printenv PATH) named no agent store directory (2026-12-14)."
+
+[rows.probes.sandbox-exec]
+mandatory = true
+declared = "starts cleanly under Seatbelt"
+observed = "starts cleanly under Seatbelt"
+status = "pass"
+note = "`codex exec` ran headless under Seatbelt and reached its first model request (2026-12-14). Code Mode reports `codex-code-mode-host` missing: the pinned archive carries only the main binary. The proxy refused api.github.com and chatgpt.com, which the recipe doesn't declare."
+
+[rows.probes.broker-route]
+mandatory = true
+declared = "OpenAI Responses through the broker via endpoint_args (-c openai_base_url)"
+observed = "OpenAI Responses through the broker via endpoint_args (-c openai_base_url)"
+status = "pass"
+note = "POST /v1/responses on broker0 reached api.openai.com, which answered 401 naming the host's dummy key (sk-dummy…odex), not the sandbox placeholder; no direct CONNECT to api.openai.com. The Responses WebSocket upgrade is refused by the proxy (reason=websocket) and Codex falls back to HTTPS (2026-12-14)."
+
+[rows.probes.workspace-edit-test]
+mandatory = true
+declared = "creates or edits workspace file and runs shell check"
+observed = "not run (needs a Responses-API fake-llm)"
+status = "skipped"
+note = "fake-llm speaks Chat Completions and Anthropic Messages, not the Responses API Codex uses; skipped, not failed."
+
+[rows.probes.osc7501-transport]
+mandatory = true
+declared = "in-band OSC 7501 broker transport"
+observed = "pending OSC 7501 implementation (task group 2)"
+status = "skipped"
+note = "OSC 7501 in-band transport is pending for every agent (add-agent-recipe-matrix D7)."
+
+[[rows]]
+recipe = "crush"
+recipe_version = "1.0.0"
+artifact_digest = "sha256:028640796960b6c9533204d4ecf49ddda8617c81f934f71ebd66311ed0b351d7"
+object_digest = "sha256:42f405e858289a93a107373c4d0ac71cc60eda7494c76c7fae8eab6aadf6888a"
+devcroft_version = "0.0.1"
+platform = "macos-arm64"
+launch_path = "agent run"
+auth_mode = "api-key"
+
+[rows.backend]
+kind = "seatbelt"
+version = "macos-15.8.3"
+
+[rows.probes.artifact-integrity]
+mandatory = true
+declared = "sha256:028640796960b6c9533204d4ecf49ddda8617c81f934f71ebd66311ed0b351d7"
+observed = "sha256:028640796960b6c9533204d4ecf49ddda8617c81f934f71ebd66311ed0b351d7"
+status = "pass"
+note = "charmbracelet/crush v1.0.0 crush_1.0.0_Darwin_arm64.tar.gz verified against GitHub's asset digest and the release's checksums.txt before devcroft re-signed it; the re-signed object's receipt is object_digest, 2026-12-14."
+
+[rows.probes.header-abi]
+mandatory = true
+declared = "arm64 Mach-O dynamic system libraries only"
+observed = "arm64 Mach-O dynamic system libraries only"
+status = "pass"
+note = "Thin arm64 Mach-O (minos 13.0) linking /usr/lib/{libSystem.B,libresolv.9}.dylib, CoreFoundation and Security; after the re-sign, ad-hoc (flags 0x2), no team."
+
+[rows.probes.readonly-object]
+mandatory = true
+declared = "0o555 immutable object outside workspace"
+observed = "0o555 immutable object outside workspace"
+status = "pass"
+note = "Started by absolute path from the 0o555 object directory; state written only under the sandbox HOME's .local/share/crush."
+
+[rows.probes.path-unchanged]
+mandatory = true
+declared = "sandbox PATH without bin overlay"
+observed = "sandbox PATH without bin overlay"
+status = "pass"
+note = "Executed by absolute object path; the sandbox's PATH (devcroft exec printenv PATH) named no agent store directory (2026-12-14)."
+
+[rows.probes.sandbox-exec]
+mandatory = true
+declared = "starts cleanly under Seatbelt"
+observed = "starts cleanly under Seatbelt"
+status = "pass"
+note = "`crush run` ran headless under Seatbelt and reached its first model request (2026-12-14). The proxy refused hyper.charm.land, catwalk.charm.land, data.charm.land and api.github.com, which the recipe doesn't declare."
+
+[rows.probes.broker-route]
+mandatory = true
+declared = "single-endpoint Anthropic Messages broker egress via ANTHROPIC_API_ENDPOINT"
+observed = "single-endpoint Anthropic Messages broker egress via ANTHROPIC_API_ENDPOINT"
+status = "pass"
+note = "POST /v1/messages on broker0 reached api.anthropic.com, which answered 401 invalid x-api-key for the host's dummy key; the sandbox's ANTHROPIC_API_KEY held only the placeholder; no direct CONNECT to api.anthropic.com (2026-12-14)."
+
+[rows.probes.workspace-edit-test]
+mandatory = true
+declared = "creates or edits workspace file and runs shell check"
+observed = "not run against fake-llm"
+status = "skipped"
+note = "fake-llm speaks Anthropic Messages, so this can run next; not done in this pass."
+
+[rows.probes.osc7501-transport]
+mandatory = true
+declared = "in-band OSC 7501 broker transport"
+observed = "pending OSC 7501 implementation (task group 2)"
+status = "skipped"
+note = "OSC 7501 in-band transport is pending for every agent (add-agent-recipe-matrix D7)."
+
+[[rows]]
+recipe = "copilot"
+recipe_version = "1.0.125"
+artifact_digest = "sha256:9a516ad3f782ee68bc9e18d6b85e87ac4253c53cbf2e87154a9da750563b3c1b"
+devcroft_version = "0.0.1"
+platform = "macos-arm64"
+launch_path = "agent run"
+auth_mode = "api-key"
+
+[rows.backend]
+kind = "seatbelt"
+version = "macos-15.8.3"
+
+[rows.probes.artifact-integrity]
+mandatory = true
+declared = "sha256:9a516ad3f782ee68bc9e18d6b85e87ac4253c53cbf2e87154a9da750563b3c1b"
+observed = "sha256:9a516ad3f782ee68bc9e18d6b85e87ac4253c53cbf2e87154a9da750563b3c1b"
+status = "pass"
+note = "github/copilot-cli v1.0.125 copilot-darwin-arm64.tar.gz verified against GitHub's asset digest and the release's SHA256SUMS.txt, 2026-12-14."
+
+[rows.probes.header-abi]
+mandatory = true
+declared = "arm64 Mach-O dynamic system libraries only"
+observed = "arm64 Mach-O dynamic system libraries only"
+status = "pass"
+note = "Thin arm64 Mach-O (minos 13.5) linking /usr/lib/{libc++.1,libSystem.B}.dylib, CoreFoundation and Security; the vendor's signature (team VEKTX9H2N7, hardened, no allow-dyld-environment-variables) is kept."
+
+[rows.probes.readonly-object]
+mandatory = true
+declared = "0o555 immutable object outside workspace"
+observed = "0o555 immutable object outside workspace"
+status = "pass"
+note = "Started by absolute path from the 0o555 object directory; state written only under the sandbox HOME's .copilot."
+
+[rows.probes.path-unchanged]
+mandatory = true
+declared = "sandbox PATH without bin overlay"
+observed = "sandbox PATH without bin overlay"
+status = "pass"
+note = "Executed by absolute object path; the sandbox's PATH (devcroft exec printenv PATH) named no agent store directory (2026-12-14)."
+
+[rows.probes.sandbox-exec]
+mandatory = true
+declared = "starts cleanly under Seatbelt"
+observed = "starts cleanly under Seatbelt"
+status = "pass"
+note = "On the vendor's signature `copilot -p` started under Seatbelt and reached its token check (2026-12-14). Re-signed ad-hoc it aborts at start in node::sea::FindSingleExecutableResource, as it does outside a sandbox with any DYLD_INSERT_LIBRARIES: a Node SEA can't take the exec redirect, so the recipe doesn't re-sign it and the redirect doesn't reach it."
+
+[rows.probes.broker-route]
+mandatory = true
+declared = "GitHub API through the broker via COPILOT_API_URL"
+observed = "part of the api.github.com traffic bypasses COPILOT_API_URL"
+status = "fail"
+note = "GET on broker0 reached api.github.com (401 for the dummy token), but the same run also opened direct CONNECTs to api.github.com, which the proxy refused (CONNECT bypasses L7 filtering); the model request to api.githubcopilot.com isn't reached with a dummy token (2026-12-14)."
+
+[rows.probes.workspace-edit-test]
+mandatory = true
+declared = "creates or edits workspace file and runs shell check"
+observed = "not reached (blocked by broker-route failure)"
+status = "skipped"
+note = "Not reached: the token check fails with a dummy token, and part of the GitHub traffic isn't brokered."
+
+[rows.probes.osc7501-transport]
+mandatory = true
+declared = "in-band OSC 7501 broker transport"
+observed = "pending OSC 7501 implementation (task group 2)"
+status = "skipped"
+note = "OSC 7501 in-band transport is pending for every agent (add-agent-recipe-matrix D7)."
+
+[[rows]]
+recipe = "amp"
+recipe_version = "0.0.1797177637-gd129ff"
+artifact_digest = "sha256:c9fa6f4aed3e2dec7d34c78cf13008cbea78a296248b6397087e55e1c9732917"
+devcroft_version = "0.0.1"
+platform = "macos-arm64"
+launch_path = "agent run"
+auth_mode = "api-key"
+
+[rows.backend]
+kind = "seatbelt"
+version = "macos-15.8.3"
+
+[rows.probes.artifact-integrity]
+mandatory = true
+declared = "sha256:c9fa6f4aed3e2dec7d34c78cf13008cbea78a296248b6397087e55e1c9732917"
+observed = "sha256:c9fa6f4aed3e2dec7d34c78cf13008cbea78a296248b6397087e55e1c9732917"
+status = "pass"
+note = "npm @ampcode/cli-darwin-arm64 0.0.1797177637-gd129ff tarball verified against the registry's published SHA-512 integrity before its SHA-256 was pinned, 2026-12-14."
+
+[rows.probes.header-abi]
+mandatory = true
+declared = "arm64 Mach-O dynamic system libraries only"
+observed = "arm64 Mach-O dynamic system libraries only"
+status = "pass"
+note = "Thin arm64 Mach-O (minos 13.0) linking /usr/lib/{libicucore.A,libresolv.9,libc++.1,libSystem.B}.dylib; vendor signature (team PZT9BJUAA5) carries allow-dyld-environment-variables, so it isn't re-signed."
+
+[rows.probes.readonly-object]
+mandatory = true
+declared = "0o555 immutable object outside workspace"
+observed = "0o555 immutable object outside workspace"
+status = "pass"
+note = "Started by absolute path from the 0o555 object directory; state written only under the sandbox HOME's .config/amp, .cache/amp and .local/share/amp."
+
+[rows.probes.path-unchanged]
+mandatory = true
+declared = "sandbox PATH without bin overlay"
+observed = "sandbox PATH without bin overlay"
+status = "pass"
+note = "Executed by absolute object path; the sandbox's PATH (devcroft exec printenv PATH) named no agent store directory (2026-12-14)."
+
+[rows.probes.sandbox-exec]
+mandatory = true
+declared = "starts cleanly under Seatbelt"
+observed = "starts cleanly under Seatbelt"
+status = "pass"
+note = "`amp -x` started under Seatbelt with the recipe's system ICU data and wrote its settings and logs (2026-12-14); it stops at its first request (broker-route)."
+
+[rows.probes.broker-route]
+mandatory = true
+declared = "Amp API through the broker via AMP_URL"
+observed = "AMP_URL's path is dropped"
+status = "fail"
+note = "Amp resolves its API paths against AMP_URL's origin: with AMP_URL=http://127.0.0.1:<p>/broker0 it requested /api/internal?loadPlugins on the proxy, without /broker0, so no route matched and the connection was reset (ECONNRESET); the proxy logged nothing for it (2026-12-14)."
+
+[rows.probes.workspace-edit-test]
+mandatory = true
+declared = "creates or edits workspace file and runs shell check"
+observed = "not reached (blocked by broker-route failure)"
+status = "skipped"
+note = "Not reached: no request reaches the broker."
+
+[rows.probes.osc7501-transport]
+mandatory = true
+declared = "in-band OSC 7501 broker transport"
+observed = "pending OSC 7501 implementation (task group 2)"
+status = "skipped"
+note = "OSC 7501 in-band transport is pending for every agent (add-agent-recipe-matrix D7)."

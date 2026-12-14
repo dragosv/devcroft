@@ -673,9 +673,10 @@ fn cli_agent_list_help_and_wrong_side_enforcement() {
         let marked = line.contains("re-signed (ad-hoc)");
         // The embedded recipes whose macOS binary is hardened without
         // `allow-dyld-environment-variables` re-sign on `macos-arm64` only
-        // (`add-agent-recipe-matrix` 1.2). Amp carries the entitlement, so it
-        // doesn't.
-        let embedded_resigned = ["claude-code ", "codex ", "copilot ", "crush "];
+        // (`add-agent-recipe-matrix` 1.2). Amp carries the entitlement;
+        // Copilot, a Node SEA, aborts with any inserted library, so neither
+        // does.
+        let embedded_resigned = ["claude-code ", "codex ", "crush "];
         let expected = line.starts_with("user-resigned ")
             || (embedded_resigned.iter().any(|p| line.starts_with(p))
                 && host.platform_id == "macos-arm64");

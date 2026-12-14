@@ -568,6 +568,37 @@ Two further limits:
   a sandbox), so new sessions are expected to fail until the next `up`. The
   keeper itself never loads it.
 
+A Node single executable application can't take the library at all.
+Measured 2026-12-14, macOS 15.8.3 arm64: GitHub Copilot CLI 1.0.125, a Node
+SEA, aborts at start in `node::sea::FindSingleExecutableResource` with
+`Assertion failed: (magic) == (kMagic)` whenever any library is inserted
+through `DYLD_INSERT_LIBRARIES`. That happens re-signed or on the vendor's
+signature, and outside a sandbox too. Without the variable, the same re-signed
+binary starts. So the `copilot` recipe keeps the vendor's signature. dyld
+drops the redirect from it, the agent starts, and what it starts
+directly by a literal `/bin/sh` or `#!/usr/bin/env` is refused by the policy.
+That last part is inferred from Claude Code's measurement and wasn't measured
+for Copilot. Inferred, not verified in Node's source: Node finds the SEA blob
+with `getsectdata` plus the slide of image 0, which isn't the main
+executable once a library is inserted.
+
+## Some agents can't be brokered through a path-prefixed endpoint
+
+A broker is reached at `http://127.0.0.1:<port>/broker<n>`, and the agent
+sends its API requests under that path. Measured 2026-12-14 on macOS 15.8.3
+arm64 with dummy keys, through `agent run`:
+
+| Agent | What happens |
+|---|---|
+| Amp 0.0.1797177637-gd129ff | It resolves API paths against `AMP_URL`'s origin and drops `/broker0`: it requests `/api/internal?loadPlugins` on the proxy, no route matches, and the connection is reset (`ECONNRESET`). The proxy logs nothing for it |
+| Copilot CLI 1.0.125 | `COPILOT_API_URL` moves some of its `api.github.com` traffic to `broker0`, and the rest opens a direct `CONNECT api.github.com:443`, which the proxy refuses (`CONNECT bypasses L7 filtering`) |
+| Codex 0.177.4 | Its Responses WebSocket upgrade is refused (`reason=websocket`); it falls back to HTTPS on the broker, which works |
+
+Neither Amp nor Copilot reaches its model through the broker, so both
+recipes' `broker-route` probe is `fail` and `up` refuses them
+(`agents/qualification-record.toml`). A refused request is never sent
+upstream with the real key: the sandbox holds only the placeholder.
+
 ## `#!/usr/bin/env` on Linux where the closure has no `env` — fixed
 
 An environment without coreutils used to have no `/usr/bin/env`, so every
