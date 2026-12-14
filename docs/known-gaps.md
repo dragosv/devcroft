@@ -571,10 +571,15 @@ Two further limits:
 A Node single executable application can't take the library at all.
 Measured 2026-12-14, macOS 15.8.3 arm64: GitHub Copilot CLI 1.0.125, a Node
 SEA, aborts at start in `node::sea::FindSingleExecutableResource` with
-`Assertion failed: (magic) == (kMagic)` whenever any library is inserted
-through `DYLD_INSERT_LIBRARIES`. That happens re-signed or on the vendor's
-signature, and outside a sandbox too. Without the variable, the same re-signed
-binary starts. So the `copilot` recipe keeps the vendor's signature. dyld
+`Assertion failed: (magic) == (kMagic)` once a library inserted through
+`DYLD_INSERT_LIBRARIES` actually loads. That happens when it's re-signed
+ad-hoc, outside a sandbox too. Without the variable, the same re-signed
+binary starts. On the vendor's signature, dyld drops the library before it
+loads, and the binary starts with the variable set. npm's
+`@github/copilot` is only a loader that spawns the same binary from
+`@github/copilot-darwin-arm64` (byte-identical, SHA-256 `f29c77ca…`), so
+installing it from npm changes nothing. So the `copilot` recipe keeps the
+vendor's signature. dyld
 drops the redirect from it, the agent starts, and what it starts
 directly by a literal `/bin/sh` or `#!/usr/bin/env` is refused by the policy.
 That last part is inferred from Claude Code's measurement and wasn't measured

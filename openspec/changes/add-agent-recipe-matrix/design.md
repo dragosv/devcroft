@@ -125,7 +125,7 @@ the row's `object_digest` records the re-signed object
 (`add-agent-adhoc-resign`). An agent that checks its own signature can't
 declare it; the measurement shows which.
 Measured 2026-12-14: Copilot CLI 1.0.125 is a Node single executable
-application and aborts at start with any inserted library, re-signed or not,
+application and aborts at start once an inserted library loads (re-signed),
 so it can't take the redirect, and its recipe keeps the vendor's signature.
 
 **D7. Rows follow the existing procedure.** Each row is keyed

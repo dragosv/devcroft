@@ -397,7 +397,7 @@ mandatory = true
 declared = "starts cleanly under Seatbelt"
 observed = "starts cleanly under Seatbelt"
 status = "pass"
-note = "On the vendor's signature `copilot -p` started under Seatbelt and reached its token check (2026-12-14). Re-signed ad-hoc it aborts at start in node::sea::FindSingleExecutableResource, as it does outside a sandbox with any DYLD_INSERT_LIBRARIES: a Node SEA can't take the exec redirect, so the recipe doesn't re-sign it and the redirect doesn't reach it."
+note = "On the vendor's signature `copilot -p` started under Seatbelt and reached its token check (2026-12-14). Re-signed ad-hoc it aborts at start in node::sea::FindSingleExecutableResource, as the re-signed binary does outside a sandbox once DYLD_INSERT_LIBRARIES loads a library (on the vendor's signature dyld drops it): a Node SEA can't take the exec redirect, so the recipe doesn't re-sign it and the redirect doesn't reach it."
 
 [rows.probes.broker-route]
 mandatory = true
