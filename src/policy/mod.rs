@@ -1305,6 +1305,25 @@ impl CompiledPolicy {
         self
     }
 
+    /// The recipe's `shell_env` names with the `bash` `up` recorded for them
+    /// (`add-agent-bash-shell` D2). Shown, like `[launch.env]`; the path is
+    /// inside a grant the environment already has, so this adds none.
+    pub fn with_agent_shell(
+        mut self,
+        recipe: &'static str,
+        shell_env: &[String],
+        agent_shell: Option<&str>,
+    ) -> Self {
+        for key in shell_env {
+            let value = agent_shell.unwrap_or("resolved at `up`");
+            self.agent_launch_env.push(AnnotatedValue::new(
+                format!("{key} = {value} (agent only)"),
+                Origin::Agent(recipe),
+            ));
+        }
+        self
+    }
+
     /// Record a pathname unix socket this sandbox must be able to bind and
     /// connect itself — see [`CompiledPolicy::unix_socket_bind`] for why
     /// this exists and why only macOS acts on it.

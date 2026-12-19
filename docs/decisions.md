@@ -2014,3 +2014,25 @@ system on the same grounds. For a hardened agent, see
 **Revisit when** macOS can show one process tree its own view of a system
 path without root: a per-process mount namespace, or an FSKit mount scoped
 to a process tree.
+
+### Rejected: devcroft's shell as an agent's `bash`
+
+**Considered (2026-12-19), because Claude Code needs a `bash` or `zsh` and a
+mise or pixi project may have neither:** a link named `bash` to devcroft's
+runtime shell (brush), outside `PATH`, that only the agent is given.
+
+**Rejected, because it reports failures as successes.** Through the Bash tool
+of Claude Code 2.1.332, with GNU bash 5.3 as the control:
+
+- `cmd & wait $!` returned 0 when `cmd` had failed, since `$!` is empty.
+- `kill $pid; wait $pid` hung until the tool's timeout.
+- A background subshell that outlived the command never finished, with no error.
+
+An agent that runs tests in the background would read a failure as a pass, and a
+notice at `up` doesn't reach the model. So `up` uses the project's `bash` or
+refuses the agent (`add-agent-bash-shell`, which has the measurements).
+
+**Revisit when** a `brush-core` release passes those cases. `brush-core` 0.6.0
+was the newest at the time. A pinned GNU bash that devcroft ships would also
+work. It adds a GPL binary to build and update per platform, so it needs a
+change of its own.

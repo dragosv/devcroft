@@ -428,6 +428,7 @@ min_os = "{min_os}"
             mode1_recipes: BTreeMap::new(),
             keeper_protocol_version: KEEPER_PROTOCOL_VERSION,
             agent_stripped_runtime_env: vec![],
+            agent_shell: None,
             allocations: vec![],
             service_ports: vec![],
             policy_digest: None,

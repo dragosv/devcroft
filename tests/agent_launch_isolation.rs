@@ -739,7 +739,11 @@ min_os = "{os_ver}"
     let (content_dir, lease) = ensure_recorded_materialized(&store, &rec, &mat_opts).unwrap();
     drop(lease);
 
-    let (launch_env, unset_env) = build_agent_launch_env(&rec, &meta.agent_stripped_runtime_env);
+    let (launch_env, unset_env) = build_agent_launch_env(
+        &rec,
+        &meta.agent_stripped_runtime_env,
+        meta.agent_shell.as_deref(),
+    );
     let (cmd_state, args_state) =
         resolve_interactive_argv(&content_dir, &rec, &["write-state".into()]).unwrap();
     let (c_agent, agent_out) = keeper_spawn(

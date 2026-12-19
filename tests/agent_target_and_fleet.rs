@@ -102,6 +102,7 @@ fn minimal_meta(project_root: &Path, agent_state: AgentMetaState) -> Meta {
         mode1_recipes: BTreeMap::new(),
         keeper_protocol_version: devcroft::lifecycle::KEEPER_PROTOCOL_VERSION,
         agent_stripped_runtime_env: Vec::new(),
+        agent_shell: None,
         allocations: vec![],
         service_ports: vec![],
         policy_digest: None,

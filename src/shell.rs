@@ -55,6 +55,9 @@ use std::process::Command;
 /// whether or not it is bash underneath.
 pub const SHELL_NAME: &str = "sh";
 
+/// The shell an agent's recipe asks for with `requires.shell_env`.
+const BASH_NAME: &str = "bash";
+
 /// The store root every nix-backed provider materializes into.
 const STORE_PREFIX: &str = "/nix/store";
 
@@ -105,6 +108,54 @@ pub struct ResolvedShell {
 /// grant containing one.
 pub fn resolve(env: &BTreeMap<String, String>, grants: &[String]) -> Option<ResolvedShell> {
     resolve_on_path(env, grants).or_else(|| resolve_in_closure(env))
+}
+
+/// The `bash` an agent gets through its recipe's `shell_env`
+/// (`add-agent-bash-shell` D2), or `None` when the environment has none, which
+/// `up` refuses. `session_shell` is what the session's `sh` resolved to.
+///
+/// The environment's own `PATH` first, then `bin/bash` beside the session's
+/// shell when that came from the store: flox puts no shell on `PATH`, but its
+/// closure has one. Never a host's, and never devcroft's runtime shell, which
+/// fails as an agent's bash (that change's D3).
+///
+/// Stricter than [`resolve_on_path`] in one way: a store path counts only
+/// inside a declared grant. The result adds no grant, so a `bash` from the
+/// host's own nix profile at the end of `PATH` is passed over.
+///
+/// The path's last component is always `bash`, because the agent checks it.
+pub fn resolve_bash(
+    env: &BTreeMap<String, String>,
+    grants: &[String],
+    session_shell: &ResolvedShell,
+) -> Option<PathBuf> {
+    let mut grants = grants.to_vec();
+    grants.extend(session_shell.grant.clone());
+    let on_path = env.get("PATH").into_iter().flat_map(|p| p.split(':'));
+    let on_path = on_path.filter(|d| !d.is_empty()).map(Path::new);
+    let beside = session_shell
+        .path
+        .parent()
+        .filter(|_| store_root(&session_shell.path).is_some());
+    on_path
+        .chain(beside)
+        .find_map(|dir| granted_bash(dir, &grants))
+}
+
+/// `dir`'s `bash` as a path inside `grants` that still ends in `bash`.
+fn granted_bash(dir: &Path, grants: &[String]) -> Option<PathBuf> {
+    let candidate = dir.join(BASH_NAME);
+    if !is_executable_file(&candidate) {
+        return None;
+    }
+    let real = candidate.canonicalize().ok()?;
+    granted_root(&real, grants)?;
+    if real.file_name().is_some_and(|n| n == BASH_NAME) {
+        return Some(real);
+    }
+    // A link to a multicall binary: keep the link, which has to be granted too.
+    let link = dir.canonicalize().ok()?.join(BASH_NAME);
+    granted_root(&link, grants).map(|_| link)
 }
 
 /// The grant `candidate` lives under, if any — the generalized form of
@@ -336,6 +387,66 @@ mod tests {
         let resolved = resolved.expect("a shell inside a declared grant must resolve");
         assert!(resolved.path.starts_with(&dir));
         assert_eq!(resolved.grant, Some(dir.to_string_lossy().into_owned()));
+    }
+
+    /// `add-agent-bash-shell` 3.1. The runtime's shell stands in for the
+    /// session's, so only `PATH` can supply a `bash` here.
+    #[test]
+    fn an_agents_bash_comes_from_a_granted_path_and_keeps_its_name() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = std::env::temp_dir().join(format!("dcagentbash{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let dir = {
+            std::fs::create_dir_all(&dir).unwrap();
+            dir.canonicalize().unwrap()
+        };
+        let exe = |rel: &str| {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, "#!/bin/sh\n").unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        let link = |target: &str, rel: &str| {
+            let p = dir.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            symlink(dir.join(target), p).unwrap();
+        };
+        exe("host/bin/bash");
+        exe("pkg/bin/bash");
+        link("pkg/bin/bash", "env/bin/bash");
+        exe("env/multi/busybox");
+        link("env/multi/busybox", "env/multi/bash");
+        link("host/bin/bash", "env/out/bash");
+        exe("env/shonly/sh");
+
+        let runtime = ResolvedShell {
+            path: dir.join("runtime/sh"),
+            grant: None,
+        };
+        exe("runtime/bash");
+        let at = |rel: &str| dir.join(rel).to_string_lossy().into_owned();
+        let grants = [at("env"), at("pkg")];
+        let find = |dirs: &[&str]| {
+            let path = dirs.iter().map(|d| at(d)).collect::<Vec<_>>().join(":");
+            resolve_bash(&env_with_path(&path), &grants, &runtime)
+        };
+
+        // The environment's, also behind the host's on `PATH`.
+        assert_eq!(find(&["env/bin"]), Some(dir.join("pkg/bin/bash")));
+        assert_eq!(
+            find(&["host/bin", "env/bin"]),
+            Some(dir.join("pkg/bin/bash"))
+        );
+        // A multicall binary keeps the name `bash`.
+        assert_eq!(find(&["env/multi"]), Some(dir.join("env/multi/bash")));
+        // Only the host's, directly or through a link inside a grant.
+        assert_eq!(find(&["host/bin"]), None);
+        assert_eq!(find(&["env/out"]), None);
+        // None at all, and the runtime's directory isn't searched.
+        assert_eq!(find(&["env/shonly"]), None);
+        assert_eq!(resolve_bash(&BTreeMap::new(), &grants, &runtime), None);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

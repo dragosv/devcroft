@@ -246,7 +246,10 @@ agents, stopped the rest, and each is fixed:
   pointed at it, `claude -p --allowedTools Write,Bash` created
   `src/hello.txt` with its Write tool and checked it with `grep` from its
   Bash tool, over three streamed turns that each carried the host key the
-  broker added. Claude Code 2.1.332 ends each request's `messages` with a
+  broker added. The recipe also declares `shell_env = ["CLAUDE_CODE_SHELL"]`,
+  because Claude Code runs commands only with a `bash` or `zsh`: `up` sets it to
+  the project's `bash`, or refuses the agent where there is none
+  ([known gap](known-gaps.md#on-macos-absolute-paths-are-redirected-and-some-programs-lose-the-redirect)). Claude Code 2.1.332 ends each request's `messages` with a
   `system` message, which `fake-llm` skips when it matches a turn.
 
   The recipe also declares `macos_signature = "adhoc"`: Anthropic signs

@@ -592,8 +592,19 @@ every Bash call failed with `No suitable shell found`, re-signed or not.
 Re-signed, it tried `/bin/zsh --version` and `/bin/bash --version` first. With
 a `bash` on the environment's `PATH`, or `CLAUDE_CODE_SHELL` naming one, the
 Bash tool ran. Those `bash` files were devcroft's own shell under that name.
-Until `add-agent-bash-shell` lands, add `bash` to the project's environment to
-use the `claude-code` recipe (pixi: `pixi add bash`).
+So the `claude-code` recipe needs a `bash` on macOS (`add-agent-bash-shell`).
+`up` gives the agent the environment's, or the one in the closure that the
+session's shell came from. Without either, it refuses the agent and names the
+missing `bash`: add it (pixi: `pixi add bash`), or pass `--no-agent`. The limits:
+
+- A mise project has no measured way to add `bash`, so it can't use the recipe
+  on macOS.
+- An environment with `zsh` and no `bash` is refused. Claude Code accepts a
+  `zsh`, but that wasn't measured.
+- devcroft's own shell isn't offered, because it reports some failures as
+  successes ([decisions.md](decisions.md#rejected-devcrofts-shell-as-an-agents-bash)).
+- Measured with pixi's `bash`. A closure's `bash` that isn't on `PATH` (flox)
+  and Linux aren't measured.
 
 Two further limits:
 
@@ -709,12 +720,21 @@ against `/bin/sh`:
 | `trap '' TERM`, `trap '' HUP` | not ignored |
 | an `EXIT` trap in a subshell | does not run |
 | `$!` and `jobs -p` | empty, so a script cannot get a background job's PID, and `wait $!` and `kill $!` do nothing useful |
+| `(…) &` and `{ …; } &` | silently lost when the shell exits first: `(sleep 0.2; touch f) & echo d` never writes `f` (0 of 20; `/bin/sh` 20 of 20; 2026-12-19). With a `wait` after it, it finishes |
+| `${#s}` | counts bytes, not characters: `ăîș` is 6 (2026-12-19) |
 | `wait PID`, `kill PID`, `kill -0 PID` | measured on `brush-core` 0.5.0 with a PID obtained otherwise: `wait PID` returned 99 and `kill PID` was refused (`kill -TERM PID` worked); not remeasured, since 0.6.0 still offers no PID |
 
 Generation 3 fixed what generation 2 (`brush-core` 0.5.0, 2026-11-24) got
 wrong: an `IFS` that is not whitespace no longer splits literal words or loses
 empty fields, `printf` with arguments its format does not use ends, and
 `x="export Z=9"; $x` sets `Z`. Linux has not been remeasured on generation 3.
+
+Because `$!` is empty, `cmd & wait $!` returns 0 even when `cmd` fails. A
+script that checks its background jobs that way sees a success.
+
+Under the name `bash`, which only a confined installer's scripts reach, also
+measured 2026-12-19: `globstar` finds only some files (`w/**/*.rs` matched one of
+three), `declare -n` is ignored, and `wait -n` and `printf '%(%Y)T'` fail.
 
 Add a shell to the environment to use that instead (pixi: `pixi add bash`).
 `#!/bin/bash` fails where the environment has no bash; nothing else answers

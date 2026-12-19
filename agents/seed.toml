@@ -167,10 +167,13 @@ DISABLE_AUTOUPDATER = "1"
 # Bun links the system ICU on macOS and throws "Failed to format a number"
 # without its data; Claude Code creates /tmp/claude-<uid> by a fixed path,
 # which a macOS sandbox's private temp doesn't hold (measured 2026-12-06 and
-# 2026-12-13, docs/agents.md).
+# 2026-12-13, docs/agents.md). Its Bash tool accepts only a shell named bash or
+# zsh, so `up` gives it the project's bash or refuses the agent
+# (`add-agent-bash-shell`, measured 2026-12-19).
 [recipes.requires.macos-arm64]
 system_data = ["icu"]
 temp_env = ["CLAUDE_CODE_TMPDIR"]
+shell_env = ["CLAUDE_CODE_SHELL"]
 
 [recipes.auth.api-key.broker]
 host = "api.anthropic.com"

@@ -45,6 +45,10 @@ const LAUNCH_FORBIDDEN_PREFIXES: &[&str] = &["XDG_", "LD_", "DYLD_"];
 /// The sandbox's own temp variables, which devcroft sets: a recipe's
 /// `temp_env` copies `TMPDIR` into other names, never into these.
 const TEMP_VARS: &[&str] = &["TMPDIR", "TMP", "TEMP"];
+/// Names a recipe's `shell_env` may not take, besides the ones above: the
+/// session's shell, the startup files a shell reads, and devcroft's own.
+const SHELL_VARS: &[&str] = &["SHELL", "ENV", "BASH_ENV"];
+const DEVCROFT_PREFIX: &str = "DEVCROFT_";
 
 /// Where a recipe originated.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -309,6 +313,11 @@ pub struct RequiresDecl {
     /// library (Claude Code, a Bun binary) needs it moved there.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub temp_env: Vec<String>,
+    /// Variables the agent reads as the path of its `bash`; macOS platform
+    /// tables only (`add-agent-bash-shell` D1). Declaring one also says that
+    /// the agent needs a `bash`. A recipe names the variable, never the path.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shell_env: Vec<String>,
 }
 
 /// The closed list of host system data a recipe may name in
@@ -478,6 +487,8 @@ struct RawRequiresFields {
     system_data: Vec<String>,
     #[serde(default)]
     temp_env: Vec<String>,
+    #[serde(default)]
+    shell_env: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -917,7 +928,17 @@ pub fn parse_recipe(text: &str, source: RecipeSource) -> Result<LoadedRecipe, Ag
         .chain(requires_by_platform.values().flat_map(|r| &r.temp_env))
         .map(String::as_str)
         .collect();
-    for var in temp_env_all {
+    // Parsed from platform tables only.
+    let shell_env_all: BTreeSet<&str> = requires_by_platform
+        .values()
+        .flat_map(|r| &r.shell_env)
+        .map(String::as_str)
+        .collect();
+    let devcroft_set = temp_env_all
+        .iter()
+        .map(|v| ("temp_env", *v))
+        .chain(shell_env_all.iter().map(|v| ("shell_env", *v)));
+    for (field, var) in devcroft_set {
         let clash = if raw.launch.env.contains_key(var) {
             Some("launch.env")
         } else if raw.reserved_env.iter().any(|r| r == var) {
@@ -926,13 +947,15 @@ pub fn parse_recipe(text: &str, source: RecipeSource) -> Result<LoadedRecipe, Ag
             Some("requires.runtime_env")
         } else if broker_vars.iter().any(|b| b == var) {
             Some("an auth broker variable")
+        } else if field == "shell_env" && temp_env_all.contains(var) {
+            Some("requires.temp_env")
         } else {
             None
         };
         if let Some(what) = clash {
             return Err(cfg_err(
                 &source,
-                format!("requires temp_env `{var}` collides with {what}"),
+                format!("requires {field} `{var}` collides with {what}"),
             ));
         }
     }
@@ -1020,7 +1043,13 @@ fn parse_requires(
     for (k, v) in table {
         if matches!(
             k.as_str(),
-            "runtime_env" | "procfs" | "loopback_any" | "commands" | "system_data" | "temp_env"
+            "runtime_env"
+                | "procfs"
+                | "loopback_any"
+                | "commands"
+                | "system_data"
+                | "temp_env"
+                | "shell_env"
         ) {
             top_table.insert(k.clone(), v.clone());
         } else if v.is_table() {
@@ -1107,6 +1136,34 @@ fn validate_requires_fields(
             ));
         }
     }
+    if !raw.shell_env.is_empty() && !ctx.starts_with("requires.macos-") {
+        return Err(cfg_err(
+            source,
+            format!("{ctx}.shell_env is macOS-only: declare it under `[requires.macos-<arch>]`"),
+        ));
+    }
+    for var in &raw.shell_env {
+        if !is_env_var_name(var) {
+            return Err(cfg_err(
+                source,
+                format!("{ctx}.shell_env entry {var:?} is not a valid environment variable name"),
+            ));
+        }
+        let upper = var.to_ascii_uppercase();
+        if LAUNCH_FORBIDDEN_EXACT.contains(&upper.as_str())
+            || LAUNCH_FORBIDDEN_PREFIXES
+                .iter()
+                .any(|pfx| upper.starts_with(pfx))
+            || TEMP_VARS.contains(&upper.as_str())
+            || SHELL_VARS.contains(&upper.as_str())
+            || upper.starts_with(DEVCROFT_PREFIX)
+        {
+            return Err(cfg_err(
+                source,
+                format!("{ctx}.shell_env may not name `{var}`"),
+            ));
+        }
+    }
     Ok(RequiresDecl {
         runtime_env: raw.runtime_env,
         procfs: raw.procfs,
@@ -1114,6 +1171,7 @@ fn validate_requires_fields(
         commands: raw.commands,
         system_data: raw.system_data,
         temp_env: raw.temp_env,
+        shell_env: raw.shell_env,
     })
 }
 
@@ -1354,11 +1412,17 @@ impl LoadedRecipe {
                     merged_req.temp_env.push(var.clone());
                 }
             }
+            for var in &plat_req.shell_env {
+                if !merged_req.shell_env.contains(var) {
+                    merged_req.shell_env.push(var.clone());
+                }
+            }
         }
         merged_req.runtime_env.sort();
         merged_req.commands.sort();
         merged_req.system_data.sort();
         merged_req.temp_env.sort();
+        merged_req.shell_env.sort();
 
         Ok(ResolvedRecipe {
             source: self.source.clone(),
@@ -1579,6 +1643,10 @@ impl ResolvedRecipe {
         if !self.requires.temp_env.is_empty() {
             h.update(b"temp_env");
             feed_str_slice(&mut h, &self.requires.temp_env);
+        }
+        if !self.requires.shell_env.is_empty() {
+            h.update(b"shell_env");
+            feed_str_slice(&mut h, &self.requires.shell_env);
         }
 
         h.finalize().iter().map(|b| format!("{b:02x}")).collect()

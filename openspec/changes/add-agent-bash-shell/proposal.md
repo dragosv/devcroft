@@ -22,7 +22,8 @@ same day, it reports success for a background job that failed, hangs on
 - **BREAKING**: where neither exists, `up` refuses the agent at layer `provider`
   (exit code 3). The error names the recipe, the missing `bash`, how to add it,
   and `--no-agent`. Today such a sandbox comes up with an agent whose Bash tool
-  doesn't work.
+  doesn't work. No published path changes yet: the embedded recipe is
+  unqualified, so only a user copy of it starts.
 - The `claude-code` recipe declares `shell_env = ["CLAUDE_CODE_SHELL"]` on
   `macos-arm64`.
 

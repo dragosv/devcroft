@@ -140,14 +140,21 @@ pub fn plan_agent_run(
     }
 }
 
-/// Builds the per-launch environment map (`[launch.env]`) and list of
+/// Builds the per-launch environment map (`[launch.env]`, then the recipe's
+/// `shell_env` names set to `agent_shell`, the path `up` recorded) and list of
 /// inherited/activation variables to remove (`reserved_env` + authorized
 /// `[agent] strip_runtime_env`) for an `agent run` session.
 pub fn build_agent_launch_env(
     recorded: &RecordedAgent,
     stripped_runtime_env: &[String],
+    agent_shell: Option<&str>,
 ) -> (BTreeMap<String, String>, Vec<String>) {
-    let env = recorded.resolved_recipe.launch_env.clone();
+    let mut env = recorded.resolved_recipe.launch_env.clone();
+    if let Some(shell) = agent_shell {
+        for var in &recorded.resolved_recipe.requires.shell_env {
+            env.insert(var.clone(), shell.to_owned());
+        }
+    }
     let mut unset = Vec::new();
     for var in &recorded.resolved_recipe.reserved_env {
         if !unset.contains(var) {

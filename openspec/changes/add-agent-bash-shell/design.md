@@ -115,8 +115,9 @@ add `bash` to it (pixi: `pixi add bash`), or pass `--no-agent`
 ```
 
 The check sits beside the `requires.runtime_env` one, which also needs the
-resolved environment, and before the state directory is created. So a first `up`
-leaves nothing behind.
+resolved environment, and before `up` creates the state directory. So a first
+`up` leaves no record and no keeper. For mise and pixi the confined installer has
+already written its log there, as it does before any provider failure.
 
 With `--recreate`, the provider resolves after the old keeper has stopped
 (`validate-before-recreate`). The refusal then leaves the sandbox down, like any
@@ -170,7 +171,8 @@ release, so no upgrade fixes this today.
 - With `globstar`, `w/**/*.rs` matched one of three files, with no error.
 - `declare -n` is accepted and ignored.
 - `wait -n` and `printf '%(%Y)T'` fail with an error. An `extglob` pattern
-  in `${f%…}` is a syntax error.
+  in `${f%…}` was a syntax error through the tool, which wraps each command.
+  It works in the shell on its own.
 - An `EXIT` trap in a subshell and a `TERM` trap don't run. Both were known.
 
 **The same on both shells:** `cd` carried between calls, arrays, `[[ =~ ]]`,
@@ -190,6 +192,22 @@ terminal UI (Esc) wasn't measured.
 with `/dev/fd/63: Operation not permitted`, and nixpkgs' bash prints
 `/etc/bashrc: Operation not permitted` on every call.
 
+## Measured: the implementation in pixi projects (2026-12-19)
+
+macOS 27.3 arm64, Seatbelt, a `test-support` build, pixi 0.84.2, the generated
+`claude-code` 2.1.332 recipe as a user copy (`up` refuses the embedded one while
+it's unqualified), `agent run -- -p` against `fake-llm`:
+
+- **Without `bash`**: `up` exited with 3 and D4's message. `up --no-agent` then
+  brought the same project up.
+- **With conda-forge's `bash`**: the Bash tool ran bash 5.3.0 from the
+  environment. `sh -c 'exit 7' & wait $!` reported 7, a command that exits 3
+  reported 3, a background subshell wrote its file, and a literal `/bin/sh -c`
+  ran. `policy --render` showed the path, and `exec -- env` didn't list the
+  variable.
+
+Not measured: a flox closure's `bash`, because the Nix daemon was down.
+
 ## Risks / Trade-offs
 
 - [A mise project has no measured way to add `bash`, so it can't use the recipe
@@ -197,6 +215,8 @@ with `/dev/fd/63: Operation not permitted`, and nixpkgs' bash prints
   the demand is there.
 - [A project that came up before is refused after `up --recreate`] → The error
   names the remedy and `--no-agent`. The agent couldn't run a command there.
+  Only a user copy of the recipe can have come up: the embedded one is
+  unqualified.
 - [An environment with `zsh` and no `bash` is refused, though Claude Code might
   have used the `zsh`] → Accepted until it's measured.
 - [Claude Code changes how it finds a shell] → The variable is part of the

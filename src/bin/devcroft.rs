@@ -4890,14 +4890,20 @@ fn compile_with_provider_grants(
                 &manifest.sandbox.name,
             )
             .join("home");
-            compiled.with_agent(
-                devcroft::policy::leak_origin_name(&rec.recipe),
-                agent_content_dir.as_deref(),
-                &rec.resolved_recipe.requires.system_data,
-                &sandbox_home,
-                &rec.resolved_recipe.hosts,
-                &rec.resolved_recipe.launch_env,
-            )
+            compiled
+                .with_agent(
+                    devcroft::policy::leak_origin_name(&rec.recipe),
+                    agent_content_dir.as_deref(),
+                    &rec.resolved_recipe.requires.system_data,
+                    &sandbox_home,
+                    &rec.resolved_recipe.hosts,
+                    &rec.resolved_recipe.launch_env,
+                )
+                .with_agent_shell(
+                    devcroft::policy::leak_origin_name(&rec.recipe),
+                    &rec.resolved_recipe.requires.shell_env,
+                    meta.agent_shell.as_deref(),
+                )
         }
         _ => compiled,
     };
@@ -4978,14 +4984,20 @@ fn fold_selected_agent_no_meta(
     };
     let sandbox_home =
         devcroft::services::artifact_dir(project_root, &manifest.sandbox.name).join("home");
-    compiled = compiled.with_agent(
-        devcroft::policy::leak_origin_name(&resolved.name),
-        None,
-        &resolved.requires.system_data,
-        &sandbox_home,
-        &resolved.hosts,
-        &resolved.launch_env,
-    );
+    compiled = compiled
+        .with_agent(
+            devcroft::policy::leak_origin_name(&resolved.name),
+            None,
+            &resolved.requires.system_data,
+            &sandbox_home,
+            &resolved.hosts,
+            &resolved.launch_env,
+        )
+        .with_agent_shell(
+            devcroft::policy::leak_origin_name(&resolved.name),
+            &resolved.requires.shell_env,
+            None,
+        );
     if resolved.auth_mode == "api-key"
         && let Some(ref rb) = resolved.auth.broker
     {
@@ -5283,14 +5295,14 @@ fn cli_agent_run(args: &[String]) -> i32 {
         }
     };
 
-    let (recorded, stripped_runtime_env) = match action {
+    let (recorded, stripped_runtime_env, agent_shell) = match action {
         devcroft::agent_package::AgentRunAction::UseHealthy { recorded } => {
-            let stripped = devcroft::lifecycle::read_meta(&paths.meta)
+            let (stripped, agent_shell) = devcroft::lifecycle::read_meta(&paths.meta)
                 .ok()
                 .flatten()
-                .map(|m| m.agent_stripped_runtime_env)
+                .map(|m| (m.agent_stripped_runtime_env, m.agent_shell))
                 .unwrap_or_default();
-            (*recorded, stripped)
+            (*recorded, stripped, agent_shell)
         }
         devcroft::agent_package::AgentRunAction::StartFresh { .. }
         | devcroft::agent_package::AgentRunAction::StartStopped => {
@@ -5346,7 +5358,9 @@ fn cli_agent_run(args: &[String]) -> i32 {
             };
             let stripped = meta.agent_stripped_runtime_env;
             match meta.agent_state {
-                devcroft::lifecycle::AgentMetaState::Selected(rec) => (*rec, stripped),
+                devcroft::lifecycle::AgentMetaState::Selected(rec) => {
+                    (*rec, stripped, meta.agent_shell)
+                }
                 _ => {
                     eprintln!(
                         "devcroft agent run: config: sandbox `{}` has no active agent after startup",
@@ -5419,8 +5433,11 @@ fn cli_agent_run(args: &[String]) -> i32 {
     } else {
         canon_root
     };
-    let (launch_env, unset_env) =
-        devcroft::agent_package::build_agent_launch_env(&recorded, &stripped_runtime_env);
+    let (launch_env, unset_env) = devcroft::agent_package::build_agent_launch_env(
+        &recorded,
+        &stripped_runtime_env,
+        agent_shell.as_deref(),
+    );
     let req = devcroft::exec::PtyExecRequest {
         cmd,
         args: argv,

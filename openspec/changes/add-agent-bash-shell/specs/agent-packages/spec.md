@@ -64,7 +64,7 @@ affected.
   whose environment and closure have no `bash`
 - **THEN** it exits with 3, and the error names `claude-code`, `bash` and
   `--no-agent`
-- **AND** no keeper runs, and a first `up` leaves no state directory
+- **AND** no keeper runs, and a first `up` leaves no record of a sandbox
 
 #### Scenario: Only the host has a bash
 - **WHEN** the environment's `PATH` ends with the host's directories, and

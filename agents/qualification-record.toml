@@ -202,7 +202,7 @@ mandatory = true
 declared = "creates or edits workspace file and runs shell check"
 observed = "creates or edits workspace file and runs shell check"
 status = "pass"
-note = "claude -p with --allowedTools Write,Bash created src/hello.txt via the Write tool and ran grep via the Bash tool against Level 4 fake-llm inside Seatbelt; the final turn matched only after the check printed CHECK-PASSED."
+note = "claude -p with --allowedTools Write,Bash created src/hello.txt via the Write tool and ran grep via the Bash tool against Level 4 fake-llm inside Seatbelt; the final turn matched only after the check printed CHECK-PASSED. With shell_env = [\"CLAUDE_CODE_SHELL\"] (2026-12-19, macOS 27.3), the Bash tool ran a pixi project's bash 5.3.0 and reported each exit status; up refused the same project without bash."
 
 [rows.probes.osc7501-transport]
 mandatory = true

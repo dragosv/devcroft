@@ -762,6 +762,31 @@ fn preflight(
     }
 }
 
+/// The `bash` for an agent whose recipe declares `requires.shell_env`, or a
+/// refusal when the environment has none (`add-agent-bash-shell` D4): the
+/// agent would start and fail at its first command. devcroft's own shell isn't
+/// offered, because it reports a failed background job as a success (D3).
+fn agent_bash(
+    agent: &state::AgentMetaState,
+    resolution: &crate::provider::Resolution,
+    session_shell: &crate::shell::ResolvedShell,
+) -> Result<Option<String>, UpError> {
+    let state::AgentMetaState::Selected(rec) = agent else {
+        return Ok(None);
+    };
+    if rec.resolved_recipe.requires.shell_env.is_empty() {
+        return Ok(None);
+    }
+    match crate::shell::resolve_bash(&resolution.env, &resolution.read_only_grants, session_shell) {
+        Some(bash) => Ok(Some(bash.to_string_lossy().into_owned())),
+        None => Err(UpError::Provider(ProviderError::ResolutionFailed(format!(
+            "agent `{}` needs `bash`, and this project's environment has none; add `bash` to it \
+             (pixi: `pixi add bash`), or pass `--no-agent`",
+            rec.recipe
+        )))),
+    }
+}
+
 /// `up_with_provider`'s body, run with the lifecycle lock held.
 fn up_locked(
     manifest: &Manifest,
@@ -1007,6 +1032,31 @@ fn up_locked(
         }
     }
 
+    // devcroft's own shell dependency, resolved host-side out of the
+    // closure that was just materialized — see `crate::shell`. Resolved
+    // here rather than inside `up_process` so the answer is recorded in
+    // `Meta` with everything else the client side needs later, and so a
+    // sandbox that has no shell at all fails before any state that
+    // implies a working one is written.
+    //
+    // Through the common runtime layer (`add-own-userland` 3.3): the
+    // environment's own shell when it has one, otherwise the runtime's.
+    let shell_choice = crate::runtime::layer::resolve_shell(
+        &resolution.env,
+        &resolution.read_only_grants,
+        &crate::services::artifact_dir(project_root, &manifest.sandbox.name),
+    );
+    // The agent this `up` records: the one just prepared, else the previous
+    // record's, which `Meta` carries forward below.
+    let agent_state = match prepared {
+        Some(p) => p.next_state.clone(),
+        None => previous_meta
+            .as_ref()
+            .map(|m| m.agent_state.clone())
+            .unwrap_or_default(),
+    };
+    let agent_shell = agent_bash(&agent_state, &resolution, &shell_choice.shell)?;
+
     // `network.services` names services the environment must declare, and
     // is checked here, before any state exists, so a typo fails as a typo
     // rather than as a service that never started. `expose` needs a host
@@ -1095,20 +1145,6 @@ fn up_locked(
     // Spawned below, after the trust store: a brokered route verifies its
     // upstream against the bundle the sandbox's environment names.
 
-    // devcroft's own shell dependency, resolved host-side out of the
-    // closure that was just materialized — see `crate::shell`. Resolved
-    // here rather than inside `up_process` so the answer is recorded in
-    // `Meta` with everything else the client side needs later, and so a
-    // sandbox that has no shell at all fails before any state that
-    // implies a working one is written.
-    //
-    // Through the common runtime layer (`add-own-userland` 3.3): the
-    // environment's own shell when it has one, otherwise the runtime's.
-    let shell_choice = crate::runtime::layer::resolve_shell(
-        &resolution.env,
-        &resolution.read_only_grants,
-        &crate::services::artifact_dir(project_root, &manifest.sandbox.name),
-    );
     if shell_choice.runtime {
         eprintln!(
             "devcroft: {}",
@@ -1295,12 +1331,7 @@ fn up_locked(
                     .as_ref()
                     .and_then(|m| m.agent_object_id.clone()),
             },
-            agent_state: prepared.map(|p| p.next_state.clone()).unwrap_or_else(|| {
-                previous_meta
-                    .as_ref()
-                    .map(|m| m.agent_state.clone())
-                    .unwrap_or_default()
-            }),
+            agent_state,
             mode1_recipes: {
                 let prev = previous_meta
                     .as_ref()
@@ -1313,6 +1344,7 @@ fn up_locked(
             },
             keeper_protocol_version: state::KEEPER_PROTOCOL_VERSION,
             agent_stripped_runtime_env,
+            agent_shell: agent_shell.clone(),
             allocations: previous_meta.map(|m| m.allocations).unwrap_or_default(),
             // Recomputed by `up_process` once isolation is decided.
             service_ports: Vec::new(),
@@ -1356,6 +1388,7 @@ fn up_locked(
         &exe,
         &runtime_plan,
         prepared,
+        agent_shell.as_deref(),
     )?;
     if let Some(p) = prepared {
         print_resign_disclosure(p);
@@ -1667,6 +1700,7 @@ fn up_process(
     exe: &Path,
     runtime_plan: &crate::runtime::RuntimePlan,
     prepared: Option<&PreparedAgent>,
+    agent_shell: Option<&str>,
 ) -> Result<UpOutcome, UpError> {
     // The keeper binary itself must be readable+executable inside the
     // boundary it's about to apply to itself — no baseline group can know
@@ -1707,14 +1741,20 @@ fn up_process(
     })?;
     let compiled = match prepared {
         Some(p) => match &p.next_state {
-            state::AgentMetaState::Selected(rec) => compiled.with_agent(
-                policy::leak_origin_name(&rec.recipe),
-                p.materialized.as_ref().map(|m| m.content_dir.as_path()),
-                &rec.resolved_recipe.requires.system_data,
-                &sandbox_home_for_policy,
-                &rec.resolved_recipe.hosts,
-                &rec.resolved_recipe.launch_env,
-            ),
+            state::AgentMetaState::Selected(rec) => compiled
+                .with_agent(
+                    policy::leak_origin_name(&rec.recipe),
+                    p.materialized.as_ref().map(|m| m.content_dir.as_path()),
+                    &rec.resolved_recipe.requires.system_data,
+                    &sandbox_home_for_policy,
+                    &rec.resolved_recipe.hosts,
+                    &rec.resolved_recipe.launch_env,
+                )
+                .with_agent_shell(
+                    policy::leak_origin_name(&rec.recipe),
+                    &rec.resolved_recipe.requires.shell_env,
+                    agent_shell,
+                ),
             _ => compiled,
         },
         None => compiled,

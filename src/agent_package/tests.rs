@@ -918,6 +918,106 @@ fn temp_env_names_variables_and_changes_the_digest_only_when_declared() {
     }
 }
 
+/// `add-agent-bash-shell` 2.1: `shell_env` names variables that get the path
+/// of the environment's `bash`. macOS platform tables only, in the digest only
+/// when declared, and refused for a name devcroft owns or another table sets.
+#[test]
+fn shell_env_is_macos_only_and_changes_the_digest_only_when_declared() {
+    let base = minimal_valid_recipe_toml();
+    let user_src = RecipeSource::User("/tmp/shell-env-recipe.toml".into());
+    let with = |table: &str| {
+        base.replace(
+            "[auth.api-key.broker]",
+            &format!("{table}\n\n[auth.api-key.broker]"),
+        )
+    };
+    let resolve = |toml: &str, platform: &str| {
+        parse_recipe(toml, user_src.clone())
+            .unwrap()
+            .resolve(platform, None)
+            .unwrap()
+    };
+
+    // A duplicate is dropped and the order is fixed, so neither changes the digest.
+    let declared =
+        with("[requires.macos-arm64]\nshell_env = [\"FIXTURE_SHELL_B\", \"FIXTURE_SHELL_A\"]");
+    let reordered = with(
+        "[requires.macos-arm64]\nshell_env = [\"FIXTURE_SHELL_A\", \"FIXTURE_SHELL_B\", \"FIXTURE_SHELL_A\"]",
+    );
+    let mac = resolve(&declared, "macos-arm64");
+    assert_eq!(
+        mac.requires.shell_env,
+        ["FIXTURE_SHELL_A", "FIXTURE_SHELL_B"]
+    );
+    assert_eq!(
+        mac.recipe_digest(),
+        resolve(&reordered, "macos-arm64").recipe_digest()
+    );
+
+    let plain = resolve(base, "macos-arm64");
+    assert_ne!(mac.recipe_digest(), plain.recipe_digest());
+    assert_eq!(mac.object_id(), plain.object_id());
+    let linux = resolve(&declared, "linux-aarch64");
+    assert!(linux.requires.shell_env.is_empty());
+    assert_eq!(
+        linux.recipe_digest(),
+        resolve(base, "linux-aarch64").recipe_digest()
+    );
+    // An undeclared field isn't written to the record either.
+    assert!(
+        !serde_json::to_string(&plain.requires)
+            .unwrap()
+            .contains("shell_env")
+    );
+
+    for (bad, why) in [
+        ("SHELL", "may not name"),
+        ("ENV", "may not name"),
+        ("BASH_ENV", "may not name"),
+        ("bash_env", "may not name"),
+        ("TMPDIR", "may not name"),
+        ("TMP", "may not name"),
+        ("TEMP", "may not name"),
+        ("PATH", "may not name"),
+        ("HOME", "may not name"),
+        ("DEVCROFT_NS", "may not name"),
+        ("XDG_CACHE_HOME", "may not name"),
+        ("LD_PRELOAD", "may not name"),
+        ("DYLD_INSERT_LIBRARIES", "may not name"),
+        ("1BAD", "not a valid environment variable name"),
+        ("FIXTURE_MODE", "collides with launch.env"),
+        ("FIXTURE_RESERVED", "collides with reserved_env"),
+        ("FIXTURE_RUNTIME", "collides with requires.runtime_env"),
+        ("FIXTURE_API_KEY", "collides with"),
+        ("FIXTURE_BASE_URL", "collides with"),
+    ] {
+        let toml = with(&format!("[requires.macos-arm64]\nshell_env = [\"{bad}\"]"));
+        let err = parse_recipe(&toml, user_src.clone()).unwrap_err();
+        assert_eq!(err.layer(), "config", "{bad}: {err}");
+        assert!(err.to_string().contains(why), "{bad}: {err}");
+    }
+    let both =
+        with("[requires.macos-arm64]\ntemp_env = [\"FIXTURE_X\"]\nshell_env = [\"FIXTURE_X\"]");
+    let err = parse_recipe(&both, user_src.clone()).unwrap_err();
+    assert!(
+        err.to_string().contains("collides with requires.temp_env"),
+        "{err}"
+    );
+
+    let top = base.replace(
+        "runtime_env = [\"FIXTURE_RUNTIME\"]",
+        "runtime_env = [\"FIXTURE_RUNTIME\"]\nshell_env = [\"FIXTURE_SHELL\"]",
+    );
+    for bad in [
+        top,
+        with("[requires.linux-aarch64]\nshell_env = [\"FIXTURE_SHELL\"]"),
+    ] {
+        let err = parse_recipe(&bad, user_src.clone()).unwrap_err();
+        assert_eq!(err.layer(), "config", "{err}");
+        assert!(err.to_string().contains("macOS-only"), "{err}");
+    }
+}
+
 /// `add-agent-adhoc-resign` 3.1: `macos_signature = "adhoc"` on a macOS
 /// artifact parses and changes both ids; on a Linux artifact, or with
 /// another value, it is refused at layer `config`. Without it the ids are

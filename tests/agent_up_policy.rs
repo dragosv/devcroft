@@ -1506,3 +1506,240 @@ fn re_sign_disclosure_child() {
     );
     println!("PHASE-END failed");
 }
+
+/// A project whose `PATH` and one grant the test chooses.
+struct PathProvider {
+    path: Mutex<String>,
+    grant: String,
+}
+
+impl ProviderEntry for PathProvider {
+    fn resolve(&self, _: &Path) -> Result<Resolution, ProviderError> {
+        Ok(Resolution {
+            env: BTreeMap::from([
+                ("PATH".to_owned(), self.path.lock().unwrap().clone()),
+                // What a project might export: the agent's launch replaces it.
+                ("FIXTURE_AGENT_SHELL".to_owned(), "/usr/bin/zsh".to_owned()),
+            ]),
+            unset: Vec::new(),
+            read_only_grants: vec![self.grant.clone()],
+            activation_script: None,
+            services: ServiceSupport::Unsupported,
+            ran_activation_hook: false,
+        })
+    }
+
+    fn fingerprint(&self, _: &Path) -> Result<String, ProviderError> {
+        Ok("agent-bash-fixture-fp".to_owned())
+    }
+
+    fn static_name(&self) -> &'static str {
+        "nix"
+    }
+
+    fn tier(&self) -> Tier {
+        Tier::Closure
+    }
+}
+
+/// `add-agent-bash-shell` 3.2 and 3.3. The work is in
+/// [`agent_without_bash_child`]; this parent reads the stderr that libtest
+/// would capture, for the line that says the sandbox is down.
+#[test]
+fn an_agent_that_needs_bash_is_refused_without_one() {
+    if !cfg!(target_os = "macos") {
+        eprintln!("skipping: shell_env is macOS-only");
+        return;
+    }
+    if !devcroft::policy::backend_supported() {
+        eprintln!("skipping: this host has no usable Seatbelt support");
+        return;
+    }
+    let out = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "agent_without_bash_child",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("DEVCROFT_TEST_AGENT_BASH_CHILD", "1")
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success(),
+        "{}\n{stderr}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert_eq!(
+        stderr.matches("is now down: the recreation failed").count(),
+        1,
+        "only the failed recreation says it:\n{stderr}"
+    );
+}
+
+/// The child half of [`an_agent_that_needs_bash_is_refused_without_one`]; does
+/// nothing unless that test runs it.
+#[test]
+fn agent_without_bash_child() {
+    if std::env::var_os("DEVCROFT_TEST_AGENT_BASH_CHILD").is_none() {
+        return;
+    }
+    let _lock = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let (scratch, _home, xdg_config, project, _env_guard, cleanup) =
+        setup_env_and_project("bash").expect("the parent checked the backend");
+    let host = HostPlatform::current().unwrap();
+    let tls = tls_fixture();
+    let tar = write_tar_gz_bin_agent(&host_compatible_executable_bytes(&host));
+    let sha = sha256_hex(&tar);
+    let port = spawn_https_server(&tls, move |_| ServerBehavior::Bytes(tar.clone()));
+
+    // The project's tools, with a `bash`, and without one.
+    let tools = scratch.join("t");
+    let with_bash = tools.join("with/bin");
+    let without = tools.join("without/bin");
+    std::fs::create_dir_all(&with_bash).unwrap();
+    std::fs::create_dir_all(&without).unwrap();
+    let bash = with_bash.join("bash");
+    std::fs::write(&bash, "#!/bin/sh\nexec /bin/sh \"$@\"\n").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&bash, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    // The host's directories come last, as in a real provider's `PATH`; macOS
+    // has a `/bin/bash`, which must not count.
+    let path = |dir: &Path| format!("{}:/usr/bin:/bin", dir.display());
+    assert!(Path::new("/bin/bash").exists());
+    let provider = PathProvider {
+        path: Mutex::new(path(&without)),
+        grant: tools.to_string_lossy().into_owned(),
+    };
+
+    let manifest_toml = format!(
+        "[sandbox]\nname = \"{}\"\n\n[network]\ndefault = \"deny\"\nallow = []\n",
+        cleanup.name
+    );
+    std::fs::write(project.join("devcroft.toml"), &manifest_toml).unwrap();
+    let (manifest, _) = parse(&manifest_toml).unwrap();
+    let recipes_dir = xdg_config.join("devcroft/agents");
+    std::fs::create_dir_all(&recipes_dir).unwrap();
+    let recipe = make_recipe_toml(
+        "fixture-agent",
+        "1.0.0",
+        &host.platform_id,
+        &format!("https://127.0.0.1:{port}/agent.tar.gz"),
+        &sha,
+        host.arch,
+        host.linux_libc,
+        "13.0",
+    )
+    .replace(
+        "[auth.api-key]\n",
+        &format!(
+            "[requires.{}]\nshell_env = [\"FIXTURE_AGENT_SHELL\"]\n\n[auth.api-key]\n",
+            host.platform_id
+        ),
+    );
+    assert!(recipe.contains("shell_env"));
+    std::fs::write(recipes_dir.join("fixture-agent.toml"), recipe).unwrap();
+    std::fs::write(
+        xdg_config.join("devcroft/config.toml"),
+        "[agent]\nname = \"fixture-agent\"\nauth = \"no-auth\"\n",
+    )
+    .unwrap();
+
+    let user_cfg: UserConfig = load_user_config().unwrap();
+    let catalog = Catalog::load().unwrap();
+    let up = |recreate: bool, no_agent: bool| {
+        let flags = AgentCliFlags {
+            no_agent,
+            ..AgentCliFlags::default()
+        };
+        up_with_provider(
+            &manifest,
+            &project,
+            &UpOptions {
+                recreate,
+                skip_hooks: true,
+                tools: None,
+                credentials: &[],
+                brokers: &[],
+                agent: Some(&UpAgentOptions {
+                    flags: &flags,
+                    user_config: &user_cfg,
+                    catalog: &catalog,
+                    cwd: &project,
+                    manifest_sandbox_name: &cleanup.name,
+                    materialize_opts: MaterializeOptions {
+                        fetch_limits: FetchLimits::default(),
+                        extract_limits: ExtractLimits::default(),
+                        custom_roots: Some(tls.roots.clone()),
+                        host: Some(host.clone()),
+                    },
+                    store: None,
+                    credential_opts: None,
+                }),
+            },
+            &provider,
+        )
+    };
+    let assert_refused = |err: UpError| {
+        assert!(matches!(err, UpError::Provider(_)), "{err}");
+        let msg = err.to_string();
+        for part in ["`fixture-agent`", "`bash`", "`--no-agent`"] {
+            assert!(msg.contains(part), "{part} missing: {msg}");
+        }
+    };
+    let paths = StatePaths::new(&cleanup.name).unwrap();
+
+    // A first `up` is refused and leaves nothing.
+    assert_refused(up(false, false).unwrap_err());
+    assert_eq!(health(&paths).unwrap(), Health::None);
+    assert!(!paths.root.exists(), "a refused first up left state");
+
+    // The control: the same project without the agent comes up.
+    assert_eq!(up(false, true).unwrap(), UpOutcome::Started);
+    assert_eq!(read_meta(&paths.meta).unwrap().unwrap().agent_shell, None);
+    down(&cleanup.name).unwrap();
+    rm(&cleanup.name).unwrap();
+
+    // With a `bash` in the environment it comes up, records the path, shows
+    // it, and gives it to the agent instead of what the project exports.
+    *provider.path.lock().unwrap() = path(&with_bash);
+    assert_eq!(up(false, false).unwrap(), UpOutcome::Started);
+    let recorded = std::fs::read(&paths.meta).unwrap();
+    let meta = read_meta(&paths.meta).unwrap().unwrap();
+    let bash = bash.to_string_lossy().into_owned();
+    assert_eq!(meta.agent_shell.as_deref(), Some(bash.as_str()));
+    assert!(!meta.read_only_grants.iter().any(|g| g.starts_with("/bin")));
+    let AgentMetaState::Selected(rec) = &meta.agent_state else {
+        panic!("no agent recorded");
+    };
+    let (env, _) = devcroft::agent_package::build_agent_launch_env(
+        rec,
+        &meta.agent_stripped_runtime_env,
+        meta.agent_shell.as_deref(),
+    );
+    assert_eq!(env.get("FIXTURE_AGENT_SHELL"), Some(&bash));
+    let render = Command::new(env!("CARGO_BIN_EXE_devcroft"))
+        .args(["policy", "--render"])
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    let render = String::from_utf8_lossy(&render.stdout).into_owned();
+    assert!(
+        has_render_entry(
+            &render,
+            &format!("FIXTURE_AGENT_SHELL = {bash} (agent only)"),
+            "agent:fixture-agent"
+        ),
+        "{render}"
+    );
+
+    // The project loses its `bash`: the recreation fails after the old keeper
+    // stopped, and the previous record stays.
+    *provider.path.lock().unwrap() = path(&without);
+    assert_refused(up(true, false).unwrap_err());
+    assert!(!matches!(health(&paths).unwrap(), Health::Healthy(_)));
+    assert_eq!(std::fs::read(&paths.meta).unwrap(), recorded);
+}

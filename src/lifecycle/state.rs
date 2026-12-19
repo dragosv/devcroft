@@ -595,6 +595,11 @@ pub struct Meta {
     /// `requires.runtime_env` variables authorized via `[agent] strip_runtime_env` at `up`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub agent_stripped_runtime_env: Vec<String>,
+    /// The `bash` `up` resolved for a recipe that declares
+    /// `requires.shell_env`; every launch of the agent uses it
+    /// (`add-agent-bash-shell` D2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_shell: Option<String>,
     /// Minimal host loader/libc paths required by [`Self::runtime_object_id`].
     #[serde(default)]
     pub runtime_host_libraries: Vec<String>,
@@ -1205,6 +1210,7 @@ mod tests {
             mode1_recipes: Default::default(),
             keeper_protocol_version: KEEPER_PROTOCOL_VERSION,
             agent_stripped_runtime_env: Vec::new(),
+            agent_shell: None,
             runtime_host_libraries: Vec::new(),
             local_temp: None,
             macos_sdk_grant: None,
@@ -1256,6 +1262,7 @@ mod tests {
             mode1_recipes: Default::default(),
             keeper_protocol_version: KEEPER_PROTOCOL_VERSION,
             agent_stripped_runtime_env: Vec::new(),
+            agent_shell: None,
             runtime_host_libraries: Vec::new(),
             local_temp: None,
             macos_sdk_grant: None,

@@ -19,6 +19,7 @@ interactive = ["claude"]
 DISABLE_AUTOUPDATER = "1"
 
 [requires.macos-arm64]
+shell_env = ["CLAUDE_CODE_SHELL"]
 system_data = ["icu"]
 temp_env = ["CLAUDE_CODE_TMPDIR"]
 
