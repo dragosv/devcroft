@@ -586,6 +586,15 @@ The prefix ran for the MCP server and the Bash call, and nothing else.
 Not measured: hooks, and whether 2.1.346 makes the `security` lookup that
 2.1.332 makes at start.
 
+Re-signing doesn't give Claude Code a shell either. Measured 2026-12-19 on
+the same host and build with the pinned 2.1.332: in a project with no `bash`,
+every Bash call failed with `No suitable shell found`, re-signed or not.
+Re-signed, it tried `/bin/zsh --version` and `/bin/bash --version` first. With
+a `bash` on the environment's `PATH`, or `CLAUDE_CODE_SHELL` naming one, the
+Bash tool ran. Those `bash` files were devcroft's own shell under that name.
+Until `add-agent-bash-shell` lands, add `bash` to the project's environment to
+use the `claude-code` recipe (pixi: `pixi add bash`).
+
 Two further limits:
 
 - Names that are not base names are never redirected: `/usr/bin/make` and
