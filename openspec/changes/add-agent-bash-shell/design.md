@@ -23,22 +23,25 @@ In the second row the exec log shows `/bin/zsh --version` and
 `/bin/bash --version`, and then the error. Every `bash` in that table was
 devcroft's own shell under that name, not GNU bash.
 
-Two facts limit what this shows. The commands were simple ones. And brush has
-known defects (`docs/known-gaps.md`): signal traps, an `EXIT` trap in a
-subshell, `$!`, `wait PID`, `kill PID`.
+Those commands were simple ones. The longer list in
+[the measurement](#measured-the-runtime-shell-as-claude-codes-bash-tool-2026-12-19)
+is what decided this design.
 
 ## Goals / Non-Goals
 
 **Goals:**
 
-- The Claude Code recipe's Bash tool works in a project without `bash`.
-- A `bash` from the environment or its closure always comes first.
-- The fallback is visible, and nothing else in the sandbox sees it.
+- The Claude Code recipe's Bash tool works wherever `up` accepts the agent.
+- A project without `bash` learns that at `up`, with the remedy, not from the
+  agent's first command.
+- A closure's `bash` that isn't on `PATH` (flox) is found.
 
 **Non-Goals:**
 
+- Running an agent in a project without `bash`.
 - Serving `bash` to scripts, `PATH` lookups or `/bin/bash`.
 - Fixing brush. Fixes go upstream.
+- `zsh`. Claude Code accepts one, but no run here used it.
 - Linux. The recipe pins no Linux payload yet
   (`add-claude-agent-recipe` 1.1).
 - Restoring the redirect library without re-signing
@@ -52,103 +55,160 @@ subshell, `$!`, `wait PID`, `kill PID`.
 devcroft answers. `[launch.env]` can't do it, because it holds literals and
 the path differs per sandbox. It also would let a recipe name any executable.
 
+Declaring the field also says that the agent needs a `bash`. There's no second
+"required" field, because no measured agent wants the path but can do without.
+
 The name check is `temp_env`'s, plus `SHELL`, `ENV` and `BASH_ENV`. `SHELL` is
 the session's shell, and devcroft sets it. The field is accepted only in a
 macOS platform table, because only macOS is measured.
 
-### D2. Resolution order: environment, closure, devcroft's
+### D2. Resolution order: environment, then closure
 
-Resolved host-side at `up`, with the session's shell:
+Resolved host-side at `up`:
 
 1. `bash` on the environment's captured `PATH`, inside a declared grant. The
    rule is the one `src/shell.rs` applies to `sh`, so a host `bash` is never
    chosen.
 2. `bin/bash` in the store entry the session's `sh` came from, when that was a
    closure requisite. flox puts no shell on `PATH`, but its closure has one.
-3. devcroft's link (D3).
+   That entry is granted already.
 
-The recorded path's last component is `bash` in every case, because the agent
+The recorded path's last component is `bash` in both cases, because the agent
 checks the name. Where canonicalizing would lose it (a multicall binary), the
 path inside the grant is kept.
 
-The path and its source go into `Meta`. `agent run` and `agent acp` put it in
-the request's environment after `[launch.env]`. The keeper needs nothing new,
-unlike `temp_env`, whose value only the keeper knows. A value the project's
+The path goes into `Meta`. `agent run` and `agent acp` put it in the request's
+environment after `[launch.env]`. The keeper needs nothing new, unlike
+`temp_env`, whose value only the keeper knows. A value the project's
 environment exports under that name is replaced.
 
-### D3. A private link, not a runtime entry
+### D3. devcroft's shell is never the agent's `bash`
 
-The link is `.devcroft/<name>/agent-shell/bash`, to the runtime object's
-binary. `up` creates it only when step 3 applies, and removes it otherwise. The
-directory is read-only inside the sandbox, with origin `agent:<recipe>`.
+The first design ended D2 with a third step: a private link named `bash` to the
+runtime shell, outside `PATH` and the runtime directory. It was conditional on a
+qualification. The pinned Claude Code would run what its Bash tool does: the
+shell snapshot, `cd` carried between calls, functions, arrays, `[[ ]]`,
+heredocs, `pipefail` and exit codes, a background command, a timeout that kills
+the process tree, and an interrupted command, with a GNU bash as the control. A
+failure that loses output, reports a wrong exit status, hangs or leaves a
+process behind was blocking.
 
-`embed-brush-runtime` D6 keeps `bash` out of sessions for two reasons: a script
-that asks for bash must get bash, and serving it with brush would hide every
-incompatibility as brush behavior. A link in the runtime directory would put it
-on `PATH` and break the first. This one answers only a process that was given
-its full path. The second reason still applies to what the agent runs through
-it, and D4 and D5 are the answer to that.
+It failed on 2026-12-19
+([measured](#measured-the-runtime-shell-as-claude-codes-bash-tool-2026-12-19)).
+The defects are silent: an agent that runs its tests in the background would
+read a failure as a pass. A notice at `up` doesn't reach the model that reads
+the exit status. So the owner chose to refuse instead.
 
-A child of the Bash tool can still run `$SHELL`, which Claude Code sets to the
-link. That's accepted: it's the agent's own shell, and `bash` by name still
-fails there.
+This also keeps `embed-brush-runtime` D6 whole: the runtime shell never answers
+to `bash` in a session.
 
-The runtime generation stays 5: the runtime directory and the namespace don't
-change. The recipe digest covers this.
+It can be reopened when a `brush-core` release passes the blocking cases.
 
-### D4. Qualify first, and refuse if it fails
+### D4. Refuse at `up`, at layer `provider`
 
-Before the code, the pinned Claude Code runs with the link against a list of
-what its Bash tool does: the shell snapshot, `cd` carried between calls,
-functions, arrays, `[[ ]]`, heredocs, `pipefail` and exit codes, a background
-command, a timeout that kills the process tree, and an interrupted command.
-A closure's GNU bash runs the same list as the control.
+The environment lacks something the agent needs, so the layer is `provider` and
+the exit code is 3. The message has this content:
 
-A failure that loses output, reports a wrong exit status, hangs or leaves a
-process behind is blocking. Then step 3 isn't shipped: `up` fails at layer
-`provider`, naming the recipe and the missing `bash`. Other differences are
-published with the notice in D5.
+```text
+provider: agent `claude-code` needs `bash`, and this project's environment has none;
+add `bash` to it (pixi: `pixi add bash`), or pass `--no-agent`
+```
 
-### D5. One notice
+The check sits beside the `requires.runtime_env` one, which also needs the
+resolved environment, and before the state directory is created. So a first `up`
+leaves nothing behind.
 
-When step 3 applies, `up` prints one line that names the agent, devcroft's
-shell, what doesn't work in it and the remedy: add `bash` to the environment.
-`status` shows the same. Where the session's `sh` is also the runtime's, the
-existing notice carries both, so a sandbox never gets two lines for one cause.
+With `--recreate`, the provider resolves after the old keeper has stopped
+(`validate-before-recreate`). The refusal then leaves the sandbox down, like any
+provider failure, and `up` already says so. Checking earlier would mean resolving
+the environment twice.
 
 ### Alternatives considered
 
-- **`bash` in the session's runtime directory.** The smallest change, and what
-  was first proposed. It serves `bash` by name and `#!/usr/bin/env bash` with
-  brush, which the `base-runtime` spec forbids.
-- **`/bin/bash` in the namespace.** The same objection. It would also help
-  only a re-signed agent, since the redirect reaches no other.
-- **Always refuse without a project `bash`.** Never wrong, and D4's fallback.
-  As the only answer, it asks for a project change to use an agent, and a mise
-  project has no measured way to add a shell (`docs/known-gaps.md`).
-- **A pinned GNU bash as devcroft's artifact.** The real thing. It adds a
-  GPL binary to build, pin and update per platform. Worth its own change if
-  brush fails D4 and refusing isn't enough.
+- **A private `bash` link to devcroft's shell.** D3.
+- **`bash` in the session's runtime directory, or `/bin/bash` in the
+  namespace.** Both serve `bash` by name with brush, which the `base-runtime`
+  spec forbids, and both have D3's defects.
+- **A warning instead of a refusal.** The agent would start and fail at its
+  first command, as it does today.
+- **A pinned GNU bash as devcroft's artifact.** It would work in every
+  project. It adds a GPL binary to build, pin and update per platform, so it
+  needs its own change. This one doesn't prevent it: it would become step 3 of
+  D2.
 - **`CLAUDE_CODE_SHELL` naming the runtime's `sh`.** Not measured. A `SHELL`
-  ending in `/sh` was passed over, and posix mode would reject bash syntax.
+  ending in `/sh` was passed over, posix mode would reject bash syntax, and
+  D3's defects remain.
+
+## Measured: the runtime shell as Claude Code's Bash tool (2026-12-19)
+
+macOS 27.3 arm64, Seatbelt, a `test-support` build, Claude Code 2.1.332
+re-signed ad-hoc, through `agent run -- -p` against `fake-llm`, with a
+temporary test that isn't committed. `CLAUDE_CODE_SHELL` named a `bash` link to
+the runtime shell (`brush-core` 0.6.0) or, as the control, nixpkgs' GNU bash
+5.3p20. The control came from an existing store path; the Nix daemon was down.
+Each command's output and exit status was read from its `tool_result`.
+
+**Blocking.** Each is silent or hangs, and GNU bash gets each right:
+
+| Command | Runtime shell | GNU bash |
+|---|---|---|
+| `sh -c 'exit 7' & wait $!; echo $?` | `0` | `7` |
+| `false & pid=$!; if wait $pid; …` | takes the success branch | takes the failure branch |
+| three jobs, one failing, PIDs collected from `$!` | 0 PIDs, 0 failures | 3 PIDs, 1 failure |
+| `… & pid=$!; kill $pid; wait $pid` | `kill: invalid usage`, then hangs until the tool's timeout | killed, `143` |
+| `… & echo $! > srv.pid` | an empty file | the PID |
+| `(sleep 2; echo x > f) & echo started` | the file is never written (0 of 60 outside a sandbox) | written (60 of 60) |
+
+The cause of the first five is the published one: `$!` is empty, so
+`wait $!` waits for everything and returns 0. The last wasn't known: a
+background subshell ends with the shell. `brush-core` 0.6.0 is the newest
+release, so no upgrade fixes this today.
+
+**Not blocking, but different:**
+
+- `${#s}` counts bytes, not characters (`ăîș` is 6), under `en_US.UTF-8` too.
+- With `globstar`, `w/**/*.rs` matched one of three files, with no error.
+- `declare -n` is accepted and ignored.
+- `wait -n` and `printf '%(%Y)T'` fail with an error. An `extglob` pattern
+  in `${f%…}` is a syntax error.
+- An `EXIT` trap in a subshell and a `TERM` trap don't run. Both were known.
+
+**The same on both shells:** `cd` carried between calls, arrays, `[[ =~ ]]`,
+arithmetic, heredocs and the quoted commit-message form, functions,
+`pipefail` and `PIPESTATUS`, the exit statuses of failed, missing and unparsable
+commands, large output, closed standard input, `export -f` and `ERR` traps.
+A timeout left no process behind, including a grandchild and a busy loop, and
+neither did Ctrl-C during a foreground or a background command. Background
+commands through the tool's own `run_in_background` reported their exit status.
+
+**Open.** In one run, `nohup sleep … &` was gone after the agent was killed,
+where the control's survived. It survived in the next run, and 60 of 60
+`nohup` jobs ran outside a sandbox. Not explained. Interrupting from the
+terminal UI (Esc) wasn't measured.
+
+**Seen with GNU bash, outside this change:** `< <(…)` and `cat <(…)` fail
+with `/dev/fd/63: Operation not permitted`, and nixpkgs' bash prints
+`/etc/bashrc: Operation not permitted` on every call.
 
 ## Risks / Trade-offs
 
-- [The model writes bash that brush runs differently] → D4's list, the notice,
-  and the environment's `bash` always first.
-- [brush's signal defects make the Bash tool hang or leak processes on a
-  timeout] → A blocking case in D4.
+- [A mise project has no measured way to add `bash`, so it can't use the recipe
+  on macOS] → Published in `docs/known-gaps.md`. A pinned bash is the way out if
+  the demand is there.
+- [A project that came up before is refused after `up --recreate`] → The error
+  names the remedy and `--no-agent`. The agent couldn't run a command there.
+- [An environment with `zsh` and no `bash` is refused, though Claude Code might
+  have used the `zsh`] → Accepted until it's measured.
 - [Claude Code changes how it finds a shell] → The variable is part of the
   recipe, and each new version is measured before it's qualified.
 - [`CLAUDE_CODE_SHELL` is the vendor's variable, and its behavior is known only
-  from measurement] → The end-to-end check in a project without `bash` becomes
-  part of the recipe's evidence.
+  from measurement] → The end-to-end check with a flox closure's `bash`, which
+  isn't on `PATH`, becomes part of the recipe's evidence.
 
 ## Migration Plan
 
 The recorded recipe governs an existing sandbox, so nothing changes until
-`up --recreate`. Reverting removes the field from the recipe. The next `up`
-removes the link's directory.
+`up --recreate`. Reverting removes the field from the recipe.
 
 ## Open Questions
 
