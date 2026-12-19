@@ -556,6 +556,36 @@ consequences:
   already). On macOS every sandbox runs as the host user. The policy is
   unchanged.
 
+Without re-signing, Claude Code can put the library back for what it starts.
+Measured 2026-12-18, macOS 27.3 arm64, Seatbelt, a `test-support` build, with
+Claude Code 2.1.346 on the vendor's signature (a user recipe without
+`macos_signature`) through `agent run` against `fake-llm`. Its Bash tool ran
+a literal `/bin/sh -c`, a write to `/tmp`, and a `#!/bin/sh` script:
+
+| Variables the recipe set | Bash tool: all three | A `/bin/sh` MCP server it starts |
+|---|---|---|
+| `CLAUDE_CODE_SHELL` only | `EPERM` | `EPERM` |
+| plus `CLAUDE_CODE_SHELL_PREFIX` | ran through the namespace | ran through the namespace |
+| plus `DEVCROFT_REDIRECT_RESTORE` | ran through the namespace | `EPERM` |
+
+- **The shell.** Without `CLAUDE_CODE_SHELL`, each Bash call failed with
+  `No suitable shell found`. A session's runtime has `sh` but no link named
+  `bash`, and this Claude Code accepts only a `bash` or `zsh`. The run named
+  a `bash` link to the runtime's `sh` that it created in the project.
+- **The prefix.** Claude Code started its Bash commands and its stdio MCP
+  servers as `<prefix> '<command line>'`, the whole line in one argument.
+  The prefix was a script under the runtime's `sh` that set
+  `DYLD_INSERT_LIBRARIES` to the session's library and ran the line with
+  `$SHELL -c`. `run/exec.log` recorded the redirected `/bin/sh`.
+- **Restore alone.** The runtime's shell put the library back
+  (`redirect::restore`), so what the Bash tool started was redirected. An
+  MCP server that Claude Code starts directly isn't started by that shell,
+  and `CLAUDE_CODE_SHELL_MCP_SERVERS=1` didn't change it.
+
+The prefix ran for the MCP server and the Bash call, and nothing else.
+Not measured: hooks, and whether 2.1.346 makes the `security` lookup that
+2.1.332 makes at start.
+
 Two further limits:
 
 - Names that are not base names are never redirected: `/usr/bin/make` and

@@ -1971,3 +1971,46 @@ binary or a relocatable bundle with published digests), or a recipe shape for
 a pinned interpreter plus a lockfile of hashed wheels exists; and for
 Antigravity, when a Linux host is measured, or macOS gets a loopback mode
 it can use.
+
+---
+
+### Rejected: an FSKit file system in place of the macOS exec redirect
+
+**Considered (2026-12-17), while a hardened agent loses the redirect
+library:** an FSKit module that presents the sandbox's own `/bin`,
+`/usr/bin` and `/tmp`, so no library has to reach the process and dyld's
+handling of `DYLD_*` stops mattering.
+
+**Rejected, because the properties it needs fail on macOS:**
+
+- **A view for one process tree.** macOS has no mount namespace. An FSKit
+  mount is visible to every process on the host, so a mount over `/bin`
+  would change the host for every program, not the sandbox's view.
+- **Covering a system path without root.** In xnu's `prepare_coveredvp`
+  (`vfs_syscalls.c`, read in Apple's published source), a caller other than
+  root must own the directory a mount covers, so a user can't cover `/bin`,
+  `/usr/bin` or `/private/tmp`. Those mounts are also forced `nosuid` and
+  `nodev`. `/bin` and `/usr/bin` are on the sealed system volume as well.
+- **A private root instead.** `chroot(2)` needs root (`suser`). Inferred
+  from xnu's `vm_unix.c`, not tested: the kernel maps the dyld shared cache
+  only from a SIP-restricted file under the process's root, so a program
+  under an FSKit root would most likely not start, and `libSystem` isn't on
+  disk to copy.
+- **Kernel bind mounts.** `bindfs` and `nullfs` require Apple-private
+  entitlements (`com.apple.private.bindfs-allow`,
+  `com.apple.private.nullfs_allow`).
+- **Delivery.** An FSKit module is an app extension inside a signed app,
+  which the user enables in System Settings. `cargo install` can't deliver
+  one, and the process tier needs no external component. Reported but not
+  verified here: the module's entitlement needs a provisioning profile.
+  Apple's developer support describes FSKit's read and write path as slow
+  (Developer Forums thread 799283).
+
+`add-macos-exec-redirect` rejected a private root with a passthrough file
+system on the same grounds. For a hardened agent, see
+`add-agent-adhoc-resign` and the
+[known gap](known-gaps.md#on-macos-absolute-paths-are-redirected-and-some-programs-lose-the-redirect).
+
+**Revisit when** macOS can show one process tree its own view of a system
+path without root: a per-process mount namespace, or an FSKit mount scoped
+to a process tree.
