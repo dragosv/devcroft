@@ -603,8 +603,10 @@ missing `bash`: add it (pixi: `pixi add bash`), or pass `--no-agent`. The limits
   `zsh`, but that wasn't measured.
 - devcroft's own shell isn't offered, because it reports some failures as
   successes ([decisions.md](decisions.md#rejected-devcrofts-shell-as-an-agents-bash)).
-- Measured with pixi's `bash`. A closure's `bash` that isn't on `PATH` (flox)
-  and Linux aren't measured.
+- nixpkgs' bash prints `/etc/bashrc: Operation not permitted` on every command
+  Claude Code runs. The command still runs, with its own exit status.
+- Measured 2026-12-19 on macOS 27.3 with pixi's `bash` and with a flox closure's.
+  Linux isn't measured.
 
 Two further limits:
 

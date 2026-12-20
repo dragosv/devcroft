@@ -19,11 +19,11 @@
 ## 4. The Claude Code recipe
 
 - [x] 4.1 Declare `shell_env = ["CLAUDE_CODE_SHELL"]` for `macos-arm64` in `agents/seed.toml`, and regenerate with `scripts/gen-agent-recipes.py`.
-- [ ] 4.2 Measure the recipe again through `agent run`: a pixi project with `bash` on `PATH`, a flox project whose closure alone has it, and a project without it, which `up` refuses. Update the qualification row's evidence with the OS and the projects used. Keep the row `unqualified` while `osc7501-transport` is skipped. (pixi with and without `bash` done 2026-12-19; the flox project needs a working Nix daemon.)
+- [x] 4.2 Measure the recipe again through `agent run`: a pixi project with `bash` on `PATH`, a flox project whose closure alone has it, and a project without it, which `up` refuses. Update the qualification row's evidence with the OS and the projects used. Keep the row `unqualified` while `osc7501-transport` is skipped.
 
 ## 5. Documentation
 
 - [x] 5.1 Update `docs/agents.md` and the Claude Code entries in `docs/known-gaps.md`: the recipe needs a `bash`, `up` refuses without one, a mise project has no measured way to add one, and Linux isn't measured.
 - [x] 5.2 Add to the runtime shell's table in `docs/known-gaps.md` what 1.1 found and the table lacks: a background subshell that is lost, `${#s}`, `globstar`, `declare -n`, `wait -n` and `printf '%(…)T'`.
 - [x] 5.3 Record in `docs/decisions.md` why devcroft's shell isn't given to an agent as `bash`, and which measured property would reopen it.
-- [ ] 5.4 Run `openspec validate add-agent-bash-shell --type change --strict` and the commands in `AGENTS.md`. Report the host, the provider rows and every skip.
+- [x] 5.4 Run `openspec validate add-agent-bash-shell --type change --strict` and the commands in `AGENTS.md`. Report the host, the provider rows and every skip.

@@ -192,7 +192,7 @@ terminal UI (Esc) wasn't measured.
 with `/dev/fd/63: Operation not permitted`, and nixpkgs' bash prints
 `/etc/bashrc: Operation not permitted` on every call.
 
-## Measured: the implementation in pixi projects (2026-12-19)
+## Measured: the implementation in pixi and flox projects (2026-12-19)
 
 macOS 27.3 arm64, Seatbelt, a `test-support` build, pixi 0.84.2, the generated
 `claude-code` 2.1.332 recipe as a user copy (`up` refuses the embedded one while
@@ -206,7 +206,12 @@ it's unqualified), `agent run -- -p` against `fake-llm`:
   ran. `policy --render` showed the path, and `exec -- env` didn't list the
   variable.
 
-Not measured: a flox closure's `bash`, because the Nix daemon was down.
+The same build and host with flox 1.14.1, in a copy of `flox-clap-sample`, whose
+environment puts no shell on `PATH`: `up` recorded `bash-interactive` 5.3p9 from
+the closure, the entry the session's `sh` came from. The Bash tool ran it, with
+the same results as pixi's. Every call also printed
+`/etc/bashrc: Operation not permitted`, which nixpkgs' bash reads and the policy
+denies.
 
 ## Risks / Trade-offs
 
