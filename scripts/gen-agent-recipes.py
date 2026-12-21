@@ -101,12 +101,20 @@ def fmt_val(value: object) -> str:
     raise TypeError(f"unsupported TOML scalar/array value: {value!r}")
 
 
+def fmt_key(key: str) -> str:
+    """A TOML key: bare when it can be, quoted otherwise (`home_json` keys
+    carry `.`, `#` and `/`)."""
+    if key and all(c.isascii() and (c.isalnum() or c in "-_") for c in key):
+        return key
+    return fmt_str(key)
+
+
 def emit_kv_section(lines: list[str], header: str, data: dict[str, object]) -> None:
     if not data:
         return
     lines.append(f"[{header}]")
     for key in sorted(data):
-        lines.append(f"{key} = {fmt_val(data[key])}")
+        lines.append(f"{fmt_key(key)} = {fmt_val(data[key])}")
     lines.append("")
 
 
@@ -139,6 +147,7 @@ def render_recipe(recipe: dict[str, object], registry_info: dict[str, object]) -
     launch_env = dict(launch.get("env", {}))
     if launch_env:
         emit_kv_section(lines, "launch.env", launch_env)
+    emit_kv_section(lines, "launch.home_json", dict(launch.get("home_json", {})))
 
     requires = dict(recipe.get("requires", {}))
     top_requires = {k: v for k, v in requires.items() if not isinstance(v, dict)}
@@ -153,7 +162,16 @@ def render_recipe(recipe: dict[str, object], registry_info: dict[str, object]) -
         emit_kv_section(lines, f"auth.{mode}", top_auth)
         if "broker" in mode_cfg:
             lines.append(f"[auth.{mode}.broker]")
-            for key in ("host", "header", "env", "endpoint_env", "placeholder", "endpoint_args"):
+            for key in (
+                "host",
+                "header",
+                "env",
+                "endpoint_env",
+                "placeholder",
+                "endpoint_args",
+                "approve_placeholder",
+                "approve_placeholder_chars",
+            ):
                 if key in mode_cfg["broker"]:
                     lines.append(f"{key} = {fmt_val(mode_cfg['broker'][key])}")
             lines.append("")

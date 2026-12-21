@@ -32,7 +32,7 @@ pub use credential_cmd::{
 };
 pub use extract::{ExtractLimits, extract_artifact};
 pub use fetch::{FetchLimits, download_verified};
-pub use home_config::merge_json_in_sandbox_home;
+pub use home_config::{apply_recipe_home_settings, merge_json_in_sandbox_home};
 pub use recipe::{
     ArchiveFormat, ArtifactDecl, AuthBrokerDecl, AuthModeDecl, AuthStateDecl, CpuArch,
     EntrypointsDecl, Layout, LinuxLibc, LoadedRecipe, OsVersion, RecipeSource, RequiresDecl,

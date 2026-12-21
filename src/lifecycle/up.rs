@@ -2745,6 +2745,34 @@ fn up_process(
     crate::runtime::owned_dir::OwnedDir::open(&artifact_for_home, "home")
         .map_err(|e| UpError::Config(format!("sandbox HOME {}: {e}", sandbox_home.display())))?;
 
+    // The selected recipe's settings (`add-claude-agent-recipe` 1.4), now
+    // that `env` holds the placeholder this `up` issued: the proxy's token
+    // is new each time it starts, so an agent that records the key it was
+    // told to use (Claude Code) is told again here. Host-side, before the
+    // keeper starts anything.
+    if let Some(p) = prepared
+        && let state::AgentMetaState::Selected(rec) = &p.next_state
+    {
+        let recipe = &rec.resolved_recipe;
+        let placeholder = recipe
+            .auth
+            .broker
+            .as_ref()
+            .and_then(|b| env.get(&b.env))
+            .map(String::as_str);
+        for problem in crate::agent_package::apply_recipe_home_settings(
+            &artifact_for_home,
+            recipe,
+            placeholder,
+        ) {
+            eprintln!(
+                "devcroft: warning: agent `{}`: left {problem} in the sandbox HOME unchanged \
+                 (fallback: the agent starts and may ask its first-run questions itself)",
+                rec.recipe
+            );
+        }
+    }
+
     // Assembled here, host-side, and handed to the keeper to run before
     // it starts any service (`fix-service-hook-ordering`). The order is
     // the one `up` used to run them in and is load-bearing: the

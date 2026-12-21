@@ -361,7 +361,25 @@ pub struct AuthBrokerDecl {
     /// sandbox's `endpoint_env` holds (`add-agent-recipe-matrix` D3).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub endpoint_args: Vec<String>,
+    /// For an agent that asks before it uses a key it finds in its
+    /// environment (Claude Code): where it records the keys it was told to
+    /// use. `up` puts this mode's placeholder there (`add-claude-agent-recipe`
+    /// 1.4), since the placeholder is new each time the proxy starts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approve_placeholder: Option<PlaceholderApproval>,
 }
+
+/// [`AuthBrokerDecl::approve_placeholder`]: the JSON array, as
+/// `<relative-path>#/<json-pointer>` under the sandbox `HOME`, and how many
+/// trailing characters of the placeholder the agent compares.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlaceholderApproval {
+    pub json_key: String,
+    pub chars: u32,
+}
+
+/// The largest [`PlaceholderApproval::chars`] a recipe may declare.
+pub const MAX_APPROVE_PLACEHOLDER_CHARS: u32 = 64;
 
 /// The placeholder in [`AuthBrokerDecl::endpoint_args`].
 pub const ENDPOINT_PLACEHOLDER: &str = "{endpoint}";
@@ -407,6 +425,9 @@ pub struct LoadedRecipe {
     pub components: BTreeMap<String, String>,
     pub entrypoints: EntrypointsDecl,
     pub launch_env: BTreeMap<String, String>,
+    /// `[launch.home_json]`: settings `up` writes into the sandbox `HOME`
+    /// where they are absent, keyed `<relative-path>#/<json-pointer>`.
+    pub home_json: BTreeMap<String, serde_json::Value>,
     pub requires: RequiresDecl,
     pub requires_by_platform: BTreeMap<String, RequiresDecl>,
     pub auth: BTreeMap<String, AuthModeDecl>,
@@ -426,6 +447,10 @@ pub struct ResolvedRecipe {
     pub state_paths: Vec<String>,
     pub reserved_env: Vec<String>,
     pub launch_env: BTreeMap<String, String>,
+    /// [`LoadedRecipe::home_json`]. Omitted when empty, so a `Meta` written
+    /// before the field still reads.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub home_json: BTreeMap<String, serde_json::Value>,
     pub requires: RequiresDecl,
     pub hosts: Vec<String>,
     pub auth_mode: String,
@@ -470,6 +495,8 @@ struct RawEntrypoints {
 struct RawLaunch {
     #[serde(default)]
     env: BTreeMap<String, String>,
+    #[serde(default)]
+    home_json: BTreeMap<String, toml::Value>,
 }
 
 #[derive(Deserialize, Default)]
@@ -510,6 +537,8 @@ struct RawAuthBroker {
     placeholder: Option<String>,
     #[serde(default)]
     endpoint_args: Option<Vec<String>>,
+    approve_placeholder: Option<String>,
+    approve_placeholder_chars: Option<u32>,
 }
 
 #[derive(Deserialize, Default)]
@@ -809,6 +838,37 @@ pub fn parse_recipe(text: &str, source: RecipeSource) -> Result<LoadedRecipe, Ag
                         args
                     }
                 };
+                let approve_placeholder = match (b.approve_placeholder, b.approve_placeholder_chars)
+                {
+                    (None, None) => None,
+                    (Some(json_key), Some(chars)) => {
+                        validate_home_json_key(
+                            &source,
+                            &format!("auth.{mode}.broker.approve_placeholder"),
+                            &json_key,
+                            &raw.state_paths,
+                        )?;
+                        if !(1..=MAX_APPROVE_PLACEHOLDER_CHARS).contains(&chars) {
+                            return Err(cfg_err(
+                                &source,
+                                format!(
+                                    "auth.{mode}.broker.approve_placeholder_chars must be \
+                                         between 1 and {MAX_APPROVE_PLACEHOLDER_CHARS}, not {chars}"
+                                ),
+                            ));
+                        }
+                        Some(PlaceholderApproval { json_key, chars })
+                    }
+                    _ => {
+                        return Err(cfg_err(
+                            &source,
+                            format!(
+                                "auth.{mode}.broker.approve_placeholder and \
+                                     approve_placeholder_chars must be declared together"
+                            ),
+                        ));
+                    }
+                };
                 Some(AuthBrokerDecl {
                     host: b.host.to_ascii_lowercase(),
                     header: b.header,
@@ -816,6 +876,7 @@ pub fn parse_recipe(text: &str, source: RecipeSource) -> Result<LoadedRecipe, Ag
                     endpoint_env: b.endpoint_env,
                     placeholder: b.placeholder,
                     endpoint_args,
+                    approve_placeholder,
                 })
             }
         };
@@ -960,6 +1021,23 @@ pub fn parse_recipe(text: &str, source: RecipeSource) -> Result<LoadedRecipe, Ag
         }
     }
 
+    let mut home_json = BTreeMap::new();
+    for (key, value) in raw.launch.home_json {
+        validate_home_json_key(&source, "launch.home_json", &key, &raw.state_paths)?;
+        let value = match value {
+            toml::Value::String(v) => serde_json::Value::String(v),
+            toml::Value::Integer(v) => serde_json::Value::from(v),
+            toml::Value::Boolean(v) => serde_json::Value::Bool(v),
+            _ => {
+                return Err(cfg_err(
+                    &source,
+                    format!("launch.home_json `{key}` must be a string, integer or boolean"),
+                ));
+            }
+        };
+        home_json.insert(key, value);
+    }
+
     Ok(LoadedRecipe {
         source,
         schema_version: raw.schema_version,
@@ -976,6 +1054,7 @@ pub fn parse_recipe(text: &str, source: RecipeSource) -> Result<LoadedRecipe, Ag
             acp: raw.entrypoints.acp,
         },
         launch_env: raw.launch.env,
+        home_json,
         requires,
         requires_by_platform,
         auth,
@@ -1029,6 +1108,41 @@ fn validate_json_key(
         return Err(cfg_err(
             source,
             format!("{field} entry {spec:?} has an invalid path or JSON pointer"),
+        ));
+    }
+    Ok(())
+}
+
+/// A `<relative-path>#/<json-pointer>` that `up` may write: valid as
+/// [`validate_json_key`] wants it, every pointer segment plain (non-empty,
+/// no `~` escape), and the file inside one of the recipe's `state_paths`,
+/// compared by path component, so a recipe writes only its own state.
+fn validate_home_json_key(
+    source: &RecipeSource,
+    field: &str,
+    spec: &str,
+    state_paths: &[String],
+) -> Result<(), AgentPackageError> {
+    validate_json_key(source, field, spec)?;
+    let (rel, pointer) = spec.split_once('#').unwrap_or_default();
+    if pointer[1..]
+        .split('/')
+        .any(|seg| seg.is_empty() || seg.contains('~'))
+    {
+        return Err(cfg_err(
+            source,
+            format!("{field} entry {spec:?} must use plain, non-empty JSON pointer segments"),
+        ));
+    }
+    if !state_paths
+        .iter()
+        .any(|sp| std::path::Path::new(rel).starts_with(sp))
+    {
+        return Err(cfg_err(
+            source,
+            format!(
+                "{field} entry {spec:?} names `{rel}`, which is in none of the recipe's state_paths"
+            ),
         ));
     }
     Ok(())
@@ -1435,6 +1549,7 @@ impl LoadedRecipe {
             state_paths: self.state_paths.clone(),
             reserved_env: self.reserved_env.clone(),
             launch_env: self.launch_env.clone(),
+            home_json: self.home_json.clone(),
             requires: merged_req,
             hosts: self.hosts.clone(),
             auth_mode: mode_name.to_string(),
@@ -1620,6 +1735,11 @@ impl ResolvedRecipe {
                     h.update(b"endpoint_args");
                     feed_str_slice(&mut h, &b.endpoint_args);
                 }
+                if let Some(a) = &b.approve_placeholder {
+                    h.update(b"approve_placeholder");
+                    feed_str(&mut h, &a.json_key);
+                    feed_u32(&mut h, a.chars);
+                }
             }
         }
         if let Some(st) = self.auth.state.get(&self.platform) {
@@ -1647,6 +1767,14 @@ impl ResolvedRecipe {
         if !self.requires.shell_env.is_empty() {
             h.update(b"shell_env");
             feed_str_slice(&mut h, &self.requires.shell_env);
+        }
+        if !self.home_json.is_empty() {
+            h.update(b"home_json");
+            feed_u32(&mut h, self.home_json.len() as u32);
+            for (key, value) in &self.home_json {
+                feed_str(&mut h, key);
+                feed_str(&mut h, &value.to_string());
+            }
         }
 
         h.finalize().iter().map(|b| format!("{b:02x}")).collect()

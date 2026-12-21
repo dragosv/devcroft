@@ -1163,3 +1163,238 @@ fn endpoint_args_are_validated_fed_only_when_declared_and_expanded() {
     assert_eq!(err.layer(), "config", "{err}");
     assert!(err.to_string().contains("FIXTURE_BASE_URL"), "{err}");
 }
+
+/// `add-claude-agent-recipe` 1.4: `[launch.home_json]` and the broker's
+/// `approve_placeholder` are validated against the recipe's own
+/// `state_paths`, and change the digest only when declared.
+#[test]
+fn home_json_and_approve_placeholder_validate_and_change_the_digest_only_when_declared() {
+    let base = minimal_valid_recipe_toml();
+    let user_src = RecipeSource::User("/tmp/home-json-recipe.toml".into());
+    let with = |launch: &str, broker: &str| {
+        base.replace(
+            "[launch.env]\nFIXTURE_MODE = \"1\"",
+            &format!("[launch.env]\nFIXTURE_MODE = \"1\"\n\n[launch.home_json]\n{launch}"),
+        )
+        .replace(
+            "placeholder = \"sk-devcroft-{}\"",
+            &format!("placeholder = \"sk-devcroft-{{}}\"\n{broker}"),
+        )
+    };
+    let resolve = |toml: &str| {
+        parse_recipe(toml, user_src.clone())
+            .unwrap()
+            .resolve("macos-arm64", None)
+            .unwrap()
+    };
+    let approval = "approve_placeholder = \".config/fixture/state.json#/keys/approved\"\n\
+                    approve_placeholder_chars = 20";
+    let declared = with(
+        "\".config/fixture/state.json#/onboarded\" = true\n\
+         \".config/fixture/state.json#/ui/theme\" = \"dark\"",
+        approval,
+    );
+    let r = resolve(&declared);
+    assert_eq!(
+        r.home_json[".config/fixture/state.json#/onboarded"],
+        serde_json::json!(true)
+    );
+    let a = r
+        .auth
+        .broker
+        .as_ref()
+        .unwrap()
+        .approve_placeholder
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        (a.json_key.as_str(), a.chars),
+        (".config/fixture/state.json#/keys/approved", 20)
+    );
+
+    // In the digest only when declared, and never in the object id.
+    let plain = resolve(base);
+    let only_launch = resolve(&with(
+        "\".config/fixture/state.json#/onboarded\" = true",
+        "",
+    ));
+    let only_broker = resolve(&with("", approval));
+    for r in [&only_launch, &only_broker] {
+        assert_ne!(r.recipe_digest(), plain.recipe_digest());
+        assert_eq!(r.object_id(), plain.object_id());
+    }
+    assert_eq!(
+        resolve(&with("", "")).recipe_digest(),
+        plain.recipe_digest()
+    );
+    assert_ne!(
+        resolve(&with(
+            "\".config/fixture/state.json#/onboarded\" = false",
+            ""
+        ))
+        .recipe_digest(),
+        only_launch.recipe_digest()
+    );
+    let recorded = serde_json::to_string(&plain).unwrap();
+    assert!(!recorded.contains("home_json") && !recorded.contains("approve_placeholder"));
+
+    for (launch, broker, why) in [
+        (
+            "\".bashrc#/x\" = true",
+            "",
+            "none of the recipe's state_paths",
+        ),
+        (
+            "\".config/fixtureX/s.json#/x\" = true",
+            "",
+            "none of the recipe's state_paths",
+        ),
+        (
+            "\".config/fixture/../x.json#/x\" = true",
+            "",
+            "invalid path",
+        ),
+        ("\".config/fixture/s.json\" = true", "", "format"),
+        (
+            "\".config/fixture/s.json#/a//b\" = true",
+            "",
+            "plain, non-empty",
+        ),
+        (
+            "\".config/fixture/s.json#/a~1b\" = true",
+            "",
+            "plain, non-empty",
+        ),
+        (
+            "\".config/fixture/s.json#/x\" = 1.5",
+            "",
+            "string, integer or boolean",
+        ),
+        (
+            "\".config/fixture/s.json#/x\" = [1]",
+            "",
+            "string, integer or boolean",
+        ),
+        (
+            "",
+            "approve_placeholder = \".config/fixture/s.json#/k\"",
+            "together",
+        ),
+        ("", "approve_placeholder_chars = 20", "together"),
+        (
+            "",
+            "approve_placeholder = \".config/fixture/s.json#/k\"\napprove_placeholder_chars = 0",
+            "between 1 and 64",
+        ),
+        (
+            "",
+            "approve_placeholder = \".config/fixture/s.json#/k\"\napprove_placeholder_chars = 65",
+            "between 1 and 64",
+        ),
+        (
+            "",
+            "approve_placeholder = \".profile#/k\"\napprove_placeholder_chars = 20",
+            "none of the recipe's state_paths",
+        ),
+    ] {
+        let err = parse_recipe(&with(launch, broker), user_src.clone()).unwrap_err();
+        assert_eq!(err.layer(), "config", "{launch} {broker}: {err}");
+        assert!(err.to_string().contains(why), "{launch} {broker}: {err}");
+    }
+}
+
+/// `add-claude-agent-recipe` 1.4: `up` writes absent settings, replaces the
+/// approved placeholder, keeps every other key, and leaves a redirected or
+/// malformed file alone with a message instead of failing.
+#[test]
+fn recipe_home_settings_fill_absent_keys_replace_the_approval_and_never_follow_links() {
+    use super::home_config::apply_recipe_home_settings;
+    let toml = minimal_valid_recipe_toml()
+        .replace(
+            "[launch.env]\nFIXTURE_MODE = \"1\"",
+            "[launch.env]\nFIXTURE_MODE = \"1\"\n\n[launch.home_json]\n\
+             \".config/fixture/state.json#/onboarded\" = true\n\
+             \".config/fixture/state.json#/ui/theme\" = \"dark\"",
+        )
+        .replace(
+            "placeholder = \"sk-devcroft-{}\"",
+            "placeholder = \"sk-devcroft-{}\"\n\
+             approve_placeholder = \".config/fixture/state.json#/keys/approved\"\n\
+             approve_placeholder_chars = 6",
+        );
+    let recipe = parse_recipe(&toml, RecipeSource::Embedded)
+        .unwrap()
+        .resolve("macos-arm64", None)
+        .unwrap();
+    let artifact = scratch_dir("home-json");
+    let dir = artifact.join("home/.config/fixture");
+    let file = dir.join("state.json");
+    let read =
+        || -> serde_json::Value { serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap() };
+
+    // Absent file: created with every entry, owner-only.
+    assert!(
+        apply_recipe_home_settings(&artifact, &recipe, Some("sk-devcroft-0123abcdef")).is_empty()
+    );
+    assert_eq!(
+        read(),
+        serde_json::json!({"onboarded": true, "ui": {"theme": "dark"}, "keys": {"approved": ["abcdef"]}})
+    );
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+
+    // A value the agent wrote is kept, the approval holds only the new
+    // placeholder, and unrelated keys survive.
+    std::fs::write(
+        &file,
+        r#"{"onboarded": false, "ui": {"theme": "light", "font": 3}, "keys": {"approved": ["old111"], "rejected": ["x"]}, "login": "keep"}"#,
+    )
+    .unwrap();
+    assert!(apply_recipe_home_settings(&artifact, &recipe, Some("sk-devcroft-99ffee")).is_empty());
+    assert_eq!(
+        read(),
+        serde_json::json!({"onboarded": false, "ui": {"theme": "light", "font": 3},
+            "keys": {"approved": ["99ffee"], "rejected": ["x"]}, "login": "keep"})
+    );
+    // Without a placeholder (a mode with no broker), only absent keys.
+    std::fs::write(&file, "{}").unwrap();
+    assert!(apply_recipe_home_settings(&artifact, &recipe, None).is_empty());
+    assert_eq!(
+        read(),
+        serde_json::json!({"onboarded": true, "ui": {"theme": "dark"}})
+    );
+
+    // Left unchanged, each with one message naming the file.
+    for (contents, why) in [
+        ("{not json", "malformed"),
+        ("[1]", "JSON object"),
+        (r#"{"ui": "flat"}"#, "not an object"),
+    ] {
+        std::fs::write(&file, contents).unwrap();
+        let problems = apply_recipe_home_settings(&artifact, &recipe, Some("sk-devcroft-1"));
+        assert_eq!(problems.len(), 1, "{contents}: {problems:?}");
+        assert!(
+            problems[0].contains(".config/fixture/state.json") && problems[0].contains(why),
+            "{problems:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), contents);
+    }
+
+    // A link planted by the sandbox is never written through.
+    let outside = artifact.join("outside.json");
+    std::fs::write(&outside, "{}").unwrap();
+    std::fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink(&outside, &file).unwrap();
+    let problems = apply_recipe_home_settings(&artifact, &recipe, Some("sk-devcroft-1"));
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "{}");
+    assert!(
+        std::fs::symlink_metadata(&file)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    let _ = std::fs::remove_dir_all(&artifact);
+}

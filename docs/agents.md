@@ -250,7 +250,13 @@ agents, stopped the rest, and each is fixed:
   broker added. The recipe also declares `shell_env = ["CLAUDE_CODE_SHELL"]`,
   because Claude Code runs commands only with a `bash` or `zsh`: `up` sets it to
   the project's `bash`, or refuses the agent where there is none
-  ([known gap](known-gaps.md#on-macos-absolute-paths-are-redirected-and-some-programs-lose-the-redirect)). Claude Code 2.1.332 ends each request's `messages` with a
+  ([known gap](known-gaps.md#on-macos-absolute-paths-are-redirected-and-some-programs-lose-the-redirect)).
+  For the interactive TUI, the recipe declares `[launch.home_json]`
+  (`.claude.json#/hasCompletedOnboarding = true`) and the broker's
+  `approve_placeholder`, so `up` skips the first-start check that the proxy
+  refuses and approves the placeholder key
+  ([known gap](known-gaps.md#claude-codes-first-interactive-start-failed-behind-the-broker--fixed)).
+  Claude Code 2.1.332 ends each request's `messages` with a
   `system` message, which `fake-llm` skips when it matches a turn.
 
   The recipe also declares `macos_signature = "adhoc"`: Anthropic signs

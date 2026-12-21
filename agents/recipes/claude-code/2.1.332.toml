@@ -18,6 +18,9 @@ interactive = ["claude"]
 [launch.env]
 DISABLE_AUTOUPDATER = "1"
 
+[launch.home_json]
+".claude.json#/hasCompletedOnboarding" = true
+
 [requires.macos-arm64]
 shell_env = ["CLAUDE_CODE_SHELL"]
 system_data = ["icu"]
@@ -29,6 +32,8 @@ header = "x-api-key"
 env = "ANTHROPIC_API_KEY"
 endpoint_env = "ANTHROPIC_BASE_URL"
 placeholder = "sk-ant-api03-{}"
+approve_placeholder = ".claude.json#/customApiKeyResponses/approved"
+approve_placeholder_chars = 20
 
 [[platforms.macos-arm64.artifacts]]
 url = "https://downloads.claude.ai/claude-code-releases/2.1.332/darwin-arm64/claude"

@@ -656,12 +656,12 @@ recipes' `broker-route` probe is `fail` and `up` refuses them
 (`agents/qualification-record.toml`). A refused request is never sent
 upstream with the real key: the sandbox holds only the placeholder.
 
-## Claude Code's first interactive start fails behind the broker
+## Claude Code's first interactive start failed behind the broker — fixed
 
 Measured 2026-12-21 on macOS 27.3 arm64, through `agent run` with a user
 copy of the `claude-code` 2.1.332 recipe and an API key brokered for
-`api.anthropic.com`. In a sandbox whose `HOME` has no `.claude.json`, the
-interactive TUI exits with code 1 before its first prompt:
+`api.anthropic.com`. In a sandbox whose `HOME` had no `.claude.json`, the
+interactive TUI exited with code 1 before its first prompt:
 
 ```text
 Unable to connect to Anthropic services
@@ -671,16 +671,30 @@ Failed to connect to api.anthropic.com: ERR_PROXY_TUNNEL
 On its first start, Claude Code checks `api.anthropic.com` with a direct
 `CONNECT`, not through `ANTHROPIC_BASE_URL`. A brokered host is reachable
 only through the broker, so the proxy refuses the tunnel. `claude -p` doesn't
-make this check and works on a fresh sandbox.
+make this check.
 
-The TUI starts, and runs turns through the broker, once the sandbox's
-`.claude.json` records that onboarding is complete
-(`"hasCompletedOnboarding": true`). The measurement also pre-approved the
-project and the placeholder key, so it doesn't show whether that one key is
-enough. devcroft doesn't write it yet; that belongs to
-`add-claude-agent-recipe`, which merges devcroft's settings into the
-sandbox `HOME`. Until then the embedded recipe stays unqualified, and a user
-copy needs the key written by hand.
+With `"hasCompletedOnboarding": true` in `.claude.json` the TUI skips the
+check, then asks two questions: whether to trust the project folder, and
+whether to use the key in `ANTHROPIC_API_KEY`, which defaults to No and
+leaves it "Not logged in". That key is devcroft's placeholder, which changes
+each time the proxy starts, so the second question came back after every
+`up`.
+
+The recipe now declares both settings (`add-claude-agent-recipe` 1.4).
+`[launch.home_json]` sets `hasCompletedOnboarding` where it's absent, and
+the broker's `approve_placeholder` makes `up` record the current
+placeholder's last 20 characters as approved. Measured the same day from a
+fresh sandbox: the TUI asked only about the folder and finished a turn through
+the broker, and after `down` and `up` it asked nothing and finished another.
+
+Limits:
+- The folder-trust question stays the user's.
+- `up` writes these settings host-side through the safe update contract.
+  If `.claude.json` is a link, isn't a regular file or isn't valid JSON, `up`
+  leaves it alone and prints one warning, and Claude asks its questions
+  again.
+- The embedded recipe is still unqualified (`docs/agents.md`), so this
+  applies to a user copy of the recipe until a macOS 27.3 row qualifies it.
 
 ## `#!/usr/bin/env` on Linux where the closure has no `env` — fixed
 

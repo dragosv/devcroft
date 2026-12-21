@@ -209,7 +209,7 @@ mandatory = true
 declared = "OSC 7501 carried unchanged between the agent and the terminal"
 observed = "not measured on macOS 15.8.3"
 status = "skipped"
-note = "Measured 2026-12-21 on macOS 27.3, not this row's 15.8.3: through agent run under Seatbelt, against fake-llm, the interactive TUI asked \\e]7501;?, and a terminal that replied as herdr-core does received state=idle, working, done and clear with app=claude-code, unchanged; a silent terminal received only the query, and claude -p emits none. Kept skipped until a macOS 27.3 row measures every probe; that run must also fix the interactive first start, which fails with ERR_PROXY_TUNNEL (docs/known-gaps.md), and add the live provider run (add-agent-packages 3.5)."
+note = "Measured 2026-12-21 on macOS 27.3, not this row's 15.8.3: through agent run under Seatbelt, against fake-llm, the interactive TUI asked \\e]7501;?, and a terminal that replied as herdr-core does received state=idle, working, done and clear with app=claude-code, unchanged; a silent terminal received only the query, and claude -p emits none. Kept skipped until a macOS 27.3 row measures every probe; that row also needs the live provider run (add-agent-packages 3.5). The interactive first start that failed with ERR_PROXY_TUNNEL is fixed by the recipe's home_json and approve_placeholder (add-claude-agent-recipe 1.4, docs/known-gaps.md)."
 
 [[rows]]
 recipe = "codex"

@@ -102,3 +102,55 @@ and SHALL NOT refuse an older keeper for a recipe that declares none.
 - **THEN** `agent run` fails at layer `config` naming `up --recreate`, before
   connecting
 
+
+### Requirement: A recipe can write settings into the sandbox HOME at up
+A recipe MAY declare `[launch.home_json]`: entries keyed
+`<relative-path>#/<json-pointer>`, each with a string, integer or boolean
+value. A brokered mode MAY declare `approve_placeholder`, one such key, with
+`approve_placeholder_chars`, a count from 1 to 64; each requires the other.
+Every key SHALL name a file inside one of the recipe's `state_paths`, or the
+recipe is refused at layer `config`.
+
+On every `up` that starts the keeper with the recipe selected, devcroft SHALL
+update those files host-side, before the agent starts, through the safe update
+contract of `agent-packages`:
+- a `home_json` entry SHALL be set only where its key is absent, creating the
+  file and any missing objects on the way, so a value the agent or the user
+  wrote is kept;
+- in the selected mode only, the `approve_placeholder` key SHALL be set to an
+  array holding exactly the last `approve_placeholder_chars` characters of the
+  placeholder this `up` gave the sandbox. Earlier placeholders are dead once a
+  new one is issued, so the array keeps none of them.
+
+Every other key in the file SHALL survive. A redirected, non-regular or
+malformed target, or a value on the path that isn't an object, SHALL be left
+unchanged, and `up` SHALL print one warning naming the file and continue,
+since the agent still starts and asks its own questions. A recipe that declares
+neither field SHALL keep its recipe digest.
+
+#### Scenario: Claude Code's first interactive start behind the broker
+- **WHEN** a fresh sandbox runs the Claude recipe in `api-key` mode, the recipe
+  declaring `".claude.json#/hasCompletedOnboarding" = true` and
+  `approve_placeholder = ".claude.json#/customApiKeyResponses/approved"` with
+  `approve_placeholder_chars = 20`
+- **THEN** `agent run` starts the TUI without its onboarding check, which would
+  open a direct `CONNECT api.anthropic.com` the proxy refuses, and without
+  asking whether to use the placeholder key
+- **AND** Claude Code still asks whether to trust the project folder
+
+#### Scenario: A value the agent wrote
+- **WHEN** the sandbox's `.claude.json` already holds `"hasCompletedOnboarding":
+  false` and other preferences, and the sandbox is brought up again
+- **THEN** `up` leaves the value and every other preference unchanged, and
+  replaces only the approved placeholder
+
+#### Scenario: A redirected settings file
+- **WHEN** a process in the sandbox replaced `.claude.json` with a symbolic link
+  and the sandbox is brought up again
+- **THEN** `up` prints one warning naming `.claude.json`, writes nothing through
+  the link, and the sandbox starts
+
+#### Scenario: A key outside the state paths
+- **WHEN** a recipe declares `".bashrc#/x" = true` and `.bashrc` is not inside
+  any of its `state_paths`
+- **THEN** the recipe is refused at layer `config`
