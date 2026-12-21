@@ -66,10 +66,10 @@ note = "Not reached: broker-route fails, and on macOS `opencode run` without a r
 
 [rows.probes.osc7501-transport]
 mandatory = true
-declared = "in-band OSC 7501 broker transport"
-observed = "pending OSC 7501 implementation (task group 2)"
+declared = "OSC 7501 carried unchanged between the agent and the terminal"
+observed = "not measured with this agent"
 status = "skipped"
-note = "Measured pre-OSC-7501 against local loopback proxy/fake-llm; OSC 7501 bridge not yet implemented."
+note = "Not measured with this agent: on macOS agent run can't start opencode (workspace-edit-test). devcroft's transport is implemented: T01-T10 and T12 pass through agent run with a fixture agent (tests/agent_osc7501.rs, 2026-12-10)."
 
 [[rows]]
 recipe = "fx"
@@ -135,10 +135,10 @@ note = "Blocked because fx ask exits with HTTP 401 after bypassing FX_GATEWAY_BA
 
 [rows.probes.osc7501-transport]
 mandatory = true
-declared = "in-band OSC 7501 broker transport"
-observed = "pending OSC 7501 implementation (task group 2)"
+declared = "OSC 7501 carried unchanged between the agent and the terminal"
+observed = "not measured with this agent"
 status = "skipped"
-note = "Comparator run failed at broker-route before session turn."
+note = "Not measured through agent run: the comparator fails broker-route before a turn. fx 0.0.19 negotiated natively through devcroft shell on Linux (docs/agents.md). devcroft's transport is implemented: T01-T10 and T12 pass through agent run with a fixture agent (tests/agent_osc7501.rs, 2026-12-10)."
 
 
 [[rows]]
@@ -206,10 +206,10 @@ note = "claude -p with --allowedTools Write,Bash created src/hello.txt via the W
 
 [rows.probes.osc7501-transport]
 mandatory = true
-declared = "in-band OSC 7501 broker transport"
-observed = "pending OSC 7501 implementation (task group 2)"
+declared = "OSC 7501 carried unchanged between the agent and the terminal"
+observed = "not measured on macOS 15.8.3"
 status = "skipped"
-note = "Level 4 verified through the TCP proxy and fake-llm; OSC 7501 in-band transport and a Level 5 live API run remain pending, as for goose."
+note = "Measured 2026-12-21 on macOS 27.3, not this row's 15.8.3: through agent run under Seatbelt, against fake-llm, the interactive TUI asked \\e]7501;?, and a terminal that replied as herdr-core does received state=idle, working, done and clear with app=claude-code, unchanged; a silent terminal received only the query, and claude -p emits none. Kept skipped until a macOS 27.3 row measures every probe; that run must also fix the interactive first start, which fails with ERR_PROXY_TUNNEL (docs/known-gaps.md), and add the live provider run (add-agent-packages 3.5)."
 
 [[rows]]
 recipe = "codex"
@@ -276,10 +276,10 @@ note = "fake-llm speaks Chat Completions and Anthropic Messages, not the Respons
 
 [rows.probes.osc7501-transport]
 mandatory = true
-declared = "in-band OSC 7501 broker transport"
-observed = "pending OSC 7501 implementation (task group 2)"
+declared = "OSC 7501 carried unchanged between the agent and the terminal"
+observed = "not measured with this agent"
 status = "skipped"
-note = "OSC 7501 in-band transport is pending for every agent (add-agent-recipe-matrix D7)."
+note = "Not measured with this agent. devcroft's transport is implemented: T01-T10 and T12 pass through agent run with a fixture agent (tests/agent_osc7501.rs, 2026-12-10)."
 
 [[rows]]
 recipe = "crush"
@@ -346,10 +346,10 @@ note = "fake-llm speaks Anthropic Messages, so this can run next; not done in th
 
 [rows.probes.osc7501-transport]
 mandatory = true
-declared = "in-band OSC 7501 broker transport"
-observed = "pending OSC 7501 implementation (task group 2)"
+declared = "OSC 7501 carried unchanged between the agent and the terminal"
+observed = "not measured with this agent"
 status = "skipped"
-note = "OSC 7501 in-band transport is pending for every agent (add-agent-recipe-matrix D7)."
+note = "Not measured with this agent. devcroft's transport is implemented: T01-T10 and T12 pass through agent run with a fixture agent (tests/agent_osc7501.rs, 2026-12-10)."
 
 [[rows]]
 recipe = "copilot"
@@ -415,10 +415,10 @@ note = "Not reached: the token check fails with a dummy token, and part of the G
 
 [rows.probes.osc7501-transport]
 mandatory = true
-declared = "in-band OSC 7501 broker transport"
-observed = "pending OSC 7501 implementation (task group 2)"
+declared = "OSC 7501 carried unchanged between the agent and the terminal"
+observed = "not measured with this agent"
 status = "skipped"
-note = "OSC 7501 in-band transport is pending for every agent (add-agent-recipe-matrix D7)."
+note = "Not measured with this agent. devcroft's transport is implemented: T01-T10 and T12 pass through agent run with a fixture agent (tests/agent_osc7501.rs, 2026-12-10)."
 
 [[rows]]
 recipe = "amp"
@@ -484,7 +484,7 @@ note = "Not reached: no request reaches the broker."
 
 [rows.probes.osc7501-transport]
 mandatory = true
-declared = "in-band OSC 7501 broker transport"
-observed = "pending OSC 7501 implementation (task group 2)"
+declared = "OSC 7501 carried unchanged between the agent and the terminal"
+observed = "not measured with this agent"
 status = "skipped"
-note = "OSC 7501 in-band transport is pending for every agent (add-agent-recipe-matrix D7)."
+note = "Not measured with this agent. devcroft's transport is implemented: T01-T10 and T12 pass through agent run with a fixture agent (tests/agent_osc7501.rs, 2026-12-10)."

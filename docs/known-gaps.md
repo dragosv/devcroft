@@ -656,6 +656,32 @@ recipes' `broker-route` probe is `fail` and `up` refuses them
 (`agents/qualification-record.toml`). A refused request is never sent
 upstream with the real key: the sandbox holds only the placeholder.
 
+## Claude Code's first interactive start fails behind the broker
+
+Measured 2026-12-21 on macOS 27.3 arm64, through `agent run` with a user
+copy of the `claude-code` 2.1.332 recipe and an API key brokered for
+`api.anthropic.com`. In a sandbox whose `HOME` has no `.claude.json`, the
+interactive TUI exits with code 1 before its first prompt:
+
+```text
+Unable to connect to Anthropic services
+Failed to connect to api.anthropic.com: ERR_PROXY_TUNNEL
+```
+
+On its first start, Claude Code checks `api.anthropic.com` with a direct
+`CONNECT`, not through `ANTHROPIC_BASE_URL`. A brokered host is reachable
+only through the broker, so the proxy refuses the tunnel. `claude -p` doesn't
+make this check and works on a fresh sandbox.
+
+The TUI starts, and runs turns through the broker, once the sandbox's
+`.claude.json` records that onboarding is complete
+(`"hasCompletedOnboarding": true`). The measurement also pre-approved the
+project and the placeholder key, so it doesn't show whether that one key is
+enough. devcroft doesn't write it yet; that belongs to
+`add-claude-agent-recipe`, which merges devcroft's settings into the
+sandbox `HOME`. Until then the embedded recipe stays unqualified, and a user
+copy needs the key written by hand.
+
 ## `#!/usr/bin/env` on Linux where the closure has no `env` — fixed
 
 An environment without coreutils used to have no `/usr/bin/env`, so every

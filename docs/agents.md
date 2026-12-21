@@ -239,9 +239,10 @@ agents, stopped the rest, and each is fixed:
   keeper points at the session's `TMPDIR`. Through `agent run` from a user
   copy of it, `claude -p` reached `api.anthropic.com` through the broker on
   macOS (2026-12-13). Its qualification row (`agents/qualification-record.toml`)
-  passes every probe but `osc7501-transport`, which no agent has yet, so the
-  embedded recipe is unqualified like goose and `up` refuses it
-  (`add-claude-agent-recipe`). For the edit probe, `fake-llm` now speaks
+  passes every probe but `osc7501-transport`, so the embedded recipe is
+  unqualified and `up` refuses it (`add-claude-agent-recipe`). Claude Code
+  reports its state natively ([OSC 7501 status](#osc-7501-status)), but that
+  was measured on macOS 27.3, and the row's other probes on 15.8.3. For the edit probe, `fake-llm` now speaks
   Anthropic Messages: through `agent run` from a user copy with the broker
   pointed at it, `claude -p --allowedTools Write,Bash` created
   `src/hello.txt` with its Write tool and checked it with `grep` from its
@@ -400,14 +401,19 @@ Embedded agent recipes are versioned in [agents/recipes/](../agents/recipes/) an
 
 ### OSC 7501 status
 
-- `osc7501_native = false` for `goose 1.62.0` (not yet re-measured on 1.63.0) and `opencode 2.5.1`.
+- `claude-code 2.1.332` emits OSC 7501 natively. Measured 2026-12-21 on macOS 27.3 arm64, through `agent run` under Seatbelt, with the broker pointed at `fake-llm` and a scripted terminal that answers as herdr-core does:
+  - The interactive TUI sends the query `\e]7501;?\a` at start, among its other terminal probes. With a reply, the terminal received `state=idle:app=claude-code`, then `working` and `done` around a turn that ran a Bash tool call, then `state=clear` at exit, each unchanged.
+  - With a terminal that never replies, the terminal received only the query, and the turn still completed (`OSC-05`).
+  - `claude -p` emits no OSC 7501.
+  - Not measured: how `hc ls` shows these states, and Linux.
+- Not measured with any other packaged agent. Earlier versions of this page said `osc7501_native = false` for `goose 1.62.0` and `opencode 2.5.1`, but no run backed it: opencode didn't start under Seatbelt then, and goose's row recorded the probe as `skipped`.
 - Transport cases `T01`–`T10` and `T12` pass across `devcroft shell`, `ssh`, and `devcroft agent run` (tested via `tests/osc7501_transport.rs` and `tests/agent_osc7501.rs`). On Linux aarch64 (2026-12-11, Landlock ABI 10), `agent_osc7501` passed 7 of 7 and `osc7501_transport` 10 of 10, with nothing skipped.
 - Per `OSC-05`, devcroft forwards OSC 7501 frames unchanged and never fabricates a query reply, identity, or state on behalf of a silent or exiting packaged agent.
 - Live `hc ls`, measured 2026-12-11 on Linux aarch64 (kernel 7.2.12 under OrbStack, Landlock ABI 10, herdr-core `hc` 0.1.23, `nix` provider, `network.default = "deny"`). The emitter was a probe, not a real agent:
   - Through `devcroft shell`, and through `devcroft agent run` with a user recipe (`osc-probe`), the probe's query `\e]7501;?\e\\` got hc's 80-byte reply `\e]7501;?:states=idle,working,done,blocked,error:kinds=permission,question,auth\e\\` with no Enter pressed. `hc ls` showed `working` (turn 0), then `done` (turn 1), then `finished` (exit 0).
   - A `state=blocked:kind=permission` report sent between `working` and `done` left the status at `working` in `hc ls`. devcroft relays reports unchanged (`T04`, `T05`), so this is how hc 0.1.23 displays the report.
   - `OSC-05`: a binary that emits no OSC 7501, run through `agent run`, appeared only as `{"agent": "env", "state": "finished", "exit_code": 0}`, during the run and after it. devcroft added no identity or state.
-  - `fx 0.0.19` (`fx-linux-aarch64.tar.gz`) negotiated natively through `devcroft shell` and was listed as `fx … idle`. No model turn ran. `fx` ignores `FX_GATEWAY_BASE_URL` (the `broker-route` failure above), so `fake-llm` can't drive it. A real agent's state transition is still unmeasured (`support-osc7501-terminal` task 2.3).
+  - `fx 0.0.19` (`fx-linux-aarch64.tar.gz`) negotiated natively through `devcroft shell` and was listed as `fx … idle`. No model turn ran. `fx` ignores `FX_GATEWAY_BASE_URL` (the `broker-route` failure above), so `fake-llm` can't drive it. A real agent's state transition in `hc ls` is still unmeasured; Claude Code's was measured on macOS with a scripted terminal (above) (`support-osc7501-terminal` task 2.3).
 
 ### Shared-sandbox custody and retained state
 
