@@ -369,7 +369,7 @@ pub fn list_recorded_sandboxes_in(root: &Path) -> io::Result<Vec<(String, Meta)>
     Ok(out)
 }
 
-pub(super) fn data_dir() -> io::Result<PathBuf> {
+pub fn data_dir() -> io::Result<PathBuf> {
     let home = std::env::var("HOME")
         .map_err(|_| io::Error::new(io::ErrorKind::NotFound, "HOME is not set"))?;
     Ok(PathBuf::from(home).join(".local/share/devcroft"))
@@ -627,6 +627,23 @@ pub struct Meta {
     /// never "none".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_locale: Option<crate::locale::SessionLocale>,
+    /// Whether this generation started `trusted` or `untrusted`
+    /// (`add-manifest-approval` D8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trust_state: Option<crate::trust::TrustState>,
+    /// SHA-256 of the manifest bytes parsed for this generation
+    /// (`add-manifest-approval` D1, D8).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_sha256: Option<String>,
+    /// Unix timestamp of the approval active when this generation started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_timestamp: Option<u64>,
+    /// Manifest keys cleared by admission because the checkout was untrusted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_applied: Vec<crate::trust::NotApplied>,
+    /// How `devcroft.toml` is protected in the sandbox (for `status`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_visibility: Option<String>,
 }
 
 /// Persisted agent selection state in [`Meta`].
@@ -1216,6 +1233,11 @@ mod tests {
             macos_sdk_grant: None,
             brew_prefix: None,
             brew_hosts: Vec::new(),
+            trust_state: None,
+            manifest_sha256: None,
+            approval_timestamp: None,
+            not_applied: Vec::new(),
+            manifest_visibility: None,
         };
         write_meta(&paths.meta, &meta).unwrap();
         assert_eq!(read_meta(&paths.meta).unwrap(), Some(meta));
@@ -1268,6 +1290,11 @@ mod tests {
             macos_sdk_grant: None,
             brew_prefix: None,
             brew_hosts: Vec::new(),
+            trust_state: None,
+            manifest_sha256: None,
+            approval_timestamp: None,
+            not_applied: Vec::new(),
+            manifest_visibility: None,
         };
         write_meta(&paths.meta, &meta).unwrap();
         assert!(!paths.meta.with_extension("json.tmp").exists());

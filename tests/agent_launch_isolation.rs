@@ -554,6 +554,10 @@ min_os = "{os_ver}"
 
     let manifest_toml = format!("[sandbox]\nname = \"{sbx_name}\"\n");
     std::fs::write(project.join("devcroft.toml"), &manifest_toml).unwrap();
+    {
+        let loaded = devcroft::config::load_verified_at(&project).unwrap();
+        devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
+    }
     let (manifest, _) = parse_manifest(&manifest_toml).unwrap();
 
     let mut prov_env = BTreeMap::new();
@@ -947,6 +951,10 @@ fn path_invariance_with_tools_layer_when_closure_builder_available() {
     };
     let manifest_toml = format!("[sandbox]\nname = \"{sbx_name}\"\n");
     std::fs::write(project.join("devcroft.toml"), &manifest_toml).unwrap();
+    {
+        let loaded = devcroft::config::load_verified_at(&project).unwrap();
+        devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
+    }
     let (manifest, _) = parse_manifest(&manifest_toml).unwrap();
     let bin_bytes = compile_c_binary(&cc_dir, "stub", "int main(void){return 0;}");
     let tar = tar_gz_files(&[("bin/stub", &bin_bytes)]);

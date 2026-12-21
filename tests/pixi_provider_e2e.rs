@@ -111,6 +111,9 @@ fn project(name: &str, devcroft_toml_extra: &str) -> Project {
         ),
     )
     .unwrap();
+    let sha = devcroft::config::load_verified_at(&dir).unwrap().sha256;
+    let trust = devcroft(&dir, &["trust", "--yes", "--sha256", &sha]);
+    assert!(trust.status.success(), "trust failed: {}", text(&trust));
     Project(dir)
 }
 
@@ -186,6 +189,9 @@ fn an_environment_with_bash_has_that_bash_as_its_shell() {
         ),
     )
     .unwrap();
+    let sha = devcroft::config::load_verified_at(&dir).unwrap().sha256;
+    let trust = devcroft(&dir, &["trust", "--yes", "--sha256", &sha]);
+    assert!(trust.status.success(), "{}", text(&trust));
     let p = Project(dir);
     let up = up(&p);
     assert!(!up.contains("no shell"), "{up}");
@@ -397,6 +403,9 @@ fn refusals_that_need_no_installation() {
         format!("[sandbox]\nname = \"pixiw{pid}\"\n[env]\nprovider = \"pixi\"\n[network]\ndefault = \"deny\"\n"),
     )
     .unwrap();
+    let sha = devcroft::config::load_verified_at(&p.0).unwrap().sha256;
+    let trust = devcroft(&p.0, &["trust", "--yes", "--sha256", &sha]);
+    assert!(trust.status.success(), "trust failed: {}", text(&trust));
     let o = devcroft(&p.0, &["up"]);
     assert_eq!(o.status.code(), Some(2), "{}", text(&o));
     assert!(text(&o).contains("devcroft-artifacts"), "{}", text(&o));
@@ -499,6 +508,9 @@ fn go_sample_builds_lints_tests_and_serves_from_the_environment_alone() {
         manifest.replace("name = \"pixigo\"", &format!("name = \"{name}\"")),
     )
     .unwrap();
+    let sha = devcroft::config::load_verified_at(&dir).unwrap().sha256;
+    let trust = devcroft(&dir, &["trust", "--yes", "--sha256", &sha]);
+    assert!(trust.status.success(), "trust failed: {}", text(&trust));
     let p = Project(dir);
 
     up(&p);
@@ -547,6 +559,9 @@ fn the_default_pyproject_layout_installs_confined() {
         ),
     )
     .unwrap();
+    let sha = devcroft::config::load_verified_at(&dir).unwrap().sha256;
+    let trust = devcroft(&dir, &["trust", "--yes", "--sha256", &sha]);
+    assert!(trust.status.success(), "trust failed: {}", text(&trust));
     let before: Vec<_> = walk(&dir);
     let p = Project(dir);
     up(&p);

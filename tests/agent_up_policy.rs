@@ -538,6 +538,10 @@ fn failed_agent_preparation_before_teardown_keeps_running_sandbox() {
         cleanup.name
     );
     std::fs::write(project.join("devcroft.toml"), &manifest_toml).unwrap();
+    {
+        let loaded = devcroft::config::load_verified_at(&project).unwrap();
+        devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
+    }
     let (manifest, _) = parse(&manifest_toml).unwrap();
 
     // Start a healthy baseline sandbox first (`no-auth` mode of good recipe)
@@ -790,10 +794,16 @@ fn failed_agent_preparation_before_teardown_keeps_running_sandbox() {
     assert_preserved(err, "config");
 
     // Case 4: `network.default = "allow"` with `api-key` auth (`config` layer).
+    let orig_manifest_bytes = std::fs::read(project.join("devcroft.toml")).unwrap();
     let allow_toml = format!(
         "[sandbox]\nname = \"{}\"\n[network]\ndefault = \"allow\"\n",
         cleanup.name
     );
+    std::fs::write(project.join("devcroft.toml"), &allow_toml).unwrap();
+    {
+        let loaded = devcroft::config::load_verified_at(&project).unwrap();
+        devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
+    }
     let (allow_manifest, _) = parse(&allow_toml).unwrap();
     let err = up_with_provider(
         &allow_manifest,
@@ -819,6 +829,11 @@ fn failed_agent_preparation_before_teardown_keeps_running_sandbox() {
     )
     .unwrap_err();
     assert_preserved(err, "config");
+    std::fs::write(project.join("devcroft.toml"), &orig_manifest_bytes).unwrap();
+    {
+        let loaded = devcroft::config::load_verified_at(&project).unwrap();
+        devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
+    }
 
     // Case 5: User `[[credentials.broker]]` mismatch on header or placeholder (`config` layer).
     for mismatched in [
@@ -941,6 +956,10 @@ fn empty_allowlist_agent_up_composes_one_policy_and_runs_credential_cmd_once() {
         cleanup.name
     );
     std::fs::write(project.join("devcroft.toml"), &manifest_toml).unwrap();
+    {
+        let loaded = devcroft::config::load_verified_at(&project).unwrap();
+        devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
+    }
     let (manifest, _) = parse(&manifest_toml).unwrap();
 
     // Configure fixture agent + credential command counting invocations.
@@ -1426,6 +1445,10 @@ fn re_sign_disclosure_child() {
         cleanup.name
     );
     std::fs::write(project.join("devcroft.toml"), &manifest_toml).unwrap();
+    {
+        let loaded = devcroft::config::load_verified_at(&project).unwrap();
+        devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
+    }
     let (manifest, _) = parse(&manifest_toml).unwrap();
     let recipes_dir = xdg_config.join("devcroft/agents");
     std::fs::create_dir_all(&recipes_dir).unwrap();
@@ -1620,6 +1643,10 @@ fn agent_without_bash_child() {
         cleanup.name
     );
     std::fs::write(project.join("devcroft.toml"), &manifest_toml).unwrap();
+    {
+        let loaded = devcroft::config::load_verified_at(&project).unwrap();
+        devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
+    }
     let (manifest, _) = parse(&manifest_toml).unwrap();
     let recipes_dir = xdg_config.join("devcroft/agents");
     std::fs::create_dir_all(&recipes_dir).unwrap();

@@ -87,6 +87,21 @@ and `pixi` installers inside the `__materialize` boundary prevents downloaded
 installers and scripts from mutating the host or reading caller credentials,
 within this same process-tier model rather than delivering use case B.
 
+**Manifest approval (`add-manifest-approval`).** Every checkout's
+`devcroft.toml` starts `untrusted` until approved via `devcroft trust`, bound
+to the canonical root, directory identity (`st_dev`, `st_ino`, birth time where
+reported, and `.devcroft/checkout-id`), and the exact SHA-256 of the single read
+that was parsed. An untrusted checkout strips widening keys (egress allowlist,
+loopback widening, host-exposed/shared-loopback ports, `[provisioning.network]`,
+`[env] forward`, `[ssh] forward_agent`, `env.pixi.macos_sdk`, and loader/trust-store
+`[env.vars]`), withholds user `[credentials] env` and `[[credentials.broker]]`,
+makes `.git/config`, `.git/hooks/` and configured workspace hook paths read-only,
+and refuses evaluator/dynamic-URL/unqualified providers host-side. Inside every
+sandbox, `devcroft.toml` and `.devcroft/checkout-id` are masked or denied.
+Approving a manifest covers those exact bytes only — never the code, lockfiles,
+flakes or scripts they point to — and for evaluator providers lets host-side
+resolution evaluate repository definitions.
+
 **Not part of the boundary.** The macOS exec redirect, which makes `/bin/sh`
 and the other base names resolve inside a sandbox, is compatibility: a process
 can drop it, and what it may then execute is decided by the policy alone.

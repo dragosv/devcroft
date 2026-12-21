@@ -87,6 +87,8 @@ fn setup(tag: &str) -> Option<(PathBuf, devcroft::config::Manifest, StatePaths, 
     let name = format!("vbr{tag}{pid}");
     let text = format!("[sandbox]\nname = {name:?}\n");
     std::fs::write(project.join("devcroft.toml"), &text).unwrap();
+    let loaded = devcroft::config::load_verified_at(&project).unwrap();
+    devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
     let (manifest, _) = parse(&text).unwrap();
     let paths = StatePaths::new(&name).unwrap();
     let _ = std::fs::remove_dir_all(&paths.root);

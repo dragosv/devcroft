@@ -281,6 +281,10 @@ accepted on 2026-12-11:
   is stable only after that change's qualification ran on it (its groups 6
   and 7), and crates.io publication waits until zerobrew is no longer a git
   dependency.
+- **Manifest approval (`add-manifest-approval`).** Implemented and verified
+  on macOS 15.8.3 (Seatbelt); Linux mount-view verification and pixi sentinel
+  qualification remain pending. Every checkout starts `untrusted` until
+  `devcroft trust` approves its exact manifest bytes.
 
 Everything else is evidence:
 

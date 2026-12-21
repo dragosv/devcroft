@@ -47,6 +47,7 @@ pub mod services;
 pub mod shell;
 pub mod ssh;
 pub mod tooling;
+pub mod trust;
 pub mod trust_store;
 
 /// The test-only seam, compiled only under the non-default `test-support`

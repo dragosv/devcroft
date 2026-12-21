@@ -672,6 +672,11 @@ fn init_disambiguates_a_real_name_collision_across_projects() {
         devcroft::config::parse(&std::fs::read_to_string(project_a.join("devcroft.toml")).unwrap())
             .unwrap();
     assert_eq!(manifest_a.sandbox.name, "api");
+    let sha_a = devcroft::config::load_verified_at(&project_a)
+        .unwrap()
+        .sha256;
+    let trust_a = run(&project_a, &["trust", "--yes", "--sha256", &sha_a]);
+    assert!(trust_a.status.success(), "{trust_a:?}");
     let up_a = run(&project_a, &["up"]);
     assert!(up_a.status.success(), "{up_a:?}");
 

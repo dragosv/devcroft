@@ -43,6 +43,11 @@
 //! **And once more, a baseline change** (`fix-macos-agent-baseline`): on
 //! macOS `/etc` fills the new `filesystem_metadata` list (six lines), and on
 //! Linux the list is empty (one line). No other rule moved.
+//!
+//! **And once more, a shape change** (`add-manifest-approval`): the compiled
+//! policy gained `filesystem_mask`, `filesystem_readonly_protect`,
+//! `not_applied`, and `provisioning_network_allow`, all empty here. Four
+//! lines in each golden; no rule moved.
 
 use devcroft::policy::compile;
 

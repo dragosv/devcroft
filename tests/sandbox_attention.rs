@@ -67,7 +67,10 @@ impl Sandbox {
             format!("[sandbox]\nname = {name:?}\n\n[env]\nprovider = \"devenv\"\n"),
         )
         .unwrap();
-        Sandbox { root, name }
+        let s = Sandbox { root, name };
+        let sha = devcroft::config::load_verified_at(&s.root).unwrap().sha256;
+        s.ok(&["trust", "--yes", "--sha256", &sha]);
+        s
     }
 
     fn run(&self, args: &[&str]) -> std::process::Output {

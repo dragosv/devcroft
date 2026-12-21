@@ -51,6 +51,7 @@ fn append_manifest(fx: &dyn ProviderFixture, extra: &str) {
     let path = fx.project_root().join("devcroft.toml");
     let text = std::fs::read_to_string(&path).unwrap();
     std::fs::write(&path, format!("{text}\n{extra}")).unwrap();
+    common::approve_checkout(fx.project_root());
 }
 
 fn state_root(fx: &dyn ProviderFixture) -> std::path::PathBuf {

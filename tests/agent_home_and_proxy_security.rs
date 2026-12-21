@@ -294,6 +294,10 @@ fn owned_dir_home_merges_preserve_settings_and_refuse_symlinks_and_malformed_jso
     };
     let manifest_toml = format!("[sandbox]\nname = \"{sbx_name}\"\n");
     std::fs::write(project.join("devcroft.toml"), &manifest_toml).unwrap();
+    {
+        let loaded = devcroft::config::load_verified_at(&project).unwrap();
+        devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
+    }
     let (manifest, _) = parse_manifest(&manifest_toml).unwrap();
     let provider = EnvProvider {
         env: BTreeMap::new(),
@@ -569,6 +573,10 @@ min_os = "{os_ver}"
     let clean_manifest_toml =
         format!("[sandbox]\nname = \"{sbx_name}\"\n[network]\ndefault = \"deny\"\nallow = []\n");
     std::fs::write(project.join("devcroft.toml"), &clean_manifest_toml).unwrap();
+    {
+        let loaded = devcroft::config::load_verified_at(&project).unwrap();
+        devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
+    }
     let (clean_manifest, _) = parse_manifest(&clean_manifest_toml).unwrap();
 
     let prov = EnvProvider {
@@ -584,11 +592,15 @@ min_os = "{os_ver}"
         };
 
         // 1a. manifest [env.vars]
-        let m_vars = parse_manifest(&format!(
+        let m_vars_toml = format!(
             "[sandbox]\nname = \"{sbx_name}\"\n[env.vars]\nAGENT_FIXTURE_API_KEY = \"x\"\n"
-        ))
-        .unwrap()
-        .0;
+        );
+        std::fs::write(project.join("devcroft.toml"), &m_vars_toml).unwrap();
+        {
+            let loaded = devcroft::config::load_verified_at(&project).unwrap();
+            devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
+        }
+        let m_vars = parse_manifest(&m_vars_toml).unwrap().0;
         assert!(matches!(
             up_with_provider(
                 &m_vars,
@@ -616,11 +628,15 @@ min_os = "{os_ver}"
         ));
 
         // 1b. manifest [env] forward
-        let m_fwd = parse_manifest(&format!(
+        let m_fwd_toml = format!(
             "[sandbox]\nname = \"{sbx_name}\"\n[env]\nforward = [\"AGENT_FIXTURE_API_KEY\"]\n"
-        ))
-        .unwrap()
-        .0;
+        );
+        std::fs::write(project.join("devcroft.toml"), &m_fwd_toml).unwrap();
+        {
+            let loaded = devcroft::config::load_verified_at(&project).unwrap();
+            devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
+        }
+        let m_fwd = parse_manifest(&m_fwd_toml).unwrap().0;
         assert!(matches!(
             up_with_provider(
                 &m_fwd,
@@ -648,6 +664,11 @@ min_os = "{os_ver}"
         ));
 
         // 1c. user `[credentials] env`
+        std::fs::write(project.join("devcroft.toml"), &clean_manifest_toml).unwrap();
+        {
+            let loaded = devcroft::config::load_verified_at(&project).unwrap();
+            devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
+        }
         assert!(matches!(
             up_with_provider(
                 &clean_manifest,

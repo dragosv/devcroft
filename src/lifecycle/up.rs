@@ -251,6 +251,134 @@ pub fn up_with_provider(
         )));
     }
 
+    let effective_has_netns = crate::trust::default_has_own_netns();
+    let is_healthy_reuse =
+        !opts.recreate && matches!(state::health(&paths), Ok(Health::Healthy(_)));
+    // On a healthy, non-recreate `up`, run read-only attach admission (D8)
+    // BEFORE any invalidation can touch the approval record or prepare an agent.
+    if is_healthy_reuse && let Some(meta) = &previous_meta {
+        crate::trust::check_attach(&manifest.sandbox.name, project_root, meta)
+            .map_err(UpError::Config)?;
+    }
+
+    // `add-manifest-approval` D1, D4, D5, D7, D11, D12:
+    // Load the manifest on disk in a single O_NOFOLLOW/nlink==1 read and admit
+    // it before any phase reads project input.
+    let loaded_on_disk = crate::config::load_verified_at(project_root);
+    let mut effective_manifest = match (is_healthy_reuse, previous_meta.as_ref(), loaded_on_disk) {
+        (true, _, Ok(loaded)) => crate::trust::admit_read_only(&loaded, effective_has_netns)
+            .map_err(|e| UpError::Config(format!("trust admission: {e}")))?,
+        (true, Some(meta), Err(_))
+            if meta.trust_state == Some(crate::trust::TrustState::Untrusted) =>
+        {
+            // Untrusted healthy generations stay attachable regardless of current bytes.
+            let mut sanitized = manifest.clone();
+            let not_applied =
+                crate::trust::sanitize_untrusted_in_place(&mut sanitized, effective_has_netns);
+            crate::trust::EffectiveManifest {
+                manifest: sanitized,
+                trust_state: crate::trust::TrustState::Untrusted,
+                manifest_sha256: meta.manifest_sha256.clone().unwrap_or_default(),
+                project_root: project_root
+                    .canonicalize()
+                    .unwrap_or_else(|_| project_root.to_path_buf()),
+                approval_timestamp: None,
+                not_applied,
+                just_invalidated: false,
+                approval_state: None,
+            }
+        }
+        (_, _, Ok(loaded)) => crate::trust::admit_for_up(&loaded, effective_has_netns)
+            .map_err(|e| UpError::Config(format!("trust admission: {e}")))?,
+        (_, _, Err(crate::config::ConfigError::UnsafeManifest { path, reason })) => {
+            return Err(UpError::Config(format!(
+                "unsafe manifest {}: {reason}",
+                path.display()
+            )));
+        }
+        (_, _, Err(e)) => {
+            return Err(UpError::Config(format!(
+                "reading manifest for admission: {e}"
+            )));
+        }
+    };
+    // Preserve an explicit `--name <other>` sandbox name override while keeping
+    // the admitted manifest's sanitized fields and exact on-disk SHA-256.
+    effective_manifest.manifest.sandbox.name = manifest.sandbox.name.clone();
+    let manifest = &effective_manifest.manifest;
+
+    // D12: on an untrusted checkout (when starting/recreating), refuse providers
+    // whose host-side phases evaluate repository code or fetch dynamic URLs.
+    let git_protections: Vec<PathBuf> = if !is_healthy_reuse
+        && effective_manifest.trust_state == crate::trust::TrustState::Untrusted
+    {
+        match provider.untrusted_checkout_policy() {
+            crate::provider::UntrustedProviderPolicy::RefuseEvaluator => {
+                return Err(UpError::Config(format!(
+                    "untrusted checkout: provider `{}` evaluates repository definitions on the host; \
+                     run `devcroft trust` to approve this manifest, or `devcroft up --file-only`",
+                    provider.static_name()
+                )));
+            }
+            crate::provider::UntrustedProviderPolicy::RefuseDynamicUrls => {
+                return Err(UpError::Config(format!(
+                    "untrusted checkout: provider `{}` downloads from repository-chosen URLs; \
+                     run `devcroft trust` to approve this manifest, or `devcroft up --file-only`",
+                    provider.static_name()
+                )));
+            }
+            crate::provider::UntrustedProviderPolicy::RefuseUnqualified => {
+                return Err(UpError::Config(format!(
+                    "untrusted checkout: provider `{}` is not yet qualified for untrusted checkouts; \
+                     run `devcroft trust` to approve this manifest",
+                    provider.static_name()
+                )));
+            }
+            crate::provider::UntrustedProviderPolicy::Allowed => {}
+        }
+        crate::trust::collect_untrusted_git_protections(&effective_manifest.project_root)
+            .map_err(UpError::Config)?
+            .into_iter()
+            .map(|p| p.path)
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    // D7: withhold user `[credentials] env` and `[[credentials.broker]]` from
+    // untrusted checkouts; an explicitly selected agent recipe still keeps its own.
+    let mut effective_opts = *opts;
+    if !is_healthy_reuse && effective_manifest.trust_state == crate::trust::TrustState::Untrusted {
+        if effective_manifest.just_invalidated {
+            eprintln!(
+                "devcroft: approval invalidated because devcroft.toml changed; \
+                 starting untrusted (run `devcroft trust` to approve again)"
+            );
+        }
+        for na in &effective_manifest.not_applied {
+            eprintln!(
+                "devcroft: untrusted manifest: did not apply {} ({}); run `devcroft trust` to approve",
+                na.key, na.summary
+            );
+        }
+        for name in opts.credentials {
+            eprintln!(
+                "devcroft: untrusted checkout: withheld user credential `{name}`; \
+                 run `devcroft trust` to approve"
+            );
+        }
+        for broker in opts.brokers {
+            eprintln!(
+                "devcroft: untrusted checkout: withheld user broker `{}` ({}); \
+                 run `devcroft trust` to approve",
+                broker.env, broker.host
+            );
+        }
+        effective_opts.credentials = &[];
+        effective_opts.brokers = &[];
+    }
+    let opts = &effective_opts;
+
     // Before acquiring the sandbox lifecycle lock (so a stalled or failing
     // download never holds `down`/`rm` and never tears down an existing healthy
     // keeper), resolve selection and prepare the agent object unless this is an
@@ -286,6 +414,8 @@ pub fn up_with_provider(
             .map_err(UpError::Provider)?;
     let outcome = up_locked(
         manifest,
+        &effective_manifest,
+        &git_protections,
         project_root,
         opts,
         provider,
@@ -788,8 +918,11 @@ fn agent_bash(
 }
 
 /// `up_with_provider`'s body, run with the lifecycle lock held.
+#[allow(clippy::too_many_arguments)]
 fn up_locked(
     manifest: &Manifest,
+    effective: &crate::trust::EffectiveManifest,
+    git_protections: &[PathBuf],
     project_root: &Path,
     opts: &UpOptions,
     provider: &dyn crate::provider::ProviderEntry,
@@ -979,23 +1112,24 @@ fn up_locked(
     }
     let exe = keeper_exe()?;
     let mut resolution = provider
-        .resolve_for_up(
+        .resolve_for_effective_up(
             project_root,
             opts.skip_hooks,
             local_temp.as_deref().map(|temp| (temp, home.as_path())),
             &crate::provider::Materialization {
                 sandbox: &manifest.sandbox.name,
-                policy: &policy::compile(manifest),
+                policy: &policy::compile_effective(effective),
                 state: &paths.root,
                 project_root,
                 log: &paths.log,
                 exe: &exe,
                 brokers: opts.brokers,
             },
+            manifest,
         )
         .map_err(UpError::Provider)?;
     let macos_sdk_grant = provider
-        .macos_sdk_grant(project_root)
+        .macos_sdk_grant_effective(project_root, manifest.env.pixi.as_ref())
         .map_err(UpError::Provider)?;
     let brew_prefix = brew_prefix_for(
         project_root,
@@ -1366,12 +1500,23 @@ fn up_locked(
             host_shell_grants: Vec::new(),
             // Resolved by `up_process`, which records it.
             session_locale: None,
+            trust_state: Some(effective.trust_state),
+            manifest_sha256: Some(effective.manifest_sha256.clone()),
+            approval_timestamp: effective.approval_timestamp,
+            not_applied: effective.not_applied.clone(),
+            manifest_visibility: Some(if cfg!(target_os = "linux") {
+                "masked (name listed, unreadable)".to_string()
+            } else {
+                "denied (name listed, unreadable)".to_string()
+            }),
         },
     )?;
 
     let outcome = up_process(
         provider,
         manifest,
+        effective,
+        git_protections,
         project_root,
         paths,
         opts,
@@ -1682,6 +1827,8 @@ fn up_process(
     // injected row's grants to whatever the manifest happened to say.
     provider: &dyn crate::provider::ProviderEntry,
     manifest: &Manifest,
+    effective: &crate::trust::EffectiveManifest,
+    git_protections: &[PathBuf],
     project_root: &Path,
     paths: &StatePaths,
     opts: &UpOptions,
@@ -1709,7 +1856,8 @@ fn up_process(
     // fact, so it shows up in `policy --render`/`why` like every other
     // grant (own-policy-baseline task 6.1).
     let shell = &shell_choice.shell;
-    let compiled = policy::compile(manifest)
+    let compiled = policy::compile_effective(effective)
+        .with_readonly_protect(git_protections)
         .with_keeper_exe_grant(exe.to_string_lossy().into_owned())
         .with_provider_grants(provider.static_name(), provider_grants)
         .with_trust_store(trust_store);
@@ -2172,8 +2320,9 @@ fn up_process(
         (_, true) => true,
         (true, false) => {
             return Err(UpError::Backend(
-                "this host cannot create unprivileged mount namespaces, which every \
-                 sandbox's filesystem view now requires (see `devcroft doctor`)"
+                "this host cannot create unprivileged mount namespaces, which \
+                 manifest protection and every sandbox's filesystem view require \
+                 (see `devcroft doctor`)"
                     .to_string(),
             ));
         }
@@ -2225,7 +2374,9 @@ fn up_process(
     // whose policy cannot be inspected from inside it does not meet the
     // invariant it is started under.
     crate::services::ignore_artifacts(project_root)?;
-    let artifact = crate::services::PolicyArtifact::new(compiled.clone()).to_json();
+    let artifact = crate::services::PolicyArtifact::new(compiled.clone())
+        .with_provider(&manifest.env.provider)
+        .to_json();
     // Beside it, the binary the denial hook runs (`services::EXE_LINK`).
     crate::services::write_policy_artifact(&artifact_dir, &artifact, &runtime_plan.binary)?;
     // After the artifact, so a record naming a digest always has the file

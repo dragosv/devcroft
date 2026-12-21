@@ -71,6 +71,59 @@ pub fn prepare(
     refuse_what_fleet_cannot_carry(manifest)?;
     crate::locale::check_manifest(manifest).map_err(PrepareError::Config)?;
 
+    // `add-manifest-approval`: fleet admits the checkout's manifest through the
+    // same single-read, hash-bound admission as `up`. Fleet agents on Linux
+    // always have their own network namespace (`has_own_netns = true`).
+    let loaded = crate::config::load_verified_at(workspace)
+        .map_err(|e| PrepareError::Config(format!("reading manifest for admission: {e}")))?;
+    let mut effective = crate::trust::admit_for_up(&loaded, true)
+        .map_err(|e| PrepareError::Config(format!("trust admission: {e}")))?;
+    effective.manifest.sandbox.name = manifest.sandbox.name.clone();
+    let git_protections: Vec<std::path::PathBuf> =
+        if effective.trust_state == crate::trust::TrustState::Untrusted {
+            match provider.untrusted_checkout_policy() {
+                crate::provider::UntrustedProviderPolicy::RefuseEvaluator => {
+                    return Err(PrepareError::Config(format!(
+                        "untrusted checkout: provider `{}` evaluates repository definitions on \
+                         the host; run `devcroft trust` to approve this manifest, or \
+                         `devcroft up --file-only`",
+                        provider.static_name()
+                    )));
+                }
+                crate::provider::UntrustedProviderPolicy::RefuseDynamicUrls => {
+                    return Err(PrepareError::Config(format!(
+                        "untrusted checkout: provider `{}` downloads from repository-chosen URLs; \
+                         run `devcroft trust` to approve this manifest, or \
+                         `devcroft up --file-only`",
+                        provider.static_name()
+                    )));
+                }
+                crate::provider::UntrustedProviderPolicy::RefuseUnqualified => {
+                    return Err(PrepareError::Config(format!(
+                        "untrusted checkout: provider `{}` is not yet qualified for untrusted \
+                         checkouts; run `devcroft trust` to approve this manifest",
+                        provider.static_name()
+                    )));
+                }
+                crate::provider::UntrustedProviderPolicy::Allowed => {}
+            }
+            for na in &effective.not_applied {
+                eprintln!(
+                    "devcroft fleet: untrusted manifest: did not apply {} ({}); \
+                     run `devcroft trust` to approve",
+                    na.key, na.summary
+                );
+            }
+            crate::trust::collect_untrusted_git_protections(&effective.project_root)
+                .map_err(PrepareError::Config)?
+                .into_iter()
+                .map(|p| p.path)
+                .collect()
+        } else {
+            Vec::new()
+        };
+    let manifest = &effective.manifest;
+
     let mut resolution = provider
         .resolve(workspace)
         .map_err(PrepareError::Provider)?;
@@ -132,7 +185,8 @@ pub fn prepare(
 
     // An agent has its own namespace, so nothing is allocated: a `var`-only
     // request's port is the one the provider declares, unchanged.
-    let mut compiled = crate::policy::compile(manifest)
+    let mut compiled = crate::policy::compile_effective(&effective)
+        .with_readonly_protect(&git_protections)
         .with_keeper_exe_grant(exe.to_string_lossy().into_owned())
         .with_provider_grants(provider.static_name(), &provider_grants)
         .with_trust_store(&trust_store.grants)

@@ -1826,3 +1826,25 @@ hyperfine, just and lazygit. With their dependencies, that's 121 bottles.
 The refusal list is unchanged: certificate-signed and unsigned code,
 relocations that don't fit in place, source builds, and unsupported
 post-install steps.
+
+## Trusted checkouts keep `.git` writable (`add-manifest-approval`)
+
+In an **untrusted** checkout, `.git/config`, `.git/hooks/`,
+`.git/config.worktree` (when `extensions.worktreeConfig = true`), a linked
+worktree's `.git` pointer file, and workspace paths referenced by Git config
+(`core.hooksPath`, `core.fsmonitor`, `core.sshCommand`, `core.pager`,
+`filter.*.{clean,smudge,process}`) are protected read-only, and `.git` itself
+cannot be renamed out of the way (measured on macOS 15.8.3 / Seatbelt,
+`tests/manifest_approval.rs`; Linux mount-view run pending). Objects, refs and
+the index stay writable so commits still work.
+
+In a **trusted** checkout, `.git` remains writable through the `workspace`
+grant, so code inside a trusted sandbox can modify `.git/config` or
+`.git/hooks/`.
+
+On macOS, Seatbelt enforces manifest and untrusted Git protections via
+case-insensitive SBPL `(regex #"...")` rules covering `file-read*`,
+`file-write*`, `file-link`, `file-clone`, and `process-exec*` (plus
+`file-write-unlink` / `file-write-create` on `.devcroft` and `.git` entries),
+so `DEVCROFT.TOML`, symlinks, hard links, clones, unlinks and renames are
+denied while `devcroft.toml` remains listed in the directory.

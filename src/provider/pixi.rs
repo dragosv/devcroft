@@ -268,7 +268,19 @@ fn discover_macos_sdk(
 
 pub(crate) fn macos_sdk_grant(root: &Path) -> Result<Option<String>, ProviderError> {
     let (_, _, macos_sdk) = selection(root)?;
-    let Some(selector) = macos_sdk.filter(crate::config::MacosSdkSelector::is_enabled) else {
+    macos_sdk_grant_for(macos_sdk.as_ref())
+}
+
+pub(crate) fn macos_sdk_grant_effective(
+    effective_pixi: Option<&crate::config::PixiSelection>,
+) -> Result<Option<String>, ProviderError> {
+    macos_sdk_grant_for(effective_pixi.and_then(|p| p.macos_sdk.as_ref()))
+}
+
+fn macos_sdk_grant_for(
+    macos_sdk: Option<&crate::config::MacosSdkSelector>,
+) -> Result<Option<String>, ProviderError> {
+    let Some(selector) = macos_sdk.filter(|s| s.is_enabled()) else {
         return Ok(None);
     };
     if !cfg!(target_os = "macos") {
@@ -276,7 +288,7 @@ pub(crate) fn macos_sdk_grant(root: &Path) -> Result<Option<String>, ProviderErr
             "`env.pixi.macos_sdk` is only supported on macOS hosts",
         ));
     }
-    Ok(Some(discover_macos_sdk(&selector)?.path))
+    Ok(Some(discover_macos_sdk(selector)?.path))
 }
 
 fn is_pixi_pyproject(path: &Path) -> Result<bool, ProviderError> {
@@ -444,8 +456,26 @@ impl Input {
     /// checks it; fingerprinting does not, since a missing lock is an input
     /// state, not an error.
     fn load(root: &Path, strict: bool) -> Result<Self, ProviderError> {
+        Self::load_with_selection(root, strict, None)
+    }
+
+    fn load_with_selection(
+        root: &Path,
+        strict: bool,
+        override_pixi: Option<Option<&crate::config::PixiSelection>>,
+    ) -> Result<Self, ProviderError> {
         let root = root.canonicalize().map_err(io(root))?;
-        let (selector, environment, macos_sdk) = selection(&root)?;
+        let (selector, environment, macos_sdk) = match override_pixi {
+            Some(sel) => {
+                let pixi = sel.cloned().unwrap_or_default();
+                (
+                    pixi.manifest,
+                    pixi.environment.unwrap_or_else(|| "default".to_owned()),
+                    pixi.macos_sdk,
+                )
+            }
+            None => selection(&root)?,
+        };
         let (manifest, kind) = discover(&root, selector.as_deref())?;
         let manifest_path = root.join(&manifest);
         let manifest_bytes = std::fs::read(&manifest_path).map_err(io(&manifest_path))?;
@@ -1172,7 +1202,23 @@ pub(crate) fn resolve(
     root: &Path,
     materialization: Option<&super::Materialization<'_>>,
 ) -> Result<Resolution, ProviderError> {
-    let input = Input::load(root, true)?;
+    resolve_inner(root, materialization, None)
+}
+
+pub(crate) fn resolve_effective(
+    root: &Path,
+    materialization: Option<&super::Materialization<'_>>,
+    effective_pixi: Option<&crate::config::PixiSelection>,
+) -> Result<Resolution, ProviderError> {
+    resolve_inner(root, materialization, Some(effective_pixi))
+}
+
+fn resolve_inner(
+    root: &Path,
+    materialization: Option<&super::Materialization<'_>>,
+    override_pixi: Option<Option<&crate::config::PixiSelection>>,
+) -> Result<Resolution, ProviderError> {
+    let input = Input::load_with_selection(root, true, override_pixi)?;
     let resolved_sdk = match input.macos_sdk.as_ref().filter(|s| s.is_enabled()) {
         Some(selector) => {
             if !cfg!(target_os = "macos") {

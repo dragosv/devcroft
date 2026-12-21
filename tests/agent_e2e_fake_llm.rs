@@ -623,6 +623,12 @@ min_os = "{min_os}"
         ("DEVCROFT_TEST_BROKER_CA", Some(ca_out.to_str().unwrap())),
     ]);
 
+    // Approve both test projects inside the isolated HOME trust store.
+    for dir in [&project, &ctrl_project] {
+        let loaded = devcroft::config::load_verified_at(dir).unwrap();
+        devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
+    }
+
     let provider = ProjectToolProvider {
         tool_dir: tool_dir.clone(),
     };

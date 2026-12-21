@@ -112,6 +112,14 @@ fn sessions_get_a_checked_locale_and_never_the_hosts() {
 
         // A value that doesn't load: refused at layer `config`, before any
         // state exists.
+        let orig_manifest =
+            std::fs::read_to_string(fx.project_root().join("devcroft.toml")).unwrap();
+        std::fs::write(
+            fx.project_root().join("devcroft.toml"),
+            format!("{orig_manifest}\n[env.vars]\nLANG = \"xx_YY.UTF-8\"\n"),
+        )
+        .unwrap();
+        common::approve_checkout(fx.project_root());
         let refused = fx.bring_up_with(&missing, &UpOptions::default());
         if macos {
             let err = refused
@@ -131,11 +139,19 @@ fn sessions_get_a_checked_locale_and_never_the_hosts() {
         }
 
         // A value that loads replaces the default.
+        std::fs::write(
+            fx.project_root().join("devcroft.toml"),
+            format!("{orig_manifest}\n[env.vars]\nLANG = \"ro_RO.UTF-8\"\n"),
+        )
+        .unwrap();
+        common::approve_checkout(fx.project_root());
         fx.bring_up_with(&loads, &UpOptions::default())
             .unwrap_or_else(|e| panic!("row {}: up with ro_RO failed: {e}", fx.name()));
         assert_eq!(
             stdout(&exec(&loads.sandbox.name, &["printenv", "LANG"])),
             "ro_RO.UTF-8"
         );
+        std::fs::write(fx.project_root().join("devcroft.toml"), &orig_manifest).unwrap();
+        common::approve_checkout(fx.project_root());
     });
 }

@@ -48,6 +48,16 @@ pub fn render(compiled: &CompiledPolicy) -> String {
             &compiled.filesystem_write_except,
         );
     }
+    if !compiled.filesystem_mask.is_empty() {
+        render_section(&mut out, "filesystem.mask", &compiled.filesystem_mask);
+    }
+    if !compiled.filesystem_readonly_protect.is_empty() {
+        render_section(
+            &mut out,
+            "filesystem.readonly_protect",
+            &compiled.filesystem_readonly_protect,
+        );
+    }
     writeln!(out).unwrap();
     writeln!(out, "network.block: {}", compiled.network_block).unwrap();
     render_section(
@@ -140,6 +150,17 @@ pub fn render(compiled: &CompiledPolicy) -> String {
     }
     if !compiled.agent_launch_env.is_empty() {
         render_section(&mut out, "agent.launch_env", &compiled.agent_launch_env);
+    }
+    if !compiled.not_applied.is_empty() {
+        writeln!(out, "not_applied:").unwrap();
+        for na in &compiled.not_applied {
+            writeln!(
+                out,
+                "  {:<40} {} (not applied: untrusted — {})",
+                na.key, na.origin, na.summary
+            )
+            .unwrap();
+        }
     }
     // Rendered unconditionally, on both platforms, because the policy
     // invariant is that nothing reaches the backend that `--render` cannot

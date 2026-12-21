@@ -403,6 +403,7 @@ fn write_manifest(root: &Path, sandbox: &str, provider: &str) {
         format!("[sandbox]\nname = {sandbox:?}\n\n[env]\nprovider = {provider:?}\n"),
     )
     .unwrap();
+    approve_checkout(root);
 }
 
 /// What differs between the flox fixture's manifest and the manifest its
@@ -822,6 +823,20 @@ impl devcroft::provider::ProviderEntry for NixFreeRow {
     fn tier(&self) -> devcroft::provider::Tier {
         devcroft::provider::Tier::Closure
     }
+
+    fn untrusted_checkout_policy(&self) -> devcroft::provider::UntrustedProviderPolicy {
+        // Synthetic in-process test row: evaluates no repository code.
+        devcroft::provider::UntrustedProviderPolicy::Allowed
+    }
+}
+
+/// Approve `project_root`'s `devcroft.toml` by exact SHA-256 for tests that
+/// exercise trusted-checkout behavior (`add-manifest-approval` Task 6.1).
+pub fn approve_checkout(project_root: &Path) {
+    let loaded = devcroft::config::load_verified_at(project_root)
+        .unwrap_or_else(|e| panic!("approve_checkout {}: {e}", project_root.display()));
+    devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns())
+        .unwrap_or_else(|e| panic!("approve_checkout {}: {e}", project_root.display()));
 }
 
 /// Runs `shell -c "exit 0"` and waits at most `timeout` for it.

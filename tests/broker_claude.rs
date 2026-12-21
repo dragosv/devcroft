@@ -292,6 +292,10 @@ fn run_once(exe: &Path, claude: &Path, bash: &Path, isolated: bool) {
          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = \"1\"\nDISABLE_AUTOUPDATER = \"1\"\n"
     );
     std::fs::write(project.join("devcroft.toml"), &text).unwrap();
+    {
+        let loaded = devcroft::config::load_verified_at(&project).unwrap();
+        devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
+    }
     let (manifest, _) = parse(&text).unwrap();
     let paths = StatePaths::new(&name).unwrap();
     let _ = std::fs::remove_dir_all(&paths.root);

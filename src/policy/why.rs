@@ -56,6 +56,28 @@ pub fn why_path(compiled: &CompiledPolicy, path: &str, op: Op) -> Explanation {
             };
         }
     }
+    if let Some(rule) = matching(&compiled.filesystem_mask, path) {
+        return Explanation {
+            allowed: false,
+            detail: format!(
+                "denied by rule {} (manifest/checkout-id protection)",
+                rule.origin
+            ),
+            origin: Some(rule.origin.clone()),
+        };
+    }
+    if matches!(op, Op::Write | Op::ReadWrite)
+        && let Some(rule) = matching(&compiled.filesystem_readonly_protect, path)
+    {
+        return Explanation {
+            allowed: false,
+            detail: format!(
+                "denied by rule {} (untrusted Git protection, read-only)",
+                rule.origin
+            ),
+            origin: Some(rule.origin.clone()),
+        };
+    }
     if let Some(rule) = matching(&compiled.filesystem_deny, path) {
         return Explanation {
             allowed: false,
@@ -197,14 +219,32 @@ pub fn why_host(compiled: &CompiledPolicy, host: &str) -> Explanation {
                 },
             }
         }
-        result => Explanation {
-            allowed: false,
-            origin: Some(Origin::Manifest("network.default")),
-            detail: format!(
-                "denied by rule manifest:network.default ({})",
-                result.reason()
-            ),
-        },
+        result => {
+            if let Some(na) = compiled.not_applied.iter().find(|na| {
+                na.hosts.iter().any(|h| {
+                    h.eq_ignore_ascii_case(host)
+                        || h.strip_prefix('*')
+                            .is_some_and(|suffix| host.to_ascii_lowercase().ends_with(suffix))
+                })
+            }) {
+                return Explanation {
+                    allowed: false,
+                    origin: Some(na.origin.clone()),
+                    detail: format!(
+                        "denied: {} was not applied (untrusted manifest; run `devcroft trust`)",
+                        na.origin
+                    ),
+                };
+            }
+            Explanation {
+                allowed: false,
+                origin: Some(Origin::Manifest("network.default")),
+                detail: format!(
+                    "denied by rule manifest:network.default ({})",
+                    result.reason()
+                ),
+            }
+        }
     }
 }
 
@@ -248,6 +288,8 @@ pub fn why_resolved(
         filesystem_deny: resolve(&compiled.filesystem_deny),
         filesystem_write_deny: resolve(&compiled.filesystem_write_deny),
         filesystem_write_except: resolve(&compiled.filesystem_write_except),
+        filesystem_mask: resolve(&compiled.filesystem_mask),
+        filesystem_readonly_protect: resolve(&compiled.filesystem_readonly_protect),
         ..compiled.clone()
     };
     why_path(&resolved, &lexical(path).to_string_lossy(), op)

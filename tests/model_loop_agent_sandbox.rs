@@ -117,6 +117,10 @@ fn prepare_project(
     let name = format!("e2emla{tag}{pid}");
     let toml_text = format!("[sandbox]\nname = {name:?}\n\n{extra_toml}");
     fs::write(project.join("devcroft.toml"), &toml_text).unwrap();
+    {
+        let loaded = devcroft::config::load_verified_at(&project).unwrap();
+        devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
+    }
 
     let paths = StatePaths::new(&name).unwrap();
     let _ = fs::remove_dir_all(&paths.root);

@@ -9,7 +9,6 @@
 
 #![cfg(feature = "test-support")]
 
-use devcroft::config::parse;
 use devcroft::lifecycle::{StatePaths, UpOptions, UpOutcome, down};
 use devcroft::provider::{ProviderEntry, ProviderError, Resolution, ServiceSupport, Tier};
 use devcroft::test_support::up_with_provider;
@@ -105,10 +104,11 @@ fn a_session_finds_sh_by_name_a_real_shell_and_the_ca_bundle() {
     std::fs::create_dir_all(&project).unwrap();
     let project = project.canonicalize().unwrap();
     let name = format!("e2eagentenv{pid}");
-    let (manifest, _) = parse(&format!(
-        "[sandbox]\nname = {name:?}\n\n[network]\ndefault = \"deny\"\n"
-    ))
-    .unwrap();
+    let manifest_toml = format!("[sandbox]\nname = {name:?}\n\n[network]\ndefault = \"deny\"\n");
+    std::fs::write(project.join("devcroft.toml"), &manifest_toml).unwrap();
+    let loaded = devcroft::config::load_verified_at(&project).unwrap();
+    devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
+    let manifest = loaded.manifest;
     let paths = StatePaths::new(&name).unwrap();
     let _ = std::fs::remove_dir_all(&paths.root);
     let _ = std::fs::remove_file(&paths.lifecycle_lock);

@@ -31,7 +31,6 @@
 //! constraint on the fixture, not a weakening of the seam.
 #![cfg(feature = "test-support")]
 
-use devcroft::config::parse;
 use devcroft::lifecycle::{StatePaths, UpOptions, UpOutcome, down};
 use devcroft::provider::{ProviderEntry, ProviderError, Resolution, ServiceSupport, Tier};
 use devcroft::test_support::up_with_provider;
@@ -131,10 +130,11 @@ fn an_injected_row_drives_all_three_provider_entry_points() {
     // below that sees `nix` is therefore seeing the *injected* row rather
     // than the manifest — which is exactly the property under test, and why
     // the two deliberately disagree.
-    let (manifest, _) = parse(&format!(
-        "[sandbox]\nname = {sandbox_name:?}\n[env]\nprovider = \"flox\"\n"
-    ))
-    .unwrap();
+    let manifest_toml = format!("[sandbox]\nname = {sandbox_name:?}\n[env]\nprovider = \"flox\"\n");
+    std::fs::write(project_root.join("devcroft.toml"), &manifest_toml).unwrap();
+    let loaded = devcroft::config::load_verified_at(&project_root).unwrap();
+    devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
+    let manifest = loaded.manifest;
     let paths = StatePaths::new(&sandbox_name).unwrap();
     let _ = std::fs::remove_dir_all(&paths.root);
     let _ = std::fs::remove_file(&paths.lifecycle_lock);

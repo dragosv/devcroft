@@ -183,6 +183,7 @@ fn recovering_a_dead_keeper_stops_the_orphaned_egress_proxy() {
             format!("{text}\n[network]\ndefault = \"deny\"\nallow = [\"example.com\"]\n"),
         )
         .unwrap();
+        common::approve_checkout(fx.project_root());
         let name = fx.sandbox_name().to_string();
         let paths = StatePaths::new(&name).unwrap();
         let _ = std::fs::remove_dir_all(&paths.root);

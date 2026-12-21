@@ -141,6 +141,7 @@ impl Sandbox {
             let manifest = fx.project_root().join("devcroft.toml");
             let text = std::fs::read_to_string(&manifest).unwrap();
             std::fs::write(&manifest, format!("{text}\n{manifest_extra}")).unwrap();
+            common::approve_checkout(fx.project_root());
             let name = fx.sandbox_name().to_string();
             let paths = StatePaths::new(&name).unwrap();
             let _ = std::fs::remove_dir_all(&paths.root);

@@ -540,6 +540,24 @@ pub struct CompiledPolicy {
     /// deserialized from input that does not itself live forever.
     #[serde(skip_deserializing, default = "signal_mode")]
     pub signal_mode: &'static str,
+    /// Paths whose contents are completely masked from the sandbox
+    /// (`add-manifest-approval` D9): `devcroft.toml` and `.devcroft/checkout-id`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filesystem_mask: Vec<AnnotatedValue>,
+    /// Existing paths protected read-only in an untrusted checkout
+    /// (`add-manifest-approval` D11): `.git/config`, `.git/hooks/`,
+    /// `.git/config.worktree`, worktree `.git` pointer, and workspace hook
+    /// directories/commands referenced by Git config.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filesystem_readonly_protect: Vec<AnnotatedValue>,
+    /// Manifest keys not applied because the checkout is untrusted
+    /// (`add-manifest-approval` D5).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_applied: Vec<AnnotatedNotApplied>,
+    /// `[provisioning.network] allow` carried in the compiled policy artifact
+    /// so in-sandbox `why --host --provisioning` never reads `devcroft.toml`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub provisioning_network_allow: Vec<String>,
     /// Who the sandbox runs as. Reporting, not a rule, like `base_runtime`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_identity: Option<crate::identity::SandboxIdentity>,
@@ -551,6 +569,44 @@ pub struct CompiledPolicy {
     /// exactly as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_runtime: Option<crate::runtime::provenance::Record>,
+}
+
+/// A manifest key cleared during admission of an untrusted checkout
+/// (`add-manifest-approval` D5).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AnnotatedNotApplied {
+    pub key: String,
+    pub summary: String,
+    pub origin: Origin,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hosts: Vec<String>,
+}
+
+/// Compile `effective` (sanitized by admission) plus manifest & untrusted Git
+/// protections into a [`CompiledPolicy`] (`add-manifest-approval`).
+pub fn compile_effective(effective: &crate::trust::EffectiveManifest) -> CompiledPolicy {
+    let mut compiled = compile(&effective.manifest);
+    compiled.provisioning_network_allow = effective.manifest.provisioning.network.allow.clone();
+    compiled.not_applied = effective
+        .not_applied
+        .iter()
+        .map(|na| {
+            let key: &'static str = Box::leak(na.key.clone().into_boxed_str());
+            AnnotatedNotApplied {
+                key: na.key.clone(),
+                summary: na.summary.clone(),
+                origin: Origin::Manifest(key),
+                hosts: na.hosts.clone(),
+            }
+        })
+        .collect();
+    for p in crate::trust::manifest_protected_paths(&effective.project_root) {
+        compiled.filesystem_mask.push(AnnotatedValue::new(
+            p.to_string_lossy().into_owned(),
+            Origin::Baseline,
+        ));
+    }
+    compiled
 }
 
 /// Compile `manifest` plus baseline denials into a [`CompiledPolicy`].
@@ -653,6 +709,10 @@ pub fn compile(manifest: &Manifest) -> CompiledPolicy {
             .iter()
             .map(|p| AnnotatedValue::new(*p, Origin::Baseline))
             .collect(),
+        filesystem_mask: Vec::new(),
+        filesystem_readonly_protect: Vec::new(),
+        not_applied: Vec::new(),
+        provisioning_network_allow: manifest.provisioning.network.allow.clone(),
         credentials_broker: Vec::new(),
         agent_launch_env: Vec::new(),
         mach_lookup_deny: Vec::new(),
@@ -907,6 +967,23 @@ impl CompiledPolicy {
         self
     }
 
+    /// Add read-only Git protection paths for an untrusted checkout
+    /// (`add-manifest-approval` D11).
+    pub fn with_readonly_protect(mut self, paths: &[std::path::PathBuf]) -> Self {
+        for p in paths {
+            let s = p.to_string_lossy().into_owned();
+            if !self
+                .filesystem_readonly_protect
+                .iter()
+                .any(|v| v.value == s)
+            {
+                self.filesystem_readonly_protect
+                    .push(AnnotatedValue::new(s, Origin::Baseline));
+            }
+        }
+        self
+    }
+
     /// Who the sandbox runs as, for rendering.
     pub fn with_sandbox_identity(mut self, id: crate::identity::SandboxIdentity) -> Self {
         self.sandbox_identity = Some(id);
@@ -1060,6 +1137,10 @@ impl CompiledPolicy {
             // A baseline rule like the others kept here: an installer that
             // probes an optional file under `/etc` gets `ENOENT` too.
             filesystem_metadata: baseline(&self.filesystem_metadata),
+            filesystem_mask: Vec::new(),
+            filesystem_readonly_protect: Vec::new(),
+            not_applied: Vec::new(),
+            provisioning_network_allow: Vec::new(),
             network_block: true,
             network_allow_domain,
             network_ports: Vec::new(),

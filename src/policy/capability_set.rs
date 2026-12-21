@@ -69,6 +69,14 @@ pub struct CapabilityPlan {
     /// written before the field existed still deserializes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub filesystem_metadata: Vec<String>,
+    /// Masked files (`devcroft.toml`, `.devcroft/checkout-id`) inaccessible
+    /// for read, write, exec, unlink, rename, or link (`add-manifest-approval` D9).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filesystem_mask: Vec<String>,
+    /// Untrusted Git configuration/hooks/commands protected read-only
+    /// (`add-manifest-approval` D11).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filesystem_readonly_protect: Vec<String>,
     pub network_block: bool,
     pub network_ports: Vec<u16>,
     /// See [`CompiledPolicy::network_loopback_any`]. Skipped when false, so
@@ -199,6 +207,16 @@ impl CompiledPolicy {
                 .collect(),
             filesystem_metadata: self
                 .filesystem_metadata
+                .iter()
+                .map(|a| a.value.clone())
+                .collect(),
+            filesystem_mask: self
+                .filesystem_mask
+                .iter()
+                .map(|a| a.value.clone())
+                .collect(),
+            filesystem_readonly_protect: self
+                .filesystem_readonly_protect
                 .iter()
                 .map(|a| a.value.clone())
                 .collect(),
@@ -511,6 +529,8 @@ impl CapabilityPlan {
                 &self.filesystem_write_except,
             )?;
             caps = protect_local_temp(caps, self.local_temp.as_deref())?;
+            caps = deny_masked_files(caps, &self.filesystem_mask)?;
+            caps = deny_readonly_protected(caps, &self.filesystem_readonly_protect)?;
             // After everything the library generates, so each rule wins
             // under Seatbelt's last-rule-wins evaluation: the re-allowed
             // names over the library's keychain denial, then the denials,
@@ -839,6 +859,151 @@ fn seatbelt_escape(path: &Path) -> String {
     path.to_string_lossy()
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
+}
+
+/// Build a case-insensitive POSIX ERE matching `path` (and its subtree when
+/// `is_dir` is true) for Apple SBPL `(regex #"...")` rules. Covers APFS/HFS+
+/// case aliases (`DEVCROFT.TOML` vs `devcroft.toml`).
+#[cfg(target_os = "macos")]
+fn case_insensitive_sbpl_regex(path: &Path, is_dir: bool) -> String {
+    let mut out = String::from("^");
+    for ch in path.to_string_lossy().chars() {
+        if ch.is_ascii_alphabetic() {
+            out.push('[');
+            out.push(ch.to_ascii_lowercase());
+            out.push(ch.to_ascii_uppercase());
+            out.push(']');
+        } else if matches!(
+            ch,
+            '.' | '^'
+                | '$'
+                | '*'
+                | '+'
+                | '?'
+                | '('
+                | ')'
+                | '['
+                | ']'
+                | '{'
+                | '}'
+                | '|'
+                | '\\'
+                | '"'
+        ) {
+            out.push('\\');
+            out.push(ch);
+        } else {
+            out.push(ch);
+        }
+    }
+    if is_dir {
+        out.push_str("(/.*)?$");
+    } else {
+        out.push('$');
+    }
+    out
+}
+
+/// Both canonical and lexical spellings for a path on macOS (e.g. `/private/tmp/...`
+/// and `/tmp/...`, `/private/var/...` and `/var/...`).
+#[cfg(target_os = "macos")]
+fn macos_path_spellings(value: &str) -> Vec<PathBuf> {
+    let path = PathBuf::from(value);
+    let mut out = vec![path.clone()];
+    if let Ok(canon) = path.canonicalize()
+        && !out.contains(&canon)
+    {
+        out.push(canon);
+    }
+    for prefix in ["/private/var", "/private/tmp"] {
+        if let Some(rest) = path.to_string_lossy().strip_prefix(prefix) {
+            let short = PathBuf::from(format!(
+                "/{}{}",
+                prefix.strip_prefix("/private/").unwrap(),
+                rest
+            ));
+            if !out.contains(&short) {
+                out.push(short);
+            }
+        }
+    }
+    for (short, priv_p) in [("/var", "/private/var"), ("/tmp", "/private/tmp")] {
+        if let Some(rest) = path.to_string_lossy().strip_prefix(short)
+            && (rest.is_empty() || rest.starts_with('/'))
+        {
+            let long = PathBuf::from(format!("{priv_p}{rest}"));
+            if !out.contains(&long) {
+                out.push(long);
+            }
+        }
+    }
+    out
+}
+
+/// macOS only: deny reading, writing, executing, linking, or cloning masked
+/// files (`devcroft.toml`, `.devcroft/checkout-id`) across case and prefix
+/// aliases (`add-manifest-approval` D9).
+#[cfg(target_os = "macos")]
+fn deny_masked_files(
+    mut caps: CapabilitySet,
+    paths: &[String],
+) -> Result<CapabilitySet, CapabilitySetError> {
+    for value in paths {
+        let is_dir = Path::new(value).is_dir();
+        for spelling in macos_path_spellings(value) {
+            let rx = case_insensitive_sbpl_regex(&spelling, is_dir);
+            caps = caps.platform_rule(format!(
+                "(deny file-read* file-write* file-link file-clone process-exec* (regex #\"{rx}\"))"
+            ))?;
+            // Prevent moving `.devcroft` aside to evade `checkout-id` masking.
+            if let Some(parent) = spelling.parent()
+                && parent
+                    .file_name()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(".devcroft"))
+            {
+                let prx = case_insensitive_sbpl_regex(parent, false);
+                caps = caps.platform_rule(format!(
+                    "(deny file-write-unlink file-write-create (regex #\"{prx}\"))"
+                ))?;
+            }
+        }
+    }
+    Ok(caps)
+}
+
+/// macOS only: deny writing, linking, or cloning untrusted Git state and
+/// workspace hook paths (`add-manifest-approval` D11), plus prevent renaming
+/// `.git` itself out of the way (measured live: without this, `mv .git` succeeds).
+#[cfg(target_os = "macos")]
+fn deny_readonly_protected(
+    mut caps: CapabilitySet,
+    paths: &[String],
+) -> Result<CapabilitySet, CapabilitySetError> {
+    let mut git_dirs_locked = Vec::new();
+    for value in paths {
+        let is_dir = Path::new(value).is_dir();
+        for spelling in macos_path_spellings(value) {
+            let rx = case_insensitive_sbpl_regex(&spelling, is_dir);
+            caps = caps.platform_rule(format!(
+                "(deny file-write* file-link file-clone (regex #\"{rx}\"))"
+            ))?;
+            // Lock `.git` directory entry itself against rename/unlink so
+            // an attacker cannot swap in a fresh `.git/hooks/` or `.git/config`.
+            if let Some(parent) = spelling.parent()
+                && parent
+                    .file_name()
+                    .is_some_and(|n| n.eq_ignore_ascii_case(".git"))
+                && !git_dirs_locked.contains(&parent.to_path_buf())
+            {
+                let prx = case_insensitive_sbpl_regex(parent, false);
+                caps = caps.platform_rule(format!(
+                    "(deny file-write-unlink file-write-create (regex #\"{prx}\"))"
+                ))?;
+                git_dirs_locked.push(parent.to_path_buf());
+            }
+        }
+    }
+    Ok(caps)
 }
 
 #[cfg(target_os = "macos")]

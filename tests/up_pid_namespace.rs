@@ -92,10 +92,11 @@ fn a_sandbox_sees_only_its_own_processes_and_down_ends_them() {
     std::fs::create_dir_all(&project).unwrap();
     let project = project.canonicalize().unwrap();
     let name = format!("e2euppidns{pid}");
-    let (manifest, _) = parse(&format!(
-        "[sandbox]\nname = {name:?}\n\n[network]\ndefault = \"deny\"\n"
-    ))
-    .unwrap();
+    let manifest_toml = format!("[sandbox]\nname = {name:?}\n\n[network]\ndefault = \"deny\"\n");
+    std::fs::write(project.join("devcroft.toml"), &manifest_toml).unwrap();
+    let loaded = devcroft::config::load_verified_at(&project).unwrap();
+    devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
+    let manifest = loaded.manifest;
     let paths = StatePaths::new(&name).unwrap();
     let _ = std::fs::remove_dir_all(&paths.root);
     let _ = std::fs::remove_file(&paths.lifecycle_lock);
@@ -240,10 +241,11 @@ fn a_session_is_the_sandboxs_own_user_and_its_files_are_the_hosts() {
     std::fs::create_dir_all(&project).unwrap();
     let project = project.canonicalize().unwrap();
     let name = format!("e2eupuid{pid}");
-    let (manifest, _) = parse(&format!(
-        "[sandbox]\nname = {name:?}\n\n[network]\ndefault = \"deny\"\n"
-    ))
-    .unwrap();
+    let manifest_toml = format!("[sandbox]\nname = {name:?}\n\n[network]\ndefault = \"deny\"\n");
+    std::fs::write(project.join("devcroft.toml"), &manifest_toml).unwrap();
+    let loaded = devcroft::config::load_verified_at(&project).unwrap();
+    devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
+    let manifest = loaded.manifest;
     let paths = StatePaths::new(&name).unwrap();
     let _ = std::fs::remove_dir_all(&paths.root);
     let _ = std::fs::remove_file(&paths.lifecycle_lock);

@@ -57,6 +57,9 @@ impl Sandbox {
         )
         .unwrap();
         let s = Sandbox { name, root };
+        let sha = devcroft::config::load_verified_at(&s.root).unwrap().sha256;
+        let trust = dc(&s.root, &["trust", "--yes", "--sha256", &sha]);
+        assert!(trust.status.success(), "{}", text(&trust));
         let up = dc(&s.root, &["up"]);
         assert!(up.status.success(), "{}", text(&up));
         Some(s)

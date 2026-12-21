@@ -172,6 +172,7 @@ fn main() {
         Some("proxy") => std::process::exit(cli_proxy(&args[2..])),
         Some("ssh-config") => std::process::exit(cli_ssh_config(&args[2..])),
         Some("init") => std::process::exit(cli_init(&args[2..])),
+        Some("trust") => std::process::exit(cli_trust(&args[2..])),
         Some("doctor") => std::process::exit(cli_doctor()),
         Some("up") => std::process::exit(cli_up(&args[2..])),
         Some("down") => std::process::exit(cli_down(&args[2..])),
@@ -237,6 +238,9 @@ sandboxes
       [--drop-auth-state]
   down [name]                 stop a sandbox, keeping its state
   rm [name] [--yes]           stop a sandbox and delete its state
+  trust [--sandbox <name>]    approve the exact devcroft.toml bytes for this checkout
+      [--revoke]              (non-interactively requires --yes --sha256 <hex>)
+      [--yes] [--sha256 <h>]
 
 running things
   exec [name] -- <cmd>        run one command inside a sandbox
@@ -353,6 +357,10 @@ fn cli_exec(args: &[String]) -> i32 {
         eprintln!("devcroft exec: {msg}");
         return code;
     }
+    if let Err((msg, code)) = check_attach_if_healthy(&sandbox_name, &cwd) {
+        eprintln!("devcroft exec: {msg}");
+        return code;
+    }
 
     // No path remapping between host and sandbox (design.md decision 5:
     // MVP is access-restricted, not namespace-isolated) — the real host
@@ -404,6 +412,10 @@ fn cli_shell(args: &[String]) -> i32 {
     };
 
     if !no_up && let Err((msg, code)) = maybe_auto_up(&sandbox_name, &cwd) {
+        eprintln!("devcroft shell: {msg}");
+        return code;
+    }
+    if let Err((msg, code)) = check_attach_if_healthy(&sandbox_name, &cwd) {
         eprintln!("devcroft shell: {msg}");
         return code;
     }
@@ -495,6 +507,10 @@ fn cli_proxy(args: &[String]) -> i32 {
     }
 
     if !no_up && let Err((msg, code)) = maybe_auto_up(&sandbox_name, &cwd) {
+        eprintln!("devcroft proxy: {msg}");
+        return code;
+    }
+    if let Err((msg, code)) = check_attach_if_healthy(&sandbox_name, &cwd) {
         eprintln!("devcroft proxy: {msg}");
         return code;
     }
@@ -971,6 +987,10 @@ fn cli_init(args: &[String]) -> i32 {
     } else {
         println!("devcroft: no .flox/ environment found; run `flox init` before `devcroft up`.");
     }
+    println!(
+        "devcroft: this checkout is untrusted until you run `devcroft trust` \
+         (approval binds this checkout and the exact manifest SHA-256)."
+    );
     match agent {
         Some(_) => init_claude_code_hook(&cwd),
         None => 0,
@@ -1063,6 +1083,8 @@ fn bind_probe_main(args: &[String]) -> i32 {
         local_temp: None,
         filesystem_write_except: Vec::new(),
         filesystem_metadata: Vec::new(),
+        filesystem_mask: Vec::new(),
+        filesystem_readonly_protect: Vec::new(),
         network_block: true,
         network_ports: vec![port],
         network_loopback_any: false,
@@ -3584,6 +3606,34 @@ fn print_status(s: &devcroft::lifecycle::SandboxStatus, provider: &str) {
         Some(backend) => println!("isolation: hardened ({backend})"),
         None => println!("isolation: unknown (no successful `up` yet)"),
     }
+    // `add-manifest-approval`: trust state, recorded/current hash, unapplied keys,
+    // and manifest visibility inside the sandbox.
+    match s.trust_state {
+        Some(devcroft::trust::TrustState::Trusted) => println!("trust: trusted"),
+        Some(devcroft::trust::TrustState::Untrusted) => println!("trust: untrusted"),
+        None if s.isolation.is_some() => println!("trust: unrecorded (legacy generation)"),
+        None => {}
+    }
+    if let Some(rec_hash) = &s.manifest_sha256 {
+        let match_note = match s.manifest_matches_disk {
+            Some(true) => " (matches disk)",
+            Some(false) if s.trust_state == Some(devcroft::trust::TrustState::Trusted) => {
+                " (CHANGED on disk; running sessions are NOT revoked — run `devcroft down && devcroft up` or `devcroft trust && devcroft up --recreate`)"
+            }
+            Some(false) => " (changed on disk)",
+            None => " (current disk file unreadable)",
+        };
+        println!("manifest.sha256: {rec_hash}{match_note}");
+    }
+    if let Some(vis) = &s.manifest_visibility {
+        println!("manifest.visibility: {vis}");
+    }
+    if !s.not_applied.is_empty() {
+        println!("not_applied:");
+        for na in &s.not_applied {
+            println!("  {} ({})", na.key, na.summary);
+        }
+    }
     match (&s.sandbox_identity, &s.isolation) {
         (Some(id), _) => println!("identity: {id}"),
         (None, Some(_)) => println!(
@@ -4512,6 +4562,10 @@ fn cli_ssh(args: &[String]) -> i32 {
         eprintln!("devcroft ssh: {msg}");
         return code;
     }
+    if let Err((msg, code)) = check_attach_if_healthy(&sandbox_name, &cwd) {
+        eprintln!("devcroft ssh: {msg}");
+        return code;
+    }
     let (identity, _) = match devcroft::lifecycle::client_key_paths() {
         Ok(paths) => paths,
         Err(e) => {
@@ -4580,6 +4634,50 @@ fn cli_policy(args: &[String]) -> i32 {
             return 1;
         }
     };
+    // Inside a sandbox, read the recorded effective policy artifact directly —
+    // never open `devcroft.toml`, which is masked/denied inside sandboxes
+    // (`add-manifest-approval` D9, Task 4.4).
+    if let Some(dir) = own_sandbox_dir() {
+        let artifact_path = dir.join("policy.json");
+        let artifact: devcroft::services::PolicyArtifact = match std::fs::read(&artifact_path)
+            .map_err(|e| e.to_string())
+            .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
+        {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!(
+                    "devcroft policy: incomplete: inside sandbox, its policy record {} gave: {e}",
+                    artifact_path.display()
+                );
+                return 1;
+            }
+        };
+        eprintln!(
+            "devcroft policy: from this sandbox's own record, {}",
+            artifact_path.display()
+        );
+        print!("{}", devcroft::policy::render(&artifact.policy));
+        let provider_kind = artifact
+            .provider
+            .as_deref()
+            .and_then(|p| devcroft::provider::ProviderKind::from_name(p).ok());
+        print!(
+            "{}",
+            devcroft::policy::render_provisioning(
+                &artifact
+                    .policy
+                    .for_provisioning(&artifact.policy.provisioning_network_allow),
+                provider_kind,
+            )
+        );
+        if matches!(artifact.provider.as_deref(), Some("mise" | "pixi")) {
+            println!(
+                "\nmaterialization: recorded with the object in the host's store, which this \
+                 sandbox does not show; run `devcroft policy --render` on the host"
+            );
+        }
+        return 0;
+    }
     let (manifest, project_root) =
         match resolve_manifest_strict_with_root(name_arg.as_deref(), &cwd, "policy") {
             Ok(v) => v,
@@ -4700,7 +4798,7 @@ fn render_provisioning_of(
     manifest: &devcroft::config::Manifest,
 ) -> String {
     devcroft::policy::render_provisioning(
-        &compiled.for_provisioning(&manifest.provisioning.network.allow),
+        &compiled.for_provisioning(&compiled.provisioning_network_allow),
         devcroft::provider::ProviderKind::from_name(&manifest.env.provider).ok(),
     )
 }
@@ -4717,7 +4815,16 @@ fn compile_with_provider_grants(
     manifest: &devcroft::config::Manifest,
     project_root: &std::path::Path,
 ) -> (devcroft::policy::CompiledPolicy, Fidelity) {
-    let compiled = devcroft::policy::compile(manifest);
+    let compiled = match devcroft::config::load_verified_at(project_root).and_then(|loaded| {
+        devcroft::trust::admit_read_only(&loaded, devcroft::trust::default_has_own_netns())
+            .map_err(|e| devcroft::config::ConfigError::Parse(e.to_string()))
+    }) {
+        Ok(mut eff) => {
+            eff.manifest.sandbox.name = manifest.sandbox.name.clone();
+            devcroft::policy::compile_effective(&eff)
+        }
+        Err(_) => devcroft::policy::compile(manifest),
+    };
     // Inside this sandbox, the state dir is absent (the mount view never
     // contains it) or denied, so its record cannot be read and "not found"
     // would read as "no sandbox". The sandbox's own copy is what answers.
@@ -5297,6 +5404,12 @@ fn cli_agent_run(args: &[String]) -> i32 {
 
     let (recorded, stripped_runtime_env, agent_shell) = match action {
         devcroft::agent_package::AgentRunAction::UseHealthy { recorded } => {
+            if let Some(meta) = devcroft::lifecycle::read_meta(&paths.meta).ok().flatten()
+                && let Err(msg) = devcroft::trust::check_attach(&target.sandbox_name, &cwd, &meta)
+            {
+                eprintln!("devcroft agent run: config: {msg}");
+                return 2;
+            }
             let (stripped, agent_shell) = devcroft::lifecycle::read_meta(&paths.meta)
                 .ok()
                 .flatten()
@@ -5880,6 +5993,102 @@ fn cli_why(args: &[String]) -> i32 {
             return 1;
         }
     };
+    // Inside a sandbox, answer from the recorded effective policy artifact —
+    // never open `devcroft.toml`, which is masked/denied (`add-manifest-approval` D9).
+    if let Some(dir) = own_sandbox_dir() {
+        let artifact_path = dir.join("policy.json");
+        let artifact: devcroft::services::PolicyArtifact = match std::fs::read(&artifact_path)
+            .map_err(|e| e.to_string())
+            .and_then(|b| serde_json::from_slice(&b).map_err(|e| e.to_string()))
+        {
+            Ok(p) => p,
+            Err(e) => {
+                println!("UNKNOWN");
+                println!(
+                    "inside sandbox, its policy record {} gave: {e}",
+                    artifact_path.display()
+                );
+                return 1;
+            }
+        };
+        if provisioning && env_name.is_some() {
+            eprintln!(
+                "devcroft why: --env answers for sessions only; the activation script starts \
+                 from the same environment"
+            );
+            return 2;
+        }
+        if let Some(host) = host {
+            let (runtime, during) = devcroft::policy::why_host_in_contexts(
+                &artifact.policy,
+                &artifact.policy.provisioning_network_allow,
+                &host,
+            );
+            let (asked, other) = if provisioning {
+                (&during, &runtime)
+            } else {
+                (&runtime, &during)
+            };
+            print_explanation(asked);
+            if asked.allowed != other.allowed {
+                let verdict = if other.allowed { "ALLOWED" } else { "DENIED" };
+                let why = match (provisioning, other.allowed) {
+                    (true, true) => {
+                        "provisioning inherits nothing from [network] allow; if the activation \
+                         script needs it, declare it in [provisioning.network] allow"
+                    }
+                    (true, false) => "sessions never get the provisioning allowlist",
+                    (false, true) => "the provider's activation script only, never a session",
+                    (false, false) => {
+                        "the activation script inherits nothing from [network] allow; if it needs \
+                         this, declare it in [provisioning.network] allow"
+                    }
+                };
+                let context = if provisioning {
+                    "at runtime"
+                } else {
+                    "during provisioning"
+                };
+                println!("{context}: {verdict} ({}); {why}", other.detail);
+            }
+            return 0;
+        }
+        if let (Some(p), Some(op_str)) = (path, op) {
+            let op = match op_str.as_str() {
+                "read" => devcroft::policy::Op::Read,
+                "write" => devcroft::policy::Op::Write,
+                "readwrite" => devcroft::policy::Op::ReadWrite,
+                other => {
+                    eprintln!(
+                        "devcroft why: unknown --op {other:?} (expected read, write, or readwrite)"
+                    );
+                    return 2;
+                }
+            };
+            let explanation = if std::path::Path::new(&p).is_absolute()
+                && let Some(root) = dir.parent().and_then(|d| d.parent())
+            {
+                devcroft::policy::why_resolved(
+                    &artifact.policy,
+                    std::path::Path::new(&p),
+                    root,
+                    artifact.home.as_deref(),
+                    op,
+                )
+            } else {
+                devcroft::policy::why_path(&artifact.policy, &normalize_path_for_policy(&p), op)
+            };
+            print_explanation(&explanation);
+            if provisioning {
+                println!(
+                    "provisioning has the same filesystem as runtime, so this is its answer too"
+                );
+            }
+            return 0;
+        }
+        eprintln!("{USAGE}");
+        return 2;
+    }
     let (manifest, project_root) =
         match resolve_manifest_strict_with_root(name_arg.as_deref(), &cwd, "why") {
             Ok(v) => v,
@@ -5924,7 +6133,7 @@ fn cli_why(args: &[String]) -> i32 {
         // reverse) is the confusion the split creates.
         let (runtime, during) = devcroft::policy::why_host_in_contexts(
             &compiled,
-            &manifest.provisioning.network.allow,
+            &compiled.provisioning_network_allow,
             &host,
         );
         let (asked, other) = if provisioning {
@@ -6434,6 +6643,262 @@ fn up_error_code(e: &devcroft::lifecycle::UpError) -> i32 {
 /// `up` (credentials, brokers, tooling layer), and its error carries the
 /// error contract's exit code rather than a fixed one
 /// (`validate-before-recreate`).
+/// Check attach admission (D8) for an already-healthy sandbox. Refusals go
+/// to `stderr` via the caller only, exit code 2.
+fn check_attach_if_healthy(sandbox_name: &str, cwd: &std::path::Path) -> Result<(), (String, i32)> {
+    let paths = devcroft::lifecycle::StatePaths::new(sandbox_name).map_err(|e| {
+        (
+            format!("resolving state paths for '{sandbox_name}': {e}"),
+            1,
+        )
+    })?;
+    let healthy = matches!(
+        devcroft::lifecycle::health(&paths)
+            .map_err(|e| (format!("checking '{sandbox_name}' health: {e}"), 1))?,
+        devcroft::lifecycle::Health::Healthy(_)
+    );
+    if !healthy {
+        return Ok(());
+    }
+    if let Some(meta) = devcroft::lifecycle::read_meta(&paths.meta)
+        .map_err(|e| (format!("reading metadata for '{sandbox_name}': {e}"), 1))?
+    {
+        devcroft::trust::check_attach(sandbox_name, cwd, &meta)
+            .map_err(|msg| (format!("config: {msg}"), 2))?;
+    }
+    Ok(())
+}
+
+/// `devcroft trust [--sandbox <name>] [--revoke] [--yes] [--sha256 <hex>]`
+/// (`add-manifest-approval` D10).
+fn cli_trust(args: &[String]) -> i32 {
+    use std::io::{IsTerminal, Write};
+    const USAGE: &str = "devcroft trust: usage: devcroft trust [--sandbox <name>] [--revoke] [--yes] [--sha256 <hex>]";
+    if own_sandbox_dir().is_some() {
+        eprintln!(
+            "devcroft trust: config: `trust` is a host command and cannot run inside a sandbox"
+        );
+        return 2;
+    }
+    let mut sandbox_flag: Option<String> = None;
+    let mut revoke = false;
+    let mut yes = false;
+    let mut expected_sha: Option<String> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--help" | "-h" => {
+                println!("{USAGE}");
+                return 0;
+            }
+            "--revoke" => {
+                revoke = true;
+                i += 1;
+            }
+            "--yes" | "-y" => {
+                yes = true;
+                i += 1;
+            }
+            "--sandbox" => {
+                let Some(val) = args.get(i + 1) else {
+                    eprintln!("{USAGE}");
+                    return 2;
+                };
+                sandbox_flag = Some(val.clone());
+                i += 2;
+            }
+            arg if arg.starts_with("--sandbox=") => {
+                sandbox_flag = Some(arg["--sandbox=".len()..].to_string());
+                i += 1;
+            }
+            "--sha256" => {
+                let Some(val) = args.get(i + 1) else {
+                    eprintln!("{USAGE}");
+                    return 2;
+                };
+                expected_sha = Some(val.to_ascii_lowercase());
+                i += 2;
+            }
+            arg if arg.starts_with("--sha256=") => {
+                expected_sha = Some(arg["--sha256=".len()..].to_ascii_lowercase());
+                i += 1;
+            }
+            _ => {
+                eprintln!("{USAGE}");
+                return 2;
+            }
+        }
+    }
+
+    let cwd = match std::env::current_dir() {
+        Ok(d) => d,
+        Err(e) => {
+            eprintln!("devcroft trust: cannot determine current directory: {e}");
+            return 1;
+        }
+    };
+    let project_root = match sandbox_flag.as_deref() {
+        Some(name) => {
+            let Ok(paths) = devcroft::lifecycle::StatePaths::new(name) else {
+                eprintln!("devcroft trust: config: invalid sandbox name {name:?}");
+                return 2;
+            };
+            match devcroft::lifecycle::read_meta(&paths.meta) {
+                Ok(Some(meta)) => std::path::PathBuf::from(meta.project_root),
+                Ok(None) => match devcroft::config::discover(&cwd) {
+                    Ok(p) => p.parent().unwrap_or(&cwd).to_path_buf(),
+                    Err(_) => {
+                        eprintln!(
+                            "devcroft trust: config: sandbox `{name}` not found and no devcroft.toml discovered from {}",
+                            cwd.display()
+                        );
+                        return 2;
+                    }
+                },
+                Err(e) => {
+                    eprintln!("devcroft trust: state: {e}");
+                    return 1;
+                }
+            }
+        }
+        None => match devcroft::config::discover(&cwd) {
+            Ok(p) => p.parent().unwrap_or(&cwd).to_path_buf(),
+            Err(_) => {
+                eprintln!(
+                    "devcroft trust: config: no devcroft.toml found from {}",
+                    cwd.display()
+                );
+                return 2;
+            }
+        },
+    };
+
+    if revoke {
+        match devcroft::trust::revoke(&project_root) {
+            Ok(Some(rec)) => {
+                println!(
+                    "devcroft: revoked approval for {} (was {})",
+                    rec.canonical_root, rec.approved_sha256
+                );
+                return 0;
+            }
+            Ok(None) => {
+                println!(
+                    "devcroft: no approval record exists for {}",
+                    project_root.display()
+                );
+                return 0;
+            }
+            Err(e) => {
+                eprintln!("devcroft trust: state: {e}");
+                return 1;
+            }
+        }
+    }
+
+    let loaded = match devcroft::config::load_verified_at(&project_root) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("devcroft trust: config: {e}");
+            return 2;
+        }
+    };
+    let has_own_netns = devcroft::trust::default_has_own_netns();
+    let grants = devcroft::trust::summarize_grants(&loaded.manifest, has_own_netns);
+    let previous = devcroft::trust::read_record(&project_root).ok().flatten();
+    let diff = devcroft::trust::diff_grants(previous.as_ref(), &grants);
+    let canon_root = project_root
+        .canonicalize()
+        .unwrap_or_else(|_| project_root.clone());
+
+    println!("checkout: {}", canon_root.display());
+    println!("manifest: {}", loaded.path.display());
+    println!("sha256:   {}", loaded.sha256);
+    println!("provider: {}", loaded.manifest.env.provider);
+    if devcroft::trust::is_evaluator_or_dynamic_provider(&loaded.manifest.env.provider) {
+        println!(
+            "note: approving this manifest also lets `{}` evaluate the repository's \
+             definitions on the host during `up`.",
+            loaded.manifest.env.provider
+        );
+    }
+    println!("effective grants:");
+    if grants.is_empty() {
+        println!("  (none beyond workspace, provider, and baseline)");
+    } else {
+        for g in &grants {
+            println!("  {}: {}", g.key, g.summary);
+        }
+    }
+    if let Some(d) = &diff {
+        println!(
+            "previous record: {} ({})",
+            d.previous_state, d.previous_sha256
+        );
+        for g in &d.added {
+            println!("  + {}: {}", g.key, g.summary);
+        }
+        for g in &d.removed {
+            println!("  - {}: {}", g.key, g.summary);
+        }
+    }
+
+    let is_tty = std::io::stdout().is_terminal();
+    if is_tty && !yes {
+        print!("Approve this manifest for this checkout? [y/N] ");
+        let _ = std::io::stdout().flush();
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line).is_err() {
+            eprintln!("devcroft trust: could not read confirmation");
+            return 1;
+        }
+        let ans = line.trim().to_ascii_lowercase();
+        if ans != "y" && ans != "yes" {
+            println!("devcroft: not approved");
+            return 1;
+        }
+    } else {
+        if !yes {
+            eprintln!(
+                "devcroft trust: config: non-interactive approval requires `--yes --sha256 <hex>`"
+            );
+            return 2;
+        }
+        let Some(ref want) = expected_sha else {
+            eprintln!(
+                "devcroft trust: config: non-interactive approval requires `--sha256 <hex>` \
+                 matching the manifest bytes on disk ({})",
+                loaded.sha256
+            );
+            return 2;
+        };
+        if want != &loaded.sha256 {
+            eprintln!(
+                "devcroft trust: config: `--sha256` does not match manifest bytes\n  \
+                 expected: {want}\n    actual: {}",
+                loaded.sha256
+            );
+            return 2;
+        }
+    }
+
+    match devcroft::trust::approve(&loaded, has_own_netns) {
+        Ok((rec, _)) => {
+            println!(
+                "devcroft: approved {} for {} (checkout id written to {})",
+                rec.approved_sha256,
+                rec.canonical_root,
+                devcroft::trust::CHECKOUT_ID_REL
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("devcroft trust: state: {e}");
+            1
+        }
+    }
+}
+
 fn maybe_auto_up(sandbox_name: &str, cwd: &std::path::Path) -> Result<(), (String, i32)> {
     let paths = devcroft::lifecycle::StatePaths::new(sandbox_name).map_err(|e| {
         (
@@ -6447,6 +6912,13 @@ fn maybe_auto_up(sandbox_name: &str, cwd: &std::path::Path) -> Result<(), (Strin
         devcroft::lifecycle::Health::Healthy(_)
     );
     if healthy {
+        // Resolve checkout and enforce attach admission BEFORE returning (D8).
+        if let Some(meta) = devcroft::lifecycle::read_meta(&paths.meta)
+            .map_err(|e| (format!("reading metadata for '{sandbox_name}': {e}"), 1))?
+        {
+            devcroft::trust::check_attach(sandbox_name, cwd, &meta)
+                .map_err(|msg| (format!("config: {msg}"), 2))?;
+        }
         return Ok(());
     }
 

@@ -39,6 +39,9 @@ impl Project {
             ),
         )
         .unwrap();
+        if let Ok(loaded) = devcroft::config::load_verified_at(&self.root) {
+            checked(self.run(&["trust", "--yes", "--sha256", &loaded.sha256]));
+        }
     }
 
     fn run(&self, args: &[&str]) -> Output {

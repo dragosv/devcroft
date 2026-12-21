@@ -542,6 +542,30 @@ pub fn construct_view(
     for path in &runtime.read_only {
         pin_read_only(new_root, path)?;
     }
+    for path in &runtime.readonly_paths {
+        let target = new_root.join(path.strip_prefix("/").unwrap_or(path));
+        if std::fs::symlink_metadata(&target).is_ok() {
+            pin_read_only(new_root, path)?;
+        }
+    }
+    if !runtime.masked_files.is_empty() {
+        let mask_src = new_root.join(".devcroft-mask");
+        if !mask_src.exists() {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::File::create(&mask_src)
+                .map_err(|e| ctx(e, "creating mask file", &mask_src))?;
+            std::fs::set_permissions(&mask_src, std::fs::Permissions::from_mode(0o000))
+                .map_err(|e| ctx(e, "chmod mask file", &mask_src))?;
+        }
+        for path in &runtime.masked_files {
+            let target = new_root.join(path.strip_prefix("/").unwrap_or(path));
+            if std::fs::symlink_metadata(&target).is_ok() {
+                bind_mount(&mask_src, &target, false)
+                    .and_then(|()| remount_readonly(&target, false))
+                    .map_err(|e| ctx(e, "masking file", path))?;
+            }
+        }
+    }
     if let Some(identity) = identity {
         write_identity(new_root, identity)
             .map_err(|e| ctx(e, "writing the sandbox user's identity", new_root))?;

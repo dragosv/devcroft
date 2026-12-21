@@ -64,6 +64,11 @@ fn why_inside_a_real_session_answers_as_the_host_does() {
     )
     .unwrap();
     let sandbox = Sandbox { project };
+    let sha = devcroft::config::load_verified_at(&sandbox.project)
+        .unwrap()
+        .sha256;
+    let trust = devcroft(&sandbox.project, &["trust", "--yes", "--sha256", &sha]);
+    assert!(trust.status.success(), "{trust:?}");
     // A git repository that never ran `init`: `up` now writes into
     // `.devcroft/` for every sandbox, and must not leave the tree dirty
     // (design.md D6, task 3.2).

@@ -207,6 +207,10 @@ mod live_tests {
         fn tier(&self) -> Tier {
             Tier::Closure
         }
+
+        fn untrusted_checkout_policy(&self) -> devcroft::provider::UntrustedProviderPolicy {
+            devcroft::provider::UntrustedProviderPolicy::Allowed
+        }
     }
 
     struct ScratchSandbox {
@@ -264,6 +268,11 @@ mod live_tests {
                 format!("[sandbox]\nname = {name:?}\n"),
             )
             .unwrap();
+            {
+                let loaded = devcroft::config::load_verified_at(&project).unwrap();
+                devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns())
+                    .unwrap();
+            }
 
             Some(Self {
                 base,
@@ -301,6 +310,9 @@ mod live_tests {
         let Some(sbx) = ScratchSandbox::new("d6") else {
             return;
         };
+        // Start untrusted so adding legacy `[filesystem]` while healthy still
+        // attaches and tests D6 implicit name resolution rather than D8 drift refusal.
+        let _ = devcroft::trust::revoke(&sbx.project);
         assert_eq!(
             sbx.up_with(&UpOptions::default(), &sbx.provider()).unwrap(),
             UpOutcome::Started

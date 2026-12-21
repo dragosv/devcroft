@@ -14,7 +14,7 @@ pub use user::{
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// The declarative sandbox manifest (`devcroft.toml`), fully resolved:
 /// every optional field carries its documented default and
@@ -408,6 +408,12 @@ pub enum ConfigError {
     /// An `[agent]` or `[agent.credentials.<recipe>]` section in `devcroft.toml`.
     /// Agent selection and credential commands belong strictly in user config.
     AgentInManifest,
+    /// A symlinked, non-regular, or multiply hard-linked manifest
+    /// (`add-manifest-approval` D1).
+    UnsafeManifest {
+        path: PathBuf,
+        reason: String,
+    },
     /// An error in the user configuration file, which is named, since it is
     /// not the file a reader of the project would look in.
     InUserConfig {
@@ -486,6 +492,9 @@ impl fmt::Display for ConfigError {
                  credential commands belong in ~/.config/{USER_CONFIG_FILE} \
                  (`$XDG_CONFIG_HOME/{USER_CONFIG_FILE}`)"
             ),
+            ConfigError::UnsafeManifest { path, reason } => {
+                write!(f, "unsafe manifest {}: {reason}", path.display())
+            }
             ConfigError::InUserConfig { file, error } => write!(f, "{file}: {error}"),
         }
     }
@@ -511,11 +520,116 @@ impl fmt::Display for Warning {
     }
 }
 
+/// A manifest read, hashed, and parsed from one single open descriptor
+/// (`add-manifest-approval` D1).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoadedManifest {
+    pub manifest: Manifest,
+    pub warnings: Vec<Warning>,
+    /// Lowercase 64-character hex SHA-256 of the exact bytes parsed.
+    pub sha256: String,
+    pub path: PathBuf,
+    pub project_root: PathBuf,
+}
+
+/// Open `path` without following symlinks, verify on the open descriptor that
+/// it is a regular file with link count 1 (for strict manifest loads), read
+/// its bytes once, and return `(utf8_text, sha256_hex)`.
+fn read_manifest_bytes_once(
+    path: &Path,
+    require_single_link: bool,
+) -> Result<(String, String), ConfigError> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|e| {
+            if e.raw_os_error() == Some(libc::ELOOP) {
+                ConfigError::UnsafeManifest {
+                    path: path.to_path_buf(),
+                    reason: "manifest is a symlink (symlinks are refused)".to_string(),
+                }
+            } else {
+                ConfigError::Io(e)
+            }
+        })?;
+    let meta = file.metadata().map_err(ConfigError::Io)?;
+    if !meta.is_file() {
+        return Err(ConfigError::UnsafeManifest {
+            path: path.to_path_buf(),
+            reason: "manifest is not a regular file".to_string(),
+        });
+    }
+    if require_single_link && meta.nlink() != 1 {
+        return Err(ConfigError::UnsafeManifest {
+            path: path.to_path_buf(),
+            reason: format!(
+                "manifest has link count {} (must be 1; hard-linked manifests are refused)",
+                meta.nlink()
+            ),
+        });
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(ConfigError::Io)?;
+    let sha256: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let text = String::from_utf8(bytes)
+        .map_err(|e| ConfigError::Parse(format!("manifest is not valid UTF-8: {e}")))?;
+    Ok((text, sha256))
+}
+
+/// Discover, open with `O_NOFOLLOW`, verify (`nlink == 1`), hash, and parse
+/// the manifest starting from `start` and its ancestors in a single read
+/// (`add-manifest-approval` D1).
+pub fn load_verified(start: &Path) -> Result<LoadedManifest, ConfigError> {
+    let manifest_path = discover(start).map_err(|_| ConfigError::NotFound)?;
+    let project_root = manifest_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
+    let (text, sha256) = read_manifest_bytes_once(&manifest_path, true)?;
+    let (manifest, warnings) = parse(&text)?;
+    Ok(LoadedManifest {
+        manifest,
+        warnings,
+        sha256,
+        path: manifest_path,
+        project_root,
+    })
+}
+
+/// Load, verify (`O_NOFOLLOW`, regular file, `nlink == 1`), hash, and parse
+/// `<project_root>/devcroft.toml` in a single read (`add-manifest-approval` D1).
+pub fn load_verified_at(project_root: &Path) -> Result<LoadedManifest, ConfigError> {
+    let manifest_path = project_root.join(MANIFEST_FILE_NAME);
+    if !manifest_path.exists()
+        && !manifest_path
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_symlink())
+    {
+        return Err(ConfigError::NotFound);
+    }
+    let (text, sha256) = read_manifest_bytes_once(&manifest_path, true)?;
+    let (manifest, warnings) = parse(&text)?;
+    Ok(LoadedManifest {
+        manifest,
+        warnings,
+        sha256,
+        path: manifest_path,
+        project_root: project_root.to_path_buf(),
+    })
+}
+
 /// Discover and load the manifest starting from `start` and its ancestors.
 pub fn load(start: &Path) -> Result<(Manifest, Vec<Warning>), ConfigError> {
-    let manifest_path = discover(start).map_err(|_| ConfigError::NotFound)?;
-    let text = std::fs::read_to_string(&manifest_path).map_err(ConfigError::Io)?;
-    parse(&text)
+    let loaded = load_verified(start)?;
+    Ok((loaded.manifest, loaded.warnings))
 }
 
 /// Discover the manifest from `start` and parse only `[sandbox].name`
@@ -523,7 +637,7 @@ pub fn load(start: &Path) -> Result<(Manifest, Vec<Warning>), ConfigError> {
 /// sandbox still work while `[filesystem]` remains in `devcroft.toml`.
 pub fn load_sandbox_name(start: &Path) -> Result<(String, std::path::PathBuf), ConfigError> {
     let manifest_path = discover(start).map_err(|_| ConfigError::NotFound)?;
-    let text = std::fs::read_to_string(&manifest_path).map_err(ConfigError::Io)?;
+    let (text, _) = read_manifest_bytes_once(&manifest_path, false)?;
     let name = parse_sandbox_name(&text)?;
     let project_root = manifest_path
         .parent()
@@ -1363,5 +1477,63 @@ mod tests {
             .unwrap();
             assert_eq!(m.env.provider, "nix", "alias `{alias}` should normalize");
         }
+    }
+
+    #[test]
+    fn load_verified_single_read_hash_and_unsafe_manifest_refusals() {
+        use sha2::{Digest, Sha256};
+
+        let dir = std::env::temp_dir().join(format!(
+            "devcroft-cfg-verified-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let body = "[sandbox]\nname = \"verified\"\n[env]\nprovider = \"nix\"\n";
+        let manifest = dir.join(MANIFEST_FILE_NAME);
+        std::fs::write(&manifest, body).unwrap();
+        let expected_sha: String = Sha256::digest(body.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+
+        // Valid regular single-link file succeeds with exact SHA-256.
+        let loaded = load_verified(&dir).unwrap();
+        assert_eq!(loaded.sha256, expected_sha);
+        assert_eq!(loaded.manifest.sandbox.name, "verified");
+
+        // Hard-linked manifest (link count 2) is refused naming link count.
+        let hard = dir.join("hardlink.toml");
+        std::fs::hard_link(&manifest, &hard).unwrap();
+        let err = load_verified(&dir).unwrap_err();
+        assert!(matches!(err, ConfigError::UnsafeManifest { .. }), "{err}");
+        let msg = err.to_string();
+        assert!(msg.contains("link count 2"), "{msg}");
+        std::fs::remove_file(&hard).unwrap();
+
+        // Symlinked manifest is refused.
+        let sym_dir = dir.join("sym");
+        std::fs::create_dir_all(&sym_dir).unwrap();
+        std::os::unix::fs::symlink(&manifest, sym_dir.join(MANIFEST_FILE_NAME)).unwrap();
+        let err = load_verified_at(&sym_dir).unwrap_err();
+        assert!(matches!(err, ConfigError::UnsafeManifest { .. }), "{err}");
+        assert!(err.to_string().contains("symlink"), "{err}");
+
+        // Directory named devcroft.toml is refused as not a regular file.
+        let dir_manifest = dir.join("dircase");
+        std::fs::create_dir_all(dir_manifest.join(MANIFEST_FILE_NAME)).unwrap();
+        let err = load_verified_at(&dir_manifest).unwrap_err();
+        assert!(matches!(err, ConfigError::UnsafeManifest { .. }), "{err}");
+        assert!(err.to_string().contains("regular file"), "{err}");
+
+        // Missing manifest returns NotFound.
+        let empty = dir.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        assert!(matches!(
+            load_verified_at(&empty),
+            Err(ConfigError::NotFound)
+        ));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -74,6 +74,18 @@ pub struct SandboxStatus {
     /// The session locale `up` resolved (`add-session-locale` D7); `None`
     /// when it wasn't recorded.
     pub session_locale: Option<crate::locale::SessionLocale>,
+    /// Trust state recorded when the generation started (`add-manifest-approval`).
+    pub trust_state: Option<crate::trust::TrustState>,
+    /// SHA-256 of the manifest bytes recorded for this generation.
+    pub manifest_sha256: Option<String>,
+    /// Current SHA-256 of `devcroft.toml` on disk, if readable.
+    pub current_manifest_sha256: Option<String>,
+    /// Whether the file on disk still matches `manifest_sha256`.
+    pub manifest_matches_disk: Option<bool>,
+    /// Manifest keys not applied because the generation started untrusted.
+    pub not_applied: Vec<crate::trust::NotApplied>,
+    /// Whether `devcroft.toml` is masked or denied inside the sandbox.
+    pub manifest_visibility: Option<String>,
 }
 
 /// What a sandbox's agent said needs a human, from `devcroft agent
@@ -195,6 +207,24 @@ pub fn status_with_provider(
     let runtime_generation = meta.as_ref().and_then(|meta| meta.runtime_generation);
     let sandbox_identity = meta.as_ref().and_then(|meta| meta.sandbox_identity.clone());
     let session_locale = meta.as_ref().and_then(|meta| meta.session_locale.clone());
+    let trust_state = meta.as_ref().and_then(|meta| meta.trust_state);
+    let manifest_sha256 = meta.as_ref().and_then(|meta| meta.manifest_sha256.clone());
+    let current_manifest_sha256 = meta.as_ref().and_then(|meta| {
+        crate::config::load_verified_at(Path::new(&meta.project_root))
+            .ok()
+            .map(|l| l.sha256)
+    });
+    let manifest_matches_disk = manifest_sha256
+        .as_deref()
+        .zip(current_manifest_sha256.as_deref())
+        .map(|(rec, cur)| rec == cur);
+    let not_applied = meta
+        .as_ref()
+        .map(|meta| meta.not_applied.clone())
+        .unwrap_or_default();
+    let manifest_visibility = meta
+        .as_ref()
+        .and_then(|meta| meta.manifest_visibility.clone());
     let runtime_shell = base_runtime.as_ref().is_some_and(|r| {
         r.entries
             .iter()
@@ -218,6 +248,12 @@ pub fn status_with_provider(
         sandbox_identity,
         runtime_shell,
         session_locale,
+        trust_state,
+        manifest_sha256,
+        current_manifest_sha256,
+        manifest_matches_disk,
+        not_applied,
+        manifest_visibility,
     })
 }
 
@@ -496,6 +532,11 @@ mod tests {
                     brew_hosts: Vec::new(),
                     host_shell_grants: Vec::new(),
                     session_locale: None,
+                    trust_state: None,
+                    manifest_sha256: None,
+                    approval_timestamp: None,
+                    not_applied: Vec::new(),
+                    manifest_visibility: None,
                 },
             )
             .unwrap();

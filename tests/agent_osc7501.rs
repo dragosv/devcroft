@@ -445,6 +445,11 @@ min_os = "{min_os}"
             brew_hosts: Vec::new(),
             host_shell_grants: vec![],
             session_locale: None,
+            trust_state: None,
+            manifest_sha256: None,
+            approval_timestamp: None,
+            not_applied: Vec::new(),
+            manifest_visibility: None,
         };
         fs::write(
             state_dir.join("meta.json"),

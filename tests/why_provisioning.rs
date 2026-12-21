@@ -29,7 +29,22 @@ impl Fixture {
              [provisioning.network]\nallow = [\"registry.example\"]\n",
         )
         .unwrap();
-        Fixture { base }
+        let f = Fixture { base };
+        let trust = Command::new(env!("CARGO_BIN_EXE_devcroft"))
+            .current_dir(f.base.join("project"))
+            .env("HOME", f.base.join("home"))
+            .args([
+                "trust",
+                "--yes",
+                "--sha256",
+                &devcroft::config::load_verified_at(&f.base.join("project"))
+                    .unwrap()
+                    .sha256,
+            ])
+            .output()
+            .unwrap();
+        assert!(trust.status.success(), "trust failed: {trust:?}");
+        f
     }
 
     fn why(&self, args: &[&str]) -> (Option<i32>, String) {

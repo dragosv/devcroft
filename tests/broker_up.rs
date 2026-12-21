@@ -139,6 +139,10 @@ fn the_sandbox_holds_the_placeholder_and_nothing_else_holds_the_value() {
     );
     // On disk too, for `policy --render` below to find.
     std::fs::write(project.join("devcroft.toml"), &text).unwrap();
+    {
+        let loaded = devcroft::config::load_verified_at(&project).unwrap();
+        devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
+    }
     let (manifest, _) = parse(&text).unwrap();
     let paths = StatePaths::new(&name).unwrap();
     let _ = std::fs::remove_dir_all(&paths.root);
@@ -274,8 +278,11 @@ fn a_broker_is_refused_rather_than_downgraded() {
     std::fs::create_dir_all(&project).unwrap();
     let name = format!("e2ebrokerrefuse{pid}");
     let refused = |manifest_tail: &str, env: &str| -> String {
-        let (manifest, _) =
-            parse(&format!("[sandbox]\nname = {name:?}\n\n{manifest_tail}")).unwrap();
+        let toml = format!("[sandbox]\nname = {name:?}\n\n{manifest_tail}");
+        std::fs::write(project.join("devcroft.toml"), &toml).unwrap();
+        let loaded = devcroft::config::load_verified_at(&project).unwrap();
+        devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
+        let (manifest, _) = parse(&toml).unwrap();
         let brokers = [broker(env)];
         let opts = UpOptions {
             brokers: &brokers,

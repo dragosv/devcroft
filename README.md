@@ -67,7 +67,8 @@ In an empty directory, with flox:
 ```sh
 flox init
 flox install ripgrep        # flox 1.4+ asks you to log in to FloxHub first
-devcroft init               # writes devcroft.toml
+devcroft init               # writes devcroft.toml (untrusted until approved)
+devcroft trust              # approve this checkout's manifest bytes
 devcroft up
 devcroft exec -- rg --version
 ```

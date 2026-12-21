@@ -115,6 +115,10 @@ CompiledPolicy {
     mach_lookup_deny: [],
     mach_lookup_allow: [],
     signal_mode: "isolated",
+    filesystem_mask: [],
+    filesystem_readonly_protect: [],
+    not_applied: [],
+    provisioning_network_allow: [],
     sandbox_identity: None,
     base_runtime: None,
 }

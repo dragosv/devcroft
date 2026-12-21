@@ -32,6 +32,9 @@ fn project(tag: &str, runtime: &str) -> std::path::PathBuf {
         ),
     )
     .unwrap();
+    let sha = devcroft::config::load_verified_at(&dir).unwrap().sha256;
+    let trust = devcroft(&dir, &["trust", "--yes", "--sha256", &sha]);
+    assert!(trust.status.success(), "{trust:?}");
     dir
 }
 

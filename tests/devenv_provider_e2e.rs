@@ -124,11 +124,17 @@ impl Sandbox {
         )
         .unwrap();
 
-        Some(Sandbox {
+        let s = Sandbox {
             name,
             project_root,
             marker,
-        })
+        };
+        let sha = devcroft::config::load_verified_at(&s.project_root)
+            .unwrap()
+            .sha256;
+        let trust = s.run(&["trust", "--yes", "--sha256", &sha]);
+        assert!(trust.status.success(), "trust failed: {trust:?}");
+        Some(s)
     }
 
     /// A project whose `devenv.nix` body is supplied verbatim, for the
@@ -273,6 +279,9 @@ fn up_fails_at_provider_layer_when_devenv_nix_is_missing() {
         ),
     )
     .unwrap();
+    let sha = devcroft::config::load_verified_at(&dir).unwrap().sha256;
+    let trust = run(&dir, &["trust", "--yes", "--sha256", &sha]);
+    assert!(trust.status.success(), "trust failed: {trust:?}");
 
     let out = run(&dir, &["up"]);
     assert_eq!(out.status.code(), Some(3), "{out:?}");
@@ -787,6 +796,11 @@ fn every_hook_completes_before_the_first_service_starts() {
         format!("{manifest}\n[hooks]\npost_create = \". ./slow-start.sh\"\n"),
     )
     .unwrap();
+    let sha = devcroft::config::load_verified_at(&sandbox.project_root)
+        .unwrap()
+        .sha256;
+    let trust = sandbox.run(&["trust", "--yes", "--sha256", &sha]);
+    assert!(trust.status.success(), "trust failed: {trust:?}");
 
     let out = sandbox.run(&["up"]);
     assert!(out.status.success(), "{out:?}");
@@ -856,6 +870,11 @@ fn a_failed_post_create_runs_again_on_the_next_up() {
         ),
     )
     .unwrap();
+    let sha = devcroft::config::load_verified_at(&sandbox.project_root)
+        .unwrap()
+        .sha256;
+    let trust = sandbox.run(&["trust", "--yes", "--sha256", &sha]);
+    assert!(trust.status.success(), "trust failed: {trust:?}");
     let ran = || {
         std::fs::read_to_string(root.join("post-create-ran"))
             .map(|s| s.lines().count())

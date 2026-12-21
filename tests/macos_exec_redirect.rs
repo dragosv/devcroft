@@ -49,6 +49,9 @@ fn absolute_paths_resolve_as_names_do_and_the_keeper_stays_clean() {
         ),
     )
     .unwrap();
+    let sha = devcroft::config::load_verified_at(&root).unwrap().sha256;
+    let trust = dc(&root, &["trust", "--yes", "--sha256", &sha]);
+    assert!(trust.status.success(), "{}", text(&trust));
     let exe = |f: &str, t: &str| {
         use std::os::unix::fs::PermissionsExt;
         std::fs::write(root.join(f), t).unwrap();
@@ -206,6 +209,9 @@ fn a_minimal_environment_gets_the_runtime_by_absolute_path() {
         format!("[sandbox]\nname = \"{name}\"\n[env]\nprovider = \"flox\"\n"),
     )
     .unwrap();
+    let sha = devcroft::config::load_verified_at(&root).unwrap().sha256;
+    let trust = dc(&root, &["trust", "--yes", "--sha256", &sha]);
+    assert!(trust.status.success(), "{}", text(&trust));
     {
         use std::os::unix::fs::PermissionsExt;
         let py = root.join("e.py");

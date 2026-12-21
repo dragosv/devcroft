@@ -74,10 +74,11 @@ fn failing_up(tag: &str, hook: String) -> Option<(String, String)> {
     std::fs::create_dir_all(&project).unwrap();
     let project = project.canonicalize().unwrap();
     let name = format!("e2eprovattr{tag}{pid}");
-    let (manifest, _) = parse(&format!(
-        "[sandbox]\nname = {name:?}\n\n[network]\ndefault = \"deny\"\n"
-    ))
-    .unwrap();
+    let manifest_toml = format!("[sandbox]\nname = {name:?}\n\n[network]\ndefault = \"deny\"\n");
+    std::fs::write(project.join("devcroft.toml"), &manifest_toml).unwrap();
+    let loaded = devcroft::config::load_verified_at(&project).unwrap();
+    devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
+    let manifest = loaded.manifest;
     let paths = StatePaths::new(&name).unwrap();
     let _ = std::fs::remove_dir_all(&paths.root);
     let _ = std::fs::remove_file(&paths.lifecycle_lock);
@@ -256,7 +257,11 @@ fn a_grant_of_the_daemon_socket_is_refused_before_any_hook_runs() {
         let iter_paths = StatePaths::new(&iter_name).unwrap();
         let _ = std::fs::remove_dir_all(&iter_paths.root);
         let _ = std::fs::remove_file(&iter_paths.lifecycle_lock);
-        let (manifest, _) = parse(&format!("[sandbox]\nname = {iter_name:?}\n")).unwrap();
+        let toml = format!("[sandbox]\nname = {iter_name:?}\n");
+        std::fs::write(project.join("devcroft.toml"), &toml).unwrap();
+        let loaded = devcroft::config::load_verified_at(&project).unwrap();
+        devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
+        let (manifest, _) = parse(&toml).unwrap();
         let marker = project.join("hook-ran");
         let outcome = up_with_provider(
             &manifest,

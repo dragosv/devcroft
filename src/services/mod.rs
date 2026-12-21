@@ -181,6 +181,8 @@ pub struct PolicyArtifact {
     pub policy: crate::policy::CompiledPolicy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub home: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
 }
 
 impl PolicyArtifact {
@@ -189,7 +191,13 @@ impl PolicyArtifact {
         PolicyArtifact {
             policy,
             home: std::env::var_os("HOME").map(PathBuf::from),
+            provider: None,
         }
+    }
+
+    pub fn with_provider(mut self, provider: impl Into<String>) -> Self {
+        self.provider = Some(provider.into());
+        self
     }
 
     pub fn to_json(&self) -> String {

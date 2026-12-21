@@ -49,6 +49,14 @@ pub struct RuntimeView {
     pub read_only: Vec<PathBuf>,
     /// Directories inside those that stay as their grant made them.
     pub writable: Vec<PathBuf>,
+    /// Files masked with a `0000` read-only empty bind (`devcroft.toml`,
+    /// `.devcroft/checkout-id`, `add-manifest-approval` D9).
+    #[serde(default)]
+    pub masked_files: Vec<PathBuf>,
+    /// Existing paths pinned read-only in untrusted checkouts
+    /// (`add-manifest-approval` D11).
+    #[serde(default)]
+    pub readonly_paths: Vec<PathBuf>,
 }
 
 /// Where a view puts each target of `namespace`: `/bin/<name>` and
@@ -105,6 +113,8 @@ impl RuntimeView {
                 .collect(),
             read_only: canonical(&plan.filesystem_write_deny),
             writable: canonical(&plan.filesystem_write_except),
+            masked_files: canonical(&plan.filesystem_mask),
+            readonly_paths: canonical(&plan.filesystem_readonly_protect),
         }
     }
 
@@ -118,6 +128,8 @@ impl RuntimeView {
                 .collect(),
             read_only: self.read_only.iter().map(|p| f(p)).collect(),
             writable: self.writable.iter().map(|p| f(p)).collect(),
+            masked_files: self.masked_files.iter().map(|p| f(p)).collect(),
+            readonly_paths: self.readonly_paths.iter().map(|p| f(p)).collect(),
         }
     }
 }

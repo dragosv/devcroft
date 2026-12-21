@@ -347,7 +347,13 @@ fn services_without_process_compose_fail_at_the_provider_layer() {
     std::fs::write(&manifest_path, manifest).unwrap();
 
     let sandbox_name = format!("e2esvcnopc{}", std::process::id());
-    let (dc_manifest, _) = parse(&format!("[sandbox]\nname = {sandbox_name:?}\n")).unwrap();
+    let dc_toml = format!("[sandbox]\nname = {sandbox_name:?}\n");
+    std::fs::write(project_root.join("devcroft.toml"), &dc_toml).unwrap();
+    {
+        let loaded = devcroft::config::load_verified_at(&project_root).unwrap();
+        devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
+    }
+    let (dc_manifest, _) = parse(&dc_toml).unwrap();
     let paths = StatePaths::new(&sandbox_name).unwrap();
     let _ = std::fs::remove_dir_all(&paths.root);
     let _ = std::fs::remove_file(&paths.lifecycle_lock);
@@ -468,10 +474,13 @@ fn services_declared_for_another_provider_fail_rather_than_being_ignored() {
     }
 
     let sandbox_name = format!("e2esvcwrongprov{}", std::process::id());
-    let (dc_manifest, _) = parse(&format!(
-        "[sandbox]\nname = {sandbox_name:?}\n\n[env]\nprovider = \"nix\"\n"
-    ))
-    .unwrap();
+    let dc_toml = format!("[sandbox]\nname = {sandbox_name:?}\n\n[env]\nprovider = \"nix\"\n");
+    std::fs::write(project_root.join("devcroft.toml"), &dc_toml).unwrap();
+    {
+        let loaded = devcroft::config::load_verified_at(&project_root).unwrap();
+        devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
+    }
+    let (dc_manifest, _) = parse(&dc_toml).unwrap();
     let paths = StatePaths::new(&sandbox_name).unwrap();
     let _ = std::fs::remove_dir_all(&paths.root);
     let _ = std::fs::remove_file(&paths.lifecycle_lock);
@@ -533,7 +542,13 @@ fn skip_hooks_bypasses_the_wrong_provider_service_check() {
     // `provider = "flox"`, so this exercises the skip path without
     // needing a resolvable flake — the check under test is the one in
     // `prepare_services`, which runs for every provider.
-    let (dc_manifest, _) = parse(&format!("[sandbox]\nname = {sandbox_name:?}\n")).unwrap();
+    let dc_toml = format!("[sandbox]\nname = {sandbox_name:?}\n");
+    std::fs::write(project_root.join("devcroft.toml"), &dc_toml).unwrap();
+    {
+        let loaded = devcroft::config::load_verified_at(&project_root).unwrap();
+        devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
+    }
+    let (dc_manifest, _) = parse(&dc_toml).unwrap();
     let paths = StatePaths::new(&sandbox_name).unwrap();
     let _ = std::fs::remove_dir_all(&paths.root);
     let _ = std::fs::remove_file(&paths.lifecycle_lock);

@@ -2,7 +2,7 @@
 
 Each sample is a standalone project with its own `devcroft.toml` and a README
 that says what it demonstrates and how to run it. To try one, change to its
-directory and run `devcroft up`.
+directory, approve its manifest with `devcroft trust`, and run `devcroft up`.
 
 The Rust samples (`flox-clap-sample`, `flox-rustup-sample`,
 `nix-flake-sample` and `devbox-citytime-sample`) each have a `[workspace]`

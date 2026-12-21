@@ -101,6 +101,9 @@ fn project(variant: &str, name: &str) -> Project {
         ),
     )
     .unwrap();
+    let sha = devcroft::config::load_verified_at(&dir).unwrap().sha256;
+    let trust = devcroft(&dir, &["trust", "--yes", "--sha256", &sha]);
+    assert!(trust.status.success(), "trust failed: {}", text(&trust));
     Project(dir)
 }
 
@@ -336,6 +339,11 @@ fn a_write_grant_over_the_artifact_store_is_refused_at_config() {
         ),
     )
     .unwrap();
+    let sha = devcroft::config::load_verified_at(&overlap_root)
+        .unwrap()
+        .sha256;
+    let trust = devcroft(&overlap_root, &["trust", "--yes", "--sha256", &sha]);
+    assert!(trust.status.success(), "trust failed: {}", text(&trust));
     let o = devcroft(&overlap_root, &["up"]);
     assert_eq!(o.status.code(), Some(2), "{}", text(&o));
     assert!(text(&o).contains("config:"), "{}", text(&o));
@@ -368,6 +376,9 @@ fn core_and_registry_tools_materialize_confined() {
     )
     .unwrap();
     let p = Project(dir);
+    let sha = devcroft::config::load_verified_at(&p.0).unwrap().sha256;
+    let trust = devcroft(&p.0, &["trust", "--yes", "--sha256", &sha]);
+    assert!(trust.status.success(), "trust failed: {}", text(&trust));
     up(&p);
     let o = devcroft(&p.0, &["exec", "--", "go", "version"]);
     assert!(text(&o).contains("go1.24.13"), "{}", text(&o));
@@ -434,6 +445,9 @@ fn a_postinstall_runs_confined() {
     )
     .unwrap();
     let p = Project(dir);
+    let sha = devcroft::config::load_verified_at(&p.0).unwrap().sha256;
+    let trust = devcroft(&p.0, &["trust", "--yes", "--sha256", &sha]);
+    assert!(trust.status.success(), "trust failed: {}", text(&trust));
     up(&p);
     assert!(
         !sentinel.exists(),
@@ -483,6 +497,9 @@ fn pin_levels_are_shown_per_tool() {
     )
     .unwrap();
     let p = Project(dir);
+    let sha = devcroft::config::load_verified_at(&p.0).unwrap().sha256;
+    let trust = devcroft(&p.0, &["trust", "--yes", "--sha256", &sha]);
+    assert!(trust.status.success(), "trust failed: {}", text(&trust));
     let o = devcroft(&p.0, &["up"]);
     assert!(o.status.success(), "{}", text(&o));
     assert!(!text(&o).contains("pinned by version only"), "{}", text(&o));
@@ -559,6 +576,9 @@ fn core_node_installs_confined_and_npm_runs() {
     )
     .unwrap();
     let p = Project(dir);
+    let sha = devcroft::config::load_verified_at(&p.0).unwrap().sha256;
+    let trust = devcroft(&p.0, &["trust", "--yes", "--sha256", &sha]);
+    assert!(trust.status.success(), "trust failed: {}", text(&trust));
     up(&p);
     let o = devcroft(&p.0, &["exec", "--", "node", "--version"]);
     assert_eq!(text(&o).trim(), "v24.23.0", "{}", text(&o));
@@ -615,6 +635,9 @@ fn a_brokered_host_is_refused_for_mise_by_name() {
             ),
         )
         .unwrap();
+        let sha = devcroft::config::load_verified_at(&p.0).unwrap().sha256;
+        let trust = run(&p, &["trust", "--yes", "--sha256", &sha]);
+        assert!(trust.status.success(), "trust failed: {trust:?}");
         p
     };
 

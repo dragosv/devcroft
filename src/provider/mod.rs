@@ -571,6 +571,19 @@ libraries, so behavior depends on this host)"
     }
 }
 
+/// Whether a provider may resolve an untrusted checkout (`add-manifest-approval` D12).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UntrustedProviderPolicy {
+    /// Evaluates repository definitions host-side (nix, flox, devbox, devenv).
+    RefuseEvaluator,
+    /// Downloads from repository-chosen URLs (mise).
+    RefuseDynamicUrls,
+    /// May qualify later, but has not passed untrusted sentinel qualification (pixi).
+    RefuseUnqualified,
+    /// Qualified safe (or synthetic test-only fixture).
+    Allowed,
+}
+
 /// What a provider's resolution runs and with what authority
 /// ([`ProviderKind::resolution_reach`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -645,6 +658,20 @@ impl ProviderKind {
             ProviderKind::Swift => "swift",
             ProviderKind::Mise => "mise",
             ProviderKind::Pixi => "pixi",
+        }
+    }
+
+    /// Whether this provider may resolve an untrusted checkout (`add-manifest-approval` D12).
+    pub fn untrusted_checkout_policy(self) -> UntrustedProviderPolicy {
+        match self {
+            ProviderKind::Nix
+            | ProviderKind::Flox
+            | ProviderKind::Devbox
+            | ProviderKind::Devenv => UntrustedProviderPolicy::RefuseEvaluator,
+            ProviderKind::Mise => UntrustedProviderPolicy::RefuseDynamicUrls,
+            ProviderKind::Pixi => UntrustedProviderPolicy::RefuseUnqualified,
+            #[cfg(feature = "research-swift-provider")]
+            ProviderKind::Swift => UntrustedProviderPolicy::RefuseUnqualified,
         }
     }
 
@@ -868,9 +895,72 @@ pub trait ProviderEntry {
     fn macos_sdk_grant(&self, _project_root: &Path) -> Result<Option<String>, ProviderError> {
         Ok(None)
     }
+
+    /// [`Self::macos_sdk_grant`], using the sanitized effective `[env.pixi]`
+    /// selection rather than re-reading raw `devcroft.toml` off disk
+    /// (`add-manifest-approval` D5).
+    fn macos_sdk_grant_effective(
+        &self,
+        project_root: &Path,
+        _effective_pixi: Option<&crate::config::PixiSelection>,
+    ) -> Result<Option<String>, ProviderError> {
+        self.macos_sdk_grant(project_root)
+    }
+
+    /// Whether this provider may resolve an untrusted checkout (`add-manifest-approval` D12).
+    fn untrusted_checkout_policy(&self) -> UntrustedProviderPolicy {
+        UntrustedProviderPolicy::RefuseUnqualified
+    }
+
+    /// Like [`Self::resolve_for_up`], passing the sanitized effective manifest
+    /// so providers never re-read unapplied keys from raw `devcroft.toml`
+    /// (`add-manifest-approval` D5).
+    fn resolve_for_effective_up(
+        &self,
+        project_root: &Path,
+        skip_hooks: bool,
+        sandbox_paths: Option<(&Path, &Path)>,
+        materialization: &Materialization<'_>,
+        _effective_manifest: &crate::config::Manifest,
+    ) -> Result<Resolution, ProviderError> {
+        self.resolve_for_up(project_root, skip_hooks, sandbox_paths, materialization)
+    }
 }
 
 impl ProviderEntry for ProviderKind {
+    fn untrusted_checkout_policy(&self) -> UntrustedProviderPolicy {
+        ProviderKind::untrusted_checkout_policy(*self)
+    }
+
+    fn resolve_for_effective_up(
+        &self,
+        project_root: &Path,
+        skip_hooks: bool,
+        sandbox_paths: Option<(&Path, &Path)>,
+        materialization: &Materialization<'_>,
+        effective_manifest: &crate::config::Manifest,
+    ) -> Result<Resolution, ProviderError> {
+        match self {
+            ProviderKind::Pixi => pixi::resolve_effective(
+                project_root,
+                Some(materialization),
+                effective_manifest.env.pixi.as_ref(),
+            ),
+            _ => self.resolve_for_up(project_root, skip_hooks, sandbox_paths, materialization),
+        }
+    }
+
+    fn macos_sdk_grant_effective(
+        &self,
+        _project_root: &Path,
+        effective_pixi: Option<&crate::config::PixiSelection>,
+    ) -> Result<Option<String>, ProviderError> {
+        match self {
+            ProviderKind::Pixi => pixi::macos_sdk_grant_effective(effective_pixi),
+            _ => Ok(None),
+        }
+    }
+
     fn resolve_for_up(
         &self,
         project_root: &Path,

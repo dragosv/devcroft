@@ -98,7 +98,13 @@ impl Sandbox {
         )
         .unwrap();
 
-        Some(Sandbox { name, project_root })
+        let s = Sandbox { name, project_root };
+        let sha = devcroft::config::load_verified_at(&s.project_root)
+            .unwrap()
+            .sha256;
+        let trust = s.run(&["trust", "--yes", "--sha256", &sha]);
+        assert!(trust.status.success(), "trust failed: {trust:?}");
+        Some(s)
     }
 
     fn run(&self, args: &[&str]) -> std::process::Output {

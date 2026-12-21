@@ -128,6 +128,11 @@ fn stub_meta(project_root: &Path, agent_state: AgentMetaState) -> Meta {
         macos_sdk_grant: None,
         brew_prefix: None,
         brew_hosts: Vec::new(),
+        trust_state: None,
+        manifest_sha256: None,
+        approval_timestamp: None,
+        not_applied: Vec::new(),
+        manifest_visibility: None,
     }
 }
 

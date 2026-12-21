@@ -100,6 +100,10 @@ fn seatbelted_process_procargs2_and_ps_e_measurement() {
         "[sandbox]\nname = {name:?}\n\n[network]\ndefault = \"deny\"\nallow = [\"example.com\"]\n"
     );
     fs::write(project.join("devcroft.toml"), &toml_text).unwrap();
+    {
+        let loaded = devcroft::config::load_verified_at(&project).unwrap();
+        devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
+    }
     let (manifest, _) = parse(&toml_text).unwrap();
     let paths = StatePaths::new(&name).unwrap();
     let _ = fs::remove_dir_all(&paths.root);

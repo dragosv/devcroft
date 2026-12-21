@@ -174,10 +174,25 @@ impl russh_sftp::server::Handler for FsHandler {
         let mut files = Vec::new();
         for entry in entries.by_ref().take(READDIR_BATCH) {
             let entry = entry.map_err(map_io_err)?;
-            let meta = entry.metadata().map_err(map_io_err)?;
+            let attrs = match entry.metadata() {
+                Ok(meta) => (&meta).into(),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::NotFound
+                    ) =>
+                {
+                    // Masked entries (e.g. `devcroft.toml` under macOS Seatbelt
+                    // `deny file-read*`) fail `stat` with `EPERM`; keep the name
+                    // listed with empty attributes rather than failing the whole
+                    // directory listing or leaking metadata.
+                    FileAttributes::default()
+                }
+                Err(e) => return Err(map_io_err(e)),
+            };
             files.push(File::new(
                 entry.file_name().to_string_lossy().into_owned(),
-                (&meta).into(),
+                attrs,
             ));
         }
         if files.is_empty() {

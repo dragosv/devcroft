@@ -104,6 +104,14 @@ fn replacing_host_devcroft_binary_keeps_running_sandbox_pinned() {
     std::fs::copy(env!("CARGO_BIN_EXE_devcroft"), &host_bin).unwrap();
     std::fs::set_permissions(&host_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
 
+    let sha = devcroft::config::load_verified_at(&proj).unwrap().sha256;
+    let trust = run_dc(
+        &host_bin,
+        &home,
+        &proj,
+        &["trust", "--yes", "--sha256", &sha],
+    );
+    assert!(trust.status.success(), "trust failed: {trust:?}");
     let up = run_dc(&host_bin, &home, &proj, &["up"]);
     assert!(
         up.status.success(),
@@ -211,6 +219,9 @@ fn two_sandboxes_share_runtime_object_until_last_is_removed() {
 
     let bin = Path::new(env!("CARGO_BIN_EXE_devcroft"));
     for (proj, label) in [(&proj_a, "A"), (&proj_b, "B")] {
+        let sha = devcroft::config::load_verified_at(proj).unwrap().sha256;
+        let trust = run_dc(bin, &home, proj, &["trust", "--yes", "--sha256", &sha]);
+        assert!(trust.status.success(), "trust {label} failed: {trust:?}");
         let up = run_dc(bin, &home, proj, &["up"]);
         assert!(
             up.status.success(),

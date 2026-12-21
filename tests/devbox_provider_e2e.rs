@@ -104,7 +104,13 @@ impl Sandbox {
         )
         .unwrap();
 
-        Some(Sandbox { name, project_root })
+        let s = Sandbox { name, project_root };
+        let sha = devcroft::config::load_verified_at(&s.project_root)
+            .unwrap()
+            .sha256;
+        let trust = s.run(&["trust", "--yes", "--sha256", &sha]);
+        assert!(trust.status.success(), "trust failed: {trust:?}");
+        Some(s)
     }
 
     fn run(&self, args: &[&str]) -> std::process::Output {
@@ -183,6 +189,11 @@ fn up_fails_at_provider_layer_when_devbox_json_is_missing() {
     )
     .unwrap();
 
+    let sha = devcroft::config::load_verified_at(&project_root)
+        .unwrap()
+        .sha256;
+    let trust = run(&project_root, &["trust", "--yes", "--sha256", &sha]);
+    assert!(trust.status.success(), "trust failed: {trust:?}");
     let out = run(&project_root, &["up"]);
     assert_eq!(out.status.code(), Some(3), "{out:?}");
     let stderr = String::from_utf8_lossy(&out.stderr);

@@ -119,6 +119,11 @@ fn minimal_meta(project_root: &Path, agent_state: AgentMetaState) -> Meta {
         brew_hosts: Vec::new(),
         host_shell_grants: vec![],
         session_locale: None,
+        trust_state: None,
+        manifest_sha256: None,
+        approval_timestamp: None,
+        not_applied: Vec::new(),
+        manifest_visibility: None,
     };
     let _ = &mut dummy;
     dummy
@@ -692,6 +697,10 @@ mod live_run {
         let sbx_name = format!("run31-{}", std::process::id());
         let manifest_toml = format!("[sandbox]\nname = \"{sbx_name}\"\n");
         std::fs::write(project.join("devcroft.toml"), &manifest_toml).unwrap();
+        {
+            let loaded = devcroft::config::load_verified_at(&project).unwrap();
+            devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
+        }
         let (manifest, _) = parse_manifest(&manifest_toml).unwrap();
 
         let recipe_toml = format!(

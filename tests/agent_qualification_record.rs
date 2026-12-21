@@ -271,8 +271,20 @@ fn up_refuses_unqualified_embedded_recipes_and_agent_list_names_reasons() {
         "[sandbox]\nname = \"qual-gate\"\n\n[env]\nprovider = \"nix\"\n\n[network]\ndefault = \"deny\"\n",
     )
     .unwrap();
-
     let exe = env!("CARGO_BIN_EXE_devcroft");
+    let sha = devcroft::config::load_verified_at(&project).unwrap().sha256;
+    let trust_out = std::process::Command::new(exe)
+        .args(["trust", "--yes", "--sha256", &sha])
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", &xdg_cfg)
+        .current_dir(&project)
+        .output()
+        .unwrap();
+    assert!(
+        trust_out.status.success(),
+        "trust stderr: {}",
+        String::from_utf8_lossy(&trust_out.stderr)
+    );
     let list_out = std::process::Command::new(exe)
         .args(["agent", "list"])
         .env("HOME", &home)

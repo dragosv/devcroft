@@ -90,12 +90,19 @@ impl Fixture {
             format!("[sandbox]\nname = {name:?}\n\n[env]\nprovider = \"devenv\"\n"),
         )
         .unwrap();
-        Some(Fixture {
+        let f = Fixture {
             root,
             project,
             layer,
             name,
-        })
+        };
+        {
+            let sha = devcroft::config::load_verified_at(&f.project)
+                .unwrap()
+                .sha256;
+            f.ok(&["trust", "--yes", "--sha256", &sha]);
+        }
+        Some(f)
     }
 
     fn run(&self, args: &[&str]) -> std::process::Output {
@@ -463,6 +470,12 @@ fn a_credential_the_shell_lacks_or_the_project_sets_fails_up() {
         ),
     )
     .unwrap();
+    {
+        let sha = devcroft::config::load_verified_at(&f.project)
+            .unwrap()
+            .sha256;
+        f.ok(&["trust", "--yes", "--sha256", &sha]);
+    }
     let out = f.run_with(CREDENTIAL, Some("x"), &["up"]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(2), "{stderr}");
