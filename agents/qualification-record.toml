@@ -195,7 +195,7 @@ mandatory = true
 declared = "single-endpoint Anthropic Messages broker egress via ANTHROPIC_BASE_URL"
 observed = "single-endpoint Anthropic Messages broker egress via ANTHROPIC_BASE_URL"
 status = "pass"
-note = "Three POST /v1/messages?beta=true SSE turns through the proxy to Level 4 fake-llm (anthropic-messages), each carrying the host key in x-api-key while the sandbox held the placeholder; no violations (2026-12-13). Level 5 live provider API run pending."
+note = "Three POST /v1/messages?beta=true SSE turns through the proxy to Level 4 fake-llm (anthropic-messages), each carrying the host key in x-api-key while the sandbox held the placeholder; no violations (2026-12-13). Re-measured on macOS 27.3 (2026-12-22): without CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC, which the recipe now sets, each claude -p also opened direct CONNECTs to api.anthropic.com that the proxy refused; see the macOS 27.3 row."
 
 [rows.probes.workspace-edit-test]
 mandatory = true
@@ -209,7 +209,77 @@ mandatory = true
 declared = "OSC 7501 carried unchanged between the agent and the terminal"
 observed = "not measured on macOS 15.8.3"
 status = "skipped"
-note = "Measured 2026-12-21 on macOS 27.3, not this row's 15.8.3: through agent run under Seatbelt, against fake-llm, the interactive TUI asked \\e]7501;?, and a terminal that replied as herdr-core does received state=idle, working, done and clear with app=claude-code, unchanged; a silent terminal received only the query, and claude -p emits none. Kept skipped until a macOS 27.3 row measures every probe; that row also needs the live provider run (add-agent-packages 3.5). The interactive first start that failed with ERR_PROXY_TUNNEL is fixed by the recipe's home_json and approve_placeholder (add-claude-agent-recipe 1.4, docs/known-gaps.md)."
+note = "Measured 2026-12-21 on macOS 27.3, not this row's 15.8.3: through agent run under Seatbelt, against fake-llm, the interactive TUI asked \\e]7501;?, and a terminal that replied as herdr-core does received state=idle, working, done and clear with app=claude-code, unchanged; a silent terminal received only the query, and claude -p emits none. The macOS 27.3 row below measures every probe, the live provider run included (2026-12-22). The interactive first start that failed with ERR_PROXY_TUNNEL is fixed by the recipe's home_json and approve_placeholder (add-claude-agent-recipe 1.4, docs/known-gaps.md)."
+
+[[rows]]
+recipe = "claude-code"
+recipe_version = "2.1.332"
+artifact_digest = "sha256:5b8214f8f082f3187420b27b4063b9b4f4d9412cd66ea436d6d1966ad582700f"
+object_digest = "sha256:c5822d48d77cf027e2e96b33f1519f8bdf80b438e386f7cbfbed37a1a73bb933"
+devcroft_version = "0.0.1"
+platform = "macos-arm64"
+launch_path = "agent run"
+auth_mode = "api-key"
+
+[rows.backend]
+kind = "seatbelt"
+version = "macos-27.3"
+
+[rows.probes.artifact-integrity]
+mandatory = true
+declared = "sha256:5b8214f8f082f3187420b27b4063b9b4f4d9412cd66ea436d6d1966ad582700f"
+observed = "sha256:5b8214f8f082f3187420b27b4063b9b4f4d9412cd66ea436d6d1966ad582700f"
+status = "pass"
+note = "agent install into an empty HOME on macOS 27.3 (2026-12-22) downloaded downloads.claude.ai claude-code-releases 2.1.332 darwin-arm64/claude, verified the published SHA-256 and re-signed it ad-hoc; the object's receipt (complete.sha256) equals object_digest, the same bytes the macOS 15.8.3 re-sign produced."
+
+[rows.probes.header-abi]
+mandatory = true
+declared = "arm64 Mach-O dynamic system dylibs only"
+observed = "arm64 Mach-O dynamic system dylibs only"
+status = "pass"
+note = "Thin arm64 Mach-O (minos 13.0, sdk 26.5) linking /usr/lib/{libicucore.A,libresolv.9,libc++.1,libSystem.B}.dylib; re-signed ad-hoc (flags 0x2), no team, identifier com.anthropic.claude-code (otool, codesign -dv, 2026-12-22)."
+
+[rows.probes.readonly-object]
+mandatory = true
+declared = "0o555 immutable object outside workspace"
+observed = "0o555 immutable object outside workspace"
+status = "pass"
+note = "content/ and content/claude are 0o555 under the HOME's devcroft-artifacts/agents store, outside the workspace; agent run invoked it there by absolute path (2026-12-22)."
+
+[rows.probes.path-unchanged]
+mandatory = true
+declared = "sandbox PATH without bin overlay"
+observed = "sandbox PATH without bin overlay"
+status = "pass"
+note = "The PATH the Bash tool printed inside agent run equals devcroft exec's in the same sandbox (the pixi environment, devcroft's shell and runtime) and names no agent object directory (2026-12-22)."
+
+[rows.probes.sandbox-exec]
+mandatory = true
+declared = "starts cleanly under Seatbelt"
+observed = "starts cleanly under Seatbelt"
+status = "pass"
+note = "agent run -- --version printed 2.1.332 (Claude Code) under Seatbelt; in the edit turn a literal /bin/sh -c from the agent ran through the redirect library and printed its output (exec.log, 2026-12-22)."
+
+[rows.probes.broker-route]
+mandatory = true
+declared = "single-endpoint Anthropic Messages broker egress via ANTHROPIC_BASE_URL"
+observed = "single-endpoint Anthropic Messages broker egress via ANTHROPIC_BASE_URL"
+status = "pass"
+note = "Level 5 (2026-12-22): from a fresh project, three claude -p turns reached the live Anthropic API through broker0 (status 200), with no proxy refusal, while the sandbox held the placeholder. Against fake-llm, five turns (claude -p and the TUI) carried the host key in x-api-key and the proxy refused nothing. Without the recipe's CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = \"1\", each claude -p also opened direct CONNECTs to api.anthropic.com, and the TUI one to raw.githubusercontent.com, which the proxy refused."
+
+[rows.probes.workspace-edit-test]
+mandatory = true
+declared = "creates or edits workspace file and runs shell check"
+observed = "creates or edits workspace file and runs shell check"
+status = "pass"
+note = "Level 5 (2026-12-22): with the live API, claude -p --allowedTools Write,Bash created src/hello.txt, which the host read back, and its Bash tool ran the check and printed CHECK-PASSED from the pixi project's bash. Against fake-llm the final turn matched only after CHECK-PASSED."
+
+[rows.probes.osc7501-transport]
+mandatory = true
+declared = "OSC 7501 carried unchanged between the agent and the terminal"
+observed = "OSC 7501 carried unchanged between the agent and the terminal"
+status = "pass"
+note = "Through agent run under Seatbelt, against fake-llm (2026-12-22): the interactive TUI asked \\e]7501;?, and a terminal that replied as herdr-core does received state=blocked:kind=permission for the folder-trust prompt, then idle, working, done and clear with app=claude-code, byte for byte. No API-key prompt appeared (home_json and approve_placeholder). claude -p emits none."
 
 [[rows]]
 recipe = "codex"

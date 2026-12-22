@@ -238,11 +238,14 @@ agents, stopped the rest, and each is fixed:
   `system_data = ["icu"]` and `temp_env = ["CLAUDE_CODE_TMPDIR"]`, which the
   keeper points at the session's `TMPDIR`. Through `agent run` from a user
   copy of it, `claude -p` reached `api.anthropic.com` through the broker on
-  macOS (2026-12-13). Its qualification row (`agents/qualification-record.toml`)
-  passes every probe but `osc7501-transport`, so the embedded recipe is
-  unqualified and `up` refuses it (`add-claude-agent-recipe`). Claude Code
-  reports its state natively ([OSC 7501 status](#osc-7501-status)), but that
-  was measured on macOS 27.3, and the row's other probes on 15.8.3. For the edit probe, `fake-llm` now speaks
+  macOS (2026-12-13). Its macOS 27.3 qualification row
+  (`agents/qualification-record.toml`) passes every probe, the live Anthropic
+  API run included, so `up` accepts the embedded recipe on `macos-arm64` with
+  `api-key` (2026-12-22); the 15.8.3 row stays unqualified on
+  `osc7501-transport`. The recipe sets
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1"`: without it, each
+  `claude -p` also opened direct `CONNECT`s to `api.anthropic.com`, which the
+  proxy refuses for a brokered host. For the edit probe, `fake-llm` now speaks
   Anthropic Messages: through `agent run` from a user copy with the broker
   pointed at it, `claude -p --allowedTools Write,Bash` created
   `src/hello.txt` with its Write tool and checked it with `grep` from its
@@ -398,6 +401,7 @@ Embedded agent recipes are versioned in [agents/recipes/](../agents/recipes/) an
 - `devcroft up` refuses any embedded recipe/version/platform/launch/auth combination whose row in `agents/qualification-record.toml` has missing, `skipped`, `unknown`, `fail`, or `drift` mandatory probes.
 - Current embedded status on `macos-arm64` (`api-key`, `agent run`):
   - `goose 1.63.0`: unmeasured. It was bumped on 2026-12-14 with `scripts/gen-agent-recipes.py --bump`, both artifacts verified against GitHub's asset digests, and it has no row yet, so `up` refuses it. The last measured version, `goose 1.62.0`, was `unqualified`: it passed `artifact-integrity`, `header-abi`, `readonly-object`, `path-unchanged`, `sandbox-exec`, `broker-route` (against Level 4 `fake-llm`), and `workspace-edit-test` (against Level 4 `fake-llm`), while `osc7501-transport` is `skipped` and Level 5 live named-provider qualification + `linux-aarch64` runs are pending.
+  - `claude-code 2.1.332`: `qualified` on macOS 27.3 (2026-12-22). Every probe passes, including `broker-route` and `workspace-edit-test` against the live Anthropic API through the broker, and `osc7501-transport` through `agent run`. The gate matches platform, launch path and auth mode, not the macOS version, so this row admits it on every `macos-arm64` host. The recipe declares only `api-key`; Claude's login state (`add-claude-agent-recipe` 2.3) and `linux-aarch64` aren't qualified.
   - `opencode 2.5.1`: `unqualified` — passes `sandbox-exec` since its recipe declares `system_data = ["icu"]` (Bun's `Intl.Segmenter` reads `/usr/share/icu`). Its openai provider ignores `OPENAI_BASE_URL`, so the recipe sets the provider's `baseURL` through `OPENCODE_CONFIG_CONTENT`. `broker-route` hasn't been re-measured through `agent run`, which can't start on macOS: unless its background service was started first on a fixed port, `opencode` starts a private server with `serve --stdio --port 0`, an ephemeral loopback port a macOS sandbox refuses ([known gap](known-gaps.md#networkloopback--any-is-linux-only)). `broker-route`, `workspace-edit-test` and `osc7501-transport` are `skipped`.
   - `codex 0.177.4` and `crush 1.0.0`: `unqualified`. Measured 2026-12-14 through `agent run` from a user copy with a dummy key: both started re-signed under Seatbelt and sent their model request on `broker0`. Codex's endpoint comes from `endpoint_args` (`-c openai_base_url=…`), and OpenAI's 401 named the host's dummy key, not the placeholder. Codex's Responses WebSocket upgrade is refused and it falls back to HTTPS; its Code Mode is unavailable because the pinned archive has no `codex-code-mode-host`. `workspace-edit-test` is `skipped`: `fake-llm` has no Responses API for Codex, and Crush's run against `fake-llm`'s Anthropic Messages is still to do.
   - `copilot 1.0.125`: `unqualified`. `broker-route` is `fail`: part of its `api.github.com` traffic ignores `COPILOT_API_URL` and is refused as a direct `CONNECT`. It isn't re-signed: as a Node single executable application it aborts once an inserted library loads, so the redirect doesn't reach it ([known gap](known-gaps.md#on-macos-absolute-paths-are-redirected-and-some-programs-lose-the-redirect)).
@@ -453,6 +457,7 @@ from [agents/qualification-record.toml](../agents/qualification-record.toml).
 | opencode | 2.5.1 | `sha256:f24bb` | 0.0.1 | seatbelt macos-15.8.3 | macos-arm64 | `agent run` | `api-key` | unqualified | mandatory probe broker-route has status skipped; mandatory probe workspace-edit-test has status skipped; mandatory probe osc7501-transport has status skipped |
 | fx | 0.0.19 | `sha256:851a5` | 0.0.1 | seatbelt macos-15.8.3 | macos-arm64 | `agent run` | `api-key` | unqualified | mandatory probe broker-route has status fail; mandatory probe workspace-edit-test has status skipped; mandatory probe osc7501-transport has status skipped |
 | claude-code | 2.1.332 | `sha256:5b821` | 0.0.1 | seatbelt macos-15.8.3 | macos-arm64 | `agent run` | `api-key` | unqualified | mandatory probe osc7501-transport has status skipped |
+| claude-code | 2.1.332 | `sha256:5b821` | 0.0.1 | seatbelt macos-27.3 | macos-arm64 | `agent run` | `api-key` | qualified | — |
 | codex | 0.177.4 | `sha256:3e43e` | 0.0.1 | seatbelt macos-15.8.3 | macos-arm64 | `agent run` | `api-key` | unqualified | mandatory probe workspace-edit-test has status skipped; mandatory probe osc7501-transport has status skipped |
 | crush | 1.0.0 | `sha256:02864` | 0.0.1 | seatbelt macos-15.8.3 | macos-arm64 | `agent run` | `api-key` | unqualified | mandatory probe workspace-edit-test has status skipped; mandatory probe osc7501-transport has status skipped |
 | copilot | 1.0.125 | `sha256:9a516` | 0.0.1 | seatbelt macos-15.8.3 | macos-arm64 | `agent run` | `api-key` | unqualified | mandatory probe broker-route has status fail; mandatory probe workspace-edit-test has status skipped; mandatory probe osc7501-transport has status skipped |

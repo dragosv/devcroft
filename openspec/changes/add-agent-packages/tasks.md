@@ -82,3 +82,5 @@
   - the install, upgrade and recovery commands.
 
   Add the `agent:<recipe>` origin to the table in `docs/invariants.md` and to `remove-manifest-filesystem`'s list of filesystem origins (its policy spec), before any rule carries it.
+
+  Progress (2026-12-22, macOS 27.3): `claude-code` 2.1.332 completed the qualifying run. From a fresh pixi project, through `agent run` and the broker, `claude -p` wrote `src/hello.txt` and ran its check with the project's `bash`, first against `fake-llm` and then against the live Anthropic API, and its row in `agents/qualification-record.toml` passes every probe. Still open: the CI run against `fake-llm`, the other recipes, and the documentation listed above.

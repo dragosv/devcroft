@@ -693,8 +693,14 @@ Limits:
   If `.claude.json` is a link, isn't a regular file or isn't valid JSON, `up`
   leaves it alone and prints one warning, and Claude asks its questions
   again.
-- The embedded recipe is still unqualified (`docs/agents.md`), so this
-  applies to a user copy of the recipe until a macOS 27.3 row qualifies it.
+- Seeding the onboarding stops only the first-start check. Every turn, the
+  CLI and the TUI also opened direct `CONNECT`s to `api.anthropic.com`, and
+  the TUI one to `raw.githubusercontent.com`; the proxy refused them, and
+  each turn still finished. The recipe sets
+  `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1"`, after which the proxy
+  refused nothing (measured 2026-12-22, macOS 27.3).
+- The macOS 27.3 row qualifies the embedded recipe (2026-12-22,
+  `docs/agents.md`), so this applies to it as well as to a user copy.
 
 ## `#!/usr/bin/env` on Linux where the closure has no `env` — fixed
 

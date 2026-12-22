@@ -16,6 +16,7 @@ claude-code = "2.1.332"
 interactive = ["claude"]
 
 [launch.env]
+CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1"
 DISABLE_AUTOUPDATER = "1"
 
 [launch.home_json]

@@ -161,8 +161,13 @@ claude-code = "2.1.332"
 interactive = ["claude"]
 
 # The object is read-only and pinned: the CLI must not replace itself.
+# Without the nonessential-traffic switch, each `claude -p` turn also opened
+# direct CONNECTs to api.anthropic.com (and the TUI one to
+# raw.githubusercontent.com), which the proxy refuses; with it, only the
+# broker carries traffic (measured 2026-12-22, macOS 27.3).
 [recipes.launch.env]
 DISABLE_AUTOUPDATER = "1"
+CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1"
 
 # Its first interactive start checks api.anthropic.com with a direct CONNECT,
 # which the proxy refuses for a brokered host, and exits; a recorded
