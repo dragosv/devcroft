@@ -428,6 +428,10 @@ pub struct LoadedRecipe {
     /// `[launch.home_json]`: settings `up` writes into the sandbox `HOME`
     /// where they are absent, keyed `<relative-path>#/<json-pointer>`.
     pub home_json: BTreeMap<String, serde_json::Value>,
+    /// `[launch] args`: literal arguments `agent run` puts after the
+    /// interactive entrypoint, before the broker's `endpoint_args` and the
+    /// user's own.
+    pub launch_args: Vec<String>,
     pub requires: RequiresDecl,
     pub requires_by_platform: BTreeMap<String, RequiresDecl>,
     pub auth: BTreeMap<String, AuthModeDecl>,
@@ -451,6 +455,10 @@ pub struct ResolvedRecipe {
     /// before the field still reads.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub home_json: BTreeMap<String, serde_json::Value>,
+    /// [`LoadedRecipe::launch_args`]. Omitted when empty, so a `Meta` written
+    /// before the field still reads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub launch_args: Vec<String>,
     pub requires: RequiresDecl,
     pub hosts: Vec<String>,
     pub auth_mode: String,
@@ -497,6 +505,8 @@ struct RawLaunch {
     env: BTreeMap<String, String>,
     #[serde(default)]
     home_json: BTreeMap<String, toml::Value>,
+    #[serde(default)]
+    args: Vec<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -1038,6 +1048,23 @@ pub fn parse_recipe(text: &str, source: RecipeSource) -> Result<LoadedRecipe, Ag
         home_json.insert(key, value);
     }
 
+    // Literal arguments: the broker endpoint has its own field, which `agent
+    // run` fills in from the sandbox (`endpoint_args`).
+    if let Some(bad) = raw
+        .launch
+        .args
+        .iter()
+        .find(|a| a.is_empty() || a.contains('\0') || a.contains(ENDPOINT_PLACEHOLDER))
+    {
+        return Err(cfg_err(
+            &source,
+            format!(
+                "launch.args has an empty, NUL-bearing or `{ENDPOINT_PLACEHOLDER}` argument {bad:?}; \
+                 a broker endpoint goes in `auth.<mode>.broker.endpoint_args`"
+            ),
+        ));
+    }
+
     Ok(LoadedRecipe {
         source,
         schema_version: raw.schema_version,
@@ -1055,6 +1082,7 @@ pub fn parse_recipe(text: &str, source: RecipeSource) -> Result<LoadedRecipe, Ag
         },
         launch_env: raw.launch.env,
         home_json,
+        launch_args: raw.launch.args,
         requires,
         requires_by_platform,
         auth,
@@ -1550,6 +1578,7 @@ impl LoadedRecipe {
             reserved_env: self.reserved_env.clone(),
             launch_env: self.launch_env.clone(),
             home_json: self.home_json.clone(),
+            launch_args: self.launch_args.clone(),
             requires: merged_req,
             hosts: self.hosts.clone(),
             auth_mode: mode_name.to_string(),
@@ -1775,6 +1804,10 @@ impl ResolvedRecipe {
                 feed_str(&mut h, key);
                 feed_str(&mut h, &value.to_string());
             }
+        }
+        if !self.launch_args.is_empty() {
+            h.update(b"launch_args");
+            feed_str_slice(&mut h, &self.launch_args);
         }
 
         h.finalize().iter().map(|b| format!("{b:02x}")).collect()

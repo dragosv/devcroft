@@ -5523,7 +5523,8 @@ fn cli_agent_run(args: &[String]) -> i32 {
             return 5;
         }
     };
-    let extra_args: Vec<String> = endpoint_args.into_iter().chain(extra_args).collect();
+    let extra_args =
+        devcroft::agent_package::agent_run_extra_args(&recorded, endpoint_args, extra_args);
     let (cmd, argv) = match devcroft::agent_package::resolve_interactive_argv(
         &content_dir,
         &recorded,

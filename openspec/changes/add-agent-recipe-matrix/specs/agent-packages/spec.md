@@ -55,3 +55,34 @@ refused at layer `config`; a sandbox that records no broker for that
 #### Scenario: A recipe without it
 - **WHEN** a recipe's broker declares no `endpoint_args`
 - **THEN** its `recipe_digest` is the one it had before the field existed
+
+### Requirement: A recipe can pass literal arguments at launch
+A recipe MAY declare `[launch] args`, a list of literal arguments. `agent run`
+SHALL put them after the interactive entrypoint's own arguments, before the
+broker's `endpoint_args` and the user's arguments, in the order declared, so
+an argument the user gives later can override one the recipe sets. The list
+SHALL feed `recipe_digest` only when it is non-empty. An empty argument, an
+argument containing NUL, and an argument containing `{endpoint}` (a broker
+endpoint goes in `endpoint_args`) SHALL be refused at layer `config`. A `Meta`
+recorded before the field SHALL read as declaring none.
+
+#### Scenario: Codex runs with its own sandbox off
+- **WHEN** the `codex` recipe declares
+  `args = ["-c", "sandbox_mode=\"danger-full-access\"", "-c", "analytics.enabled=false"]`
+  and the user runs `agent run codex -- exec "say ok"`
+- **THEN** Codex starts with those arguments, then
+  `-c openai_base_url=http://127.0.0.1:<port>/broker<n>/v1`, then
+  `exec "say ok"`
+
+#### Scenario: The user overrides a recipe argument
+- **WHEN** the user runs `agent run codex -- -c sandbox_mode="read-only" exec "say ok"`
+- **THEN** the user's `-c` comes after the recipe's, and Codex applies the
+  later value
+
+#### Scenario: An endpoint in the wrong field
+- **WHEN** a recipe declares `[launch] args = ["--url={endpoint}"]`
+- **THEN** the recipe is refused at layer `config`, naming `endpoint_args`
+
+#### Scenario: A recipe without it
+- **WHEN** a recipe declares no `[launch] args`, or an empty list
+- **THEN** its `recipe_digest` is the one it had before the field existed

@@ -13,7 +13,10 @@ default_auth = "api-key"
 codex = "0.177.4"
 
 [entrypoints]
-interactive = ["codex-aarch64-apple-darwin"]
+interactive = ["bin/codex"]
+
+[launch]
+args = ["-c", "sandbox_mode=\"danger-full-access\"", "-c", "analytics.enabled=false", "-c", "features.plugins=false"]
 
 [auth.api-key.broker]
 host = "api.openai.com"
@@ -24,10 +27,10 @@ placeholder = "sk-devcroft-{}"
 endpoint_args = ["-c", "openai_base_url={endpoint}/v1"]
 
 [[platforms.macos-arm64.artifacts]]
-url = "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-aarch64-apple-darwin.tar.gz"
-sha256 = "sha256:3e43ec65bf306ff632639c68dda3be8569abae488898e5ac32fd33ddaf0338f1"
+url = "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-package-aarch64-apple-darwin.tar.gz"
+sha256 = "sha256:3bde8796924a26ba7a424aca76c739634bad495517d605b712dbf0a1c565c32c"
 layout = "archive"
 archive_format = "tar.gz"
 arch = "aarch64"
-min_os = "11.0"
+min_os = "14.0"
 macos_signature = "adhoc"

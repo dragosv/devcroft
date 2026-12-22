@@ -17,6 +17,7 @@
 ## 4. Qualification rows
 
 - [ ] 4.1 Write one row per recipe in `agents/qualification-record.toml` per design D7, with `object_digest` for a re-signed artifact, `workspace-edit-test` and `osc7501-transport` `skipped`, and every note dated. Regenerate `docs/agents.md`'s table and check `agent list` and `up`'s refusal for one of them. Progress (2026-12-14): rows for Codex and Crush (with `object_digest`), Copilot and Amp; table regenerated; `agent list` names each reason. Still open: Cursor and Qwen Code.
+- [ ] 4.2 Qualify Codex 0.177.4 on macOS 27.3 (D9): add the Responses API to `fake-llm`, add `[launch] args` (parser, digest, `agent run`, generator), pin the package layout, and measure every probe through `agent run`, then the live OpenAI API through the broker. Progress (2026-12-22): `fake-llm` speaks `openai-responses` (SSE and JSON, `function_call` and `custom_tool_call` items, namespaced `additional_tools`, trailing `configuration_update` skipped), tested; `[launch] args` is implemented and tested; with the package layout and its args, `codex exec` wrote `src/hello.txt` through `apply_patch` in Code Mode and ran the check under Seatbelt against `fake-llm`, the proxy refusing only its WebSocket upgrades on `broker0`. Open: the TUI, which signs in only from `~/.codex/auth.json` (`CODEX_API_KEY` is read by `exec` alone) and so stops at its login screen; `osc7501-transport` (Codex emits none; its TUI queries only OSC 10 and 11); the live run.
 
 ## 5. Documentation and verification
 

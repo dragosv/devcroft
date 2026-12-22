@@ -11,10 +11,11 @@ use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use rustls::pki_types::PrivateKeyDer;
 
 use crate::protocol::{
-    Protocol, format_anthropic_text_json, format_anthropic_text_sse,
+    ParsedModelRequest, Protocol, format_anthropic_text_json, format_anthropic_text_sse,
     format_anthropic_tool_use_json, format_anthropic_tool_use_sse, format_openai_text_json,
     format_openai_text_sse, format_openai_tool_calls_json, format_openai_tool_calls_sse,
-    parse_model_request,
+    format_responses_text_json, format_responses_text_sse, format_responses_tool_calls_json,
+    format_responses_tool_calls_sse, parse_model_request,
 };
 use crate::scenario::{
     ExpectedAuth, RecordedRequest, Rule, RuleResponse, Scenario, Transcript, Violation, match_rule,
@@ -472,7 +473,7 @@ fn process_http(io: &mut impl ReadWrite, state: &SharedState) {
         }
         RuleResponse::Text { .. } | RuleResponse::ToolCalls { .. } => {
             record_entry(state, &req, &parsed, Some(rule.id.clone()), 200, Vec::new());
-            send_model_response(io, state.scenario.protocol, model, rule, parsed.stream);
+            send_model_response(io, state.scenario.protocol, model, rule, &parsed);
         }
     }
 }
@@ -482,18 +483,28 @@ fn send_model_response(
     protocol: Protocol,
     model: &str,
     rule: &Rule,
-    stream: bool,
+    parsed: &ParsedModelRequest,
 ) {
-    let anthropic = protocol == Protocol::AnthropicMessages;
-    if stream {
-        let chunks = match (&rule.response, anthropic) {
-            (RuleResponse::Text { content }, false) => format_openai_text_sse(model, content),
-            (RuleResponse::ToolCalls { calls }, false) => {
+    let tools = parsed.tool_schemas.as_slice();
+    if parsed.stream {
+        let chunks = match (&rule.response, protocol) {
+            (RuleResponse::Text { content }, Protocol::OpenAiChatCompletions) => {
+                format_openai_text_sse(model, content)
+            }
+            (RuleResponse::ToolCalls { calls }, Protocol::OpenAiChatCompletions) => {
                 format_openai_tool_calls_sse(model, calls)
             }
-            (RuleResponse::Text { content }, true) => format_anthropic_text_sse(model, content),
-            (RuleResponse::ToolCalls { calls }, true) => {
+            (RuleResponse::Text { content }, Protocol::AnthropicMessages) => {
+                format_anthropic_text_sse(model, content)
+            }
+            (RuleResponse::ToolCalls { calls }, Protocol::AnthropicMessages) => {
                 format_anthropic_tool_use_sse(model, calls)
+            }
+            (RuleResponse::Text { content }, Protocol::OpenAiResponses) => {
+                format_responses_text_sse(content)
+            }
+            (RuleResponse::ToolCalls { calls }, Protocol::OpenAiResponses) => {
+                format_responses_tool_calls_sse(calls, tools)
             }
             (RuleResponse::RawJson { .. }, _) => unreachable!(),
         };
@@ -516,14 +527,24 @@ fn send_model_response(
             }
         }
     } else {
-        let body = match (&rule.response, anthropic) {
-            (RuleResponse::Text { content }, false) => format_openai_text_json(model, content),
-            (RuleResponse::ToolCalls { calls }, false) => {
+        let body = match (&rule.response, protocol) {
+            (RuleResponse::Text { content }, Protocol::OpenAiChatCompletions) => {
+                format_openai_text_json(model, content)
+            }
+            (RuleResponse::ToolCalls { calls }, Protocol::OpenAiChatCompletions) => {
                 format_openai_tool_calls_json(model, calls)
             }
-            (RuleResponse::Text { content }, true) => format_anthropic_text_json(model, content),
-            (RuleResponse::ToolCalls { calls }, true) => {
+            (RuleResponse::Text { content }, Protocol::AnthropicMessages) => {
+                format_anthropic_text_json(model, content)
+            }
+            (RuleResponse::ToolCalls { calls }, Protocol::AnthropicMessages) => {
                 format_anthropic_tool_use_json(model, calls)
+            }
+            (RuleResponse::Text { content }, Protocol::OpenAiResponses) => {
+                format_responses_text_json(model, content)
+            }
+            (RuleResponse::ToolCalls { calls }, Protocol::OpenAiResponses) => {
+                format_responses_tool_calls_json(model, calls, tools)
             }
             (RuleResponse::RawJson { .. }, _) => unreachable!(),
         };

@@ -227,7 +227,19 @@ default_auth = "api-key"
 codex = "0.177.4"
 
 [recipes.entrypoints]
-interactive = ["codex-aarch64-apple-darwin"]
+interactive = ["bin/codex"]
+
+# Codex runs its commands under its own Seatbelt profile (/usr/bin/sandbox-exec),
+# which can't start inside devcroft's ("Operation not permitted"), so devcroft
+# is the only boundary. Analytics and plugins sent direct CONNECTs to
+# ab.chatgpt.com, api.github.com and chatgpt.com, which the proxy refuses
+# (measured 2026-12-22, macOS 27.3). A user's own `-c` comes later and wins.
+[recipes.launch]
+args = [
+  "-c", 'sandbox_mode="danger-full-access"',
+  "-c", "analytics.enabled=false",
+  "-c", "features.plugins=false",
+]
 
 # Codex 0.177.4 reads its endpoint only from config, not from a variable
 # (measured 2026-12-13): `agent run` passes it as `-c openai_base_url=…`.
@@ -241,13 +253,15 @@ placeholder = "sk-devcroft-{}"
 endpoint_args = ["-c", "openai_base_url={endpoint}/v1"]
 
 # Hardened without allow-dyld-environment-variables (team 2DC432GLL2).
+# The package layout, not the bare binary: its default model works only
+# through Code Mode, which runs bin/codex-code-mode-host beside bin/codex.
 [[recipes.platforms.macos-arm64.artifacts]]
-url = "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-aarch64-apple-darwin.tar.gz"
-sha256 = "sha256:3e43ec65bf306ff632639c68dda3be8569abae488898e5ac32fd33ddaf0338f1"
+url = "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-package-aarch64-apple-darwin.tar.gz"
+sha256 = "sha256:3bde8796924a26ba7a424aca76c739634bad495517d605b712dbf0a1c565c32c"
 layout = "archive"
 archive_format = "tar.gz"
 arch = "aarch64"
-min_os = "11.0"
+min_os = "14.0"
 macos_signature = "adhoc"
 
 [[recipes]]

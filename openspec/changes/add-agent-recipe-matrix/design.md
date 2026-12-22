@@ -147,6 +147,23 @@ Linux-only, so it can't run on `macos-arm64`, and no Linux host is measured
 here. Both are recorded in `docs/decisions.md` with what would change the
 answer.
 
+**D9. Codex runs from its package layout, with its own sandbox off.**
+Measured 2026-12-22 on macOS 27.3 against `fake-llm`'s Responses API:
+Codex 0.177.4's default model offers only Code Mode's `exec`, which runs
+`codex-code-mode-host` from beside the executable; the bare
+`codex-aarch64-apple-darwin.tar.gz` lacks it, so no command could run. The
+same release's `codex-package-aarch64-apple-darwin.tar.gz` (GitHub asset
+digest) carries `bin/codex`, `bin/codex-code-mode-host` and `codex-path/rg`,
+and the recipe pins it. Codex then wraps each command in its own Seatbelt
+profile through `/usr/bin/sandbox-exec`, which can't start inside devcroft's
+("Operation not permitted"), so the recipe sets
+`sandbox_mode="danger-full-access"` and devcroft is the only boundary;
+Codex's approval prompts are unchanged. `analytics.enabled=false` and
+`features.plugins=false` stop its direct `CONNECT`s to `ab.chatgpt.com`,
+`api.github.com` and `chatgpt.com`. These settings travel as `[launch] args`,
+literal arguments before the endpoint and the user's own, because
+`endpoint_args` is for the broker endpoint and Codex reads TOML, not JSON.
+
 ## Risks / Trade-offs
 
 - [A Node-based package carries a fat Mach-O or a native addon the header

@@ -282,6 +282,25 @@ pub fn broker_endpoint_args(
         .collect())
 }
 
+/// The arguments `agent run` puts after the interactive entrypoint: the
+/// recipe's literal `[launch] args`, then its broker `endpoint_args` (from
+/// [`broker_endpoint_args`]), then the user's own, so a flag the user gives
+/// can override a recipe default (`add-agent-recipe-matrix`).
+pub fn agent_run_extra_args(
+    recorded: &RecordedAgent,
+    endpoint_args: Vec<String>,
+    user_args: Vec<String>,
+) -> Vec<String> {
+    recorded
+        .resolved_recipe
+        .launch_args
+        .iter()
+        .cloned()
+        .chain(endpoint_args)
+        .chain(user_args)
+        .collect()
+}
+
 /// Resolves the recorded recipe's interactive `argv` to an absolute executable
 /// path verified to lie inside `content_dir`, appending `extra_args`.
 pub fn resolve_interactive_argv(

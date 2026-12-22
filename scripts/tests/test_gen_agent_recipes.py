@@ -528,6 +528,21 @@ class UnitTests(unittest.TestCase):
         with self.assertRaises(self.mod.BumpError):
             self.mod.same_shape("https://a.example/x/1.0/f", "https://b.example/x/2.0/f", "1.0", "2.0")
 
+    def test_launch_args_keep_their_order(self) -> None:
+        recipe = {
+            "name": "x",
+            "version": "1.0.0",
+            "acp": False,
+            "state_paths": [".x"],
+            "default_auth": "api-key",
+            "entrypoints": {"interactive": ["bin/x"]},
+            "launch": {"args": ["-c", 'sandbox_mode="danger-full-access"', "-c", "a=false"]},
+        }
+        text = self.mod.render_recipe(recipe, {"repository": "o/x", "tag": "v1.0.0", "revision": "r"})
+        parsed = tomllib.loads(text)
+        self.assertEqual(parsed["launch"]["args"], recipe["launch"]["args"])
+        self.assertIn("[launch]\nargs = ", text)
+
 
 if __name__ == "__main__":
     unittest.main()

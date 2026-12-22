@@ -1164,6 +1164,87 @@ fn endpoint_args_are_validated_fed_only_when_declared_and_expanded() {
     assert!(err.to_string().contains("FIXTURE_BASE_URL"), "{err}");
 }
 
+/// `add-agent-recipe-matrix`: `[launch] args` are literal, refused when
+/// empty, NUL-bearing or carrying `{endpoint}`, change the digest only when
+/// declared, and come before the endpoint and the user's arguments.
+#[test]
+fn launch_args_validate_change_the_digest_only_when_declared_and_lead_the_argv() {
+    let base = minimal_valid_recipe_toml();
+    let anchor = "[launch.env]\n";
+    assert_eq!(base.matches(anchor).count(), 1);
+    let with = |args: &str| base.replace(anchor, &format!("[launch]\nargs = {args}\n\n{anchor}"));
+    for bad in [
+        r#"["-c", ""]"#,
+        "[\"a\\u0000b\"]",
+        r#"["--url={endpoint}"]"#,
+    ] {
+        let err = parse_recipe(&with(bad), RecipeSource::Embedded).unwrap_err();
+        assert_eq!(err.layer(), "config", "{bad}: {err}");
+    }
+    let resolve = |toml: &str| {
+        parse_recipe(toml, RecipeSource::Embedded)
+            .unwrap()
+            .resolve("macos-arm64", None)
+            .unwrap()
+    };
+    let plain = resolve(base);
+    let declared = resolve(&with(
+        r#"["-c", "sandbox_mode=\"danger-full-access\"", "-c", "a=false"]"#,
+    ));
+    assert!(plain.launch_args.is_empty());
+    assert_eq!(
+        declared.launch_args,
+        ["-c", "sandbox_mode=\"danger-full-access\"", "-c", "a=false"]
+    );
+    assert_eq!(
+        plain.object_id(),
+        declared.object_id(),
+        "artifacts unchanged"
+    );
+    assert_ne!(plain.recipe_digest(), declared.recipe_digest());
+    assert_eq!(
+        plain.recipe_digest(),
+        resolve(&with("[]")).recipe_digest(),
+        "empty is undeclared"
+    );
+
+    let recorded = crate::lifecycle::RecordedAgent {
+        recipe: declared.name.clone(),
+        requested_version: None,
+        resolved_version: declared.version.clone(),
+        auth_mode: "api-key".into(),
+        source: RecipeSource::Embedded.display_label(),
+        selection_provenance: "[agent]".into(),
+        protocol_version: 1,
+        object_id: declared.object_id(),
+        recipe_digest: declared.recipe_digest(),
+        resolved_recipe: declared,
+    };
+    assert_eq!(
+        super::run::agent_run_extra_args(
+            &recorded,
+            vec!["-c".into(), "url=E".into()],
+            vec!["-c".into(), "a=true".into(), "exec".into()],
+        ),
+        [
+            "-c",
+            "sandbox_mode=\"danger-full-access\"",
+            "-c",
+            "a=false",
+            "-c",
+            "url=E",
+            "-c",
+            "a=true",
+            "exec"
+        ]
+    );
+    // A `Meta` recorded before the field reads with no arguments.
+    let mut json = serde_json::to_value(&recorded.resolved_recipe).unwrap();
+    json.as_object_mut().unwrap().remove("launch_args");
+    let old: super::recipe::ResolvedRecipe = serde_json::from_value(json).unwrap();
+    assert!(old.launch_args.is_empty());
+}
+
 /// `add-claude-agent-recipe` 1.4: `[launch.home_json]` and the broker's
 /// `approve_placeholder` are validated against the recipe's own
 /// `state_paths`, and change the digest only when declared.

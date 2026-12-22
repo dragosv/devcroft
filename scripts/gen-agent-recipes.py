@@ -144,6 +144,12 @@ def render_recipe(recipe: dict[str, object], registry_info: dict[str, object]) -
     lines.append("")
 
     launch = dict(recipe.get("launch", {}))
+    launch_args = list(launch.get("args", []))
+    if launch_args:
+        # Order matters (`agent run` passes them as given), so never sorted.
+        lines.append("[launch]")
+        lines.append(f"args = {fmt_val(launch_args)}")
+        lines.append("")
     launch_env = dict(launch.get("env", {}))
     if launch_env:
         emit_kv_section(lines, "launch.env", launch_env)

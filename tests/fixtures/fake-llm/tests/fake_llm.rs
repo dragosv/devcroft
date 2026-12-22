@@ -468,3 +468,257 @@ fn anthropic_messages_tool_use_sse_and_tool_result_matching() {
         .collect();
     assert_eq!(rules, [Some("write"), Some("after-write")]);
 }
+
+#[test]
+fn openai_responses_function_and_custom_tool_calls_and_output_matching() {
+    let rule = |id: &str, last_role: &str, tool: Option<&str>, out: Option<&str>, response| Rule {
+        id: id.into(),
+        method: None,
+        path_prefix: Some("/v1/responses".into()),
+        match_contains: vec![],
+        match_last_role: Some(last_role.into()),
+        match_last_tool_name: tool.map(Into::into),
+        match_last_tool_output_contains: out.map(Into::into),
+        expected_tools: vec!["exec_command".into()],
+        response,
+        sse_chunk_delay_ms: None,
+        abort_after_chunks: None,
+    };
+    let call = |id: &str, name: &str, arguments| ScriptedToolCall {
+        id: id.into(),
+        name: name.into(),
+        arguments,
+    };
+    let scenario = Scenario {
+        protocol: Protocol::OpenAiResponses,
+        expected_auth: Some(ExpectedAuth {
+            header: "authorization".into(),
+            expected_value: "Bearer sk-synthetic".into(),
+            forbidden_values: vec![],
+        }),
+        forbidden_in_prompt: vec![],
+        rules: vec![
+            rule(
+                "done",
+                "tool",
+                Some("exec_command"),
+                Some("CHECK-PASSED"),
+                RuleResponse::Text {
+                    content: "ALL_DONE".into(),
+                },
+            ),
+            rule(
+                "check",
+                "tool",
+                Some("apply_patch"),
+                None,
+                RuleResponse::ToolCalls {
+                    calls: vec![call(
+                        "call_2",
+                        "exec_command",
+                        serde_json::json!({"cmd": "grep -q hi a.txt && echo CHECK-PASSED"}),
+                    )],
+                },
+            ),
+            rule(
+                "patch",
+                "user",
+                None,
+                None,
+                RuleResponse::ToolCalls {
+                    calls: vec![call(
+                        "call_1",
+                        "apply_patch",
+                        serde_json::json!(
+                            "*** Begin Patch\n*** Add File: a.txt\n+hi\n*** End Patch\n"
+                        ),
+                    )],
+                },
+            ),
+        ],
+    };
+    let handle = spawn_server(ServerConfig {
+        scenario_path: None,
+        scenario,
+        port_file: None,
+        ca_out: None,
+        record_out: None,
+        plain_http: true,
+    })
+    .unwrap();
+    let auth = [("Authorization", "Bearer sk-synthetic")];
+    let tools = r#"[{"type":"function","name":"exec_command","parameters":{"type":"object"}},{"type":"custom","name":"apply_patch","format":{"type":"grammar"}}]"#;
+    let events = |r: &str| -> Vec<serde_json::Value> {
+        r.lines()
+            .filter_map(|l| l.strip_prefix("data: "))
+            .filter_map(|d| serde_json::from_str(d).ok())
+            .collect()
+    };
+
+    // A string `input` is one user prompt; the freeform tool comes back as a
+    // `custom_tool_call` whose `input` is the scripted string.
+    let body1 = format!(r#"{{"model":"gpt-x","stream":true,"tools":{tools},"input":"add a.txt"}}"#);
+    let r1 = plain_post(handle.port, "/v1/responses", &auth, &body1);
+    assert!(r1.starts_with("HTTP/1.1 200 OK"), "{r1}");
+    assert!(r1.contains("text/event-stream"), "{r1}");
+    let ev1 = events(&r1);
+    let kinds: Vec<&str> = ev1.iter().filter_map(|e| e["type"].as_str()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "response.created",
+            "response.output_item.done",
+            "response.completed"
+        ]
+    );
+    assert!(r1.contains("event: response.completed"), "{r1}");
+    assert_eq!(ev1[1]["item"]["type"], "custom_tool_call");
+    assert_eq!(ev1[1]["item"]["call_id"], "call_1");
+    assert!(
+        ev1[1]["item"]["input"]
+            .as_str()
+            .unwrap()
+            .contains("*** Add File: a.txt")
+    );
+    assert_eq!(ev1[2]["response"]["id"], "resp_fakellm");
+
+    // After the patch's output, a `function_call` whose arguments are a JSON string.
+    let body2 = format!(
+        r#"{{"model":"gpt-x","stream":true,"tools":{tools},"input":[{{"type":"message","role":"user","content":[{{"type":"input_text","text":"add a.txt"}}]}},{{"type":"custom_tool_call","call_id":"call_1","name":"apply_patch","input":"..."}},{{"type":"custom_tool_call_output","call_id":"call_1","output":"Success. Updated: A a.txt"}}]}}"#
+    );
+    let ev2 = events(&plain_post(handle.port, "/v1/responses", &auth, &body2));
+    assert_eq!(ev2[1]["item"]["type"], "function_call");
+    assert_eq!(ev2[1]["item"]["name"], "exec_command");
+    let args: serde_json::Value =
+        serde_json::from_str(ev2[1]["item"]["arguments"].as_str().unwrap()).unwrap();
+    assert_eq!(args["cmd"], "grep -q hi a.txt && echo CHECK-PASSED");
+
+    // A structured output's `content` is matched; a non-streamed reply is one
+    // `response` object.
+    let body3 = format!(
+        r#"{{"model":"gpt-x","stream":false,"tools":{tools},"input":[{{"type":"function_call","call_id":"call_2","name":"exec_command","arguments":"{{}}"}},{{"type":"function_call_output","call_id":"call_2","output":{{"content":"CHECK-PASSED\n","success":true}}}}]}}"#
+    );
+    let r3 = plain_post(handle.port, "/v1/responses", &auth, &body3);
+    assert!(r3.starts_with("HTTP/1.1 200 OK"), "{r3}");
+    assert!(r3.contains("\"object\":\"response\""), "{r3}");
+    assert!(r3.contains("\"output_text\""), "{r3}");
+    assert!(r3.contains("ALL_DONE"), "{r3}");
+
+    let transcript = handle.shutdown();
+    assert!(
+        transcript.violations.is_empty(),
+        "{:?}",
+        transcript.violations
+    );
+    let rules: Vec<_> = transcript
+        .requests
+        .iter()
+        .map(|r| r.matched_rule.as_deref())
+        .collect();
+    assert_eq!(rules, [Some("patch"), Some("check"), Some("done")]);
+}
+
+#[test]
+fn openai_responses_namespaced_additional_tools_and_streamed_text() {
+    let rule = |id: &str, last_role: &str, tool: Option<&str>, response| Rule {
+        id: id.into(),
+        method: None,
+        path_prefix: Some("/v1/responses".into()),
+        match_contains: vec![],
+        match_last_role: Some(last_role.into()),
+        match_last_tool_name: tool.map(Into::into),
+        match_last_tool_output_contains: None,
+        expected_tools: vec!["functions.exec".into()],
+        response,
+        sse_chunk_delay_ms: None,
+        abort_after_chunks: None,
+    };
+    let scenario = Scenario {
+        protocol: Protocol::OpenAiResponses,
+        expected_auth: None,
+        forbidden_in_prompt: vec![],
+        rules: vec![
+            rule(
+                "done",
+                "tool",
+                Some("functions.exec"),
+                RuleResponse::Text {
+                    content: "ALL_DONE".into(),
+                },
+            ),
+            rule(
+                "exec",
+                "user",
+                None,
+                RuleResponse::ToolCalls {
+                    calls: vec![ScriptedToolCall {
+                        id: "call_js".into(),
+                        name: "functions.exec".into(),
+                        arguments: serde_json::json!("text(1)"),
+                    }],
+                },
+            ),
+        ],
+    };
+    let handle = spawn_server(ServerConfig {
+        scenario_path: None,
+        scenario,
+        port_file: None,
+        ca_out: None,
+        record_out: None,
+        plain_http: true,
+    })
+    .unwrap();
+    let events = |r: &str| -> Vec<serde_json::Value> {
+        r.lines()
+            .filter_map(|l| l.strip_prefix("data: "))
+            .filter_map(|d| serde_json::from_str(d).ok())
+            .collect()
+    };
+    let tools = r#"{"type":"additional_tools","role":"developer","tools":[{"type":"namespace","name":"functions","tools":[{"type":"custom","name":"exec","format":{"type":"grammar"}},{"type":"function","name":"wait","parameters":{"type":"object"}}]}]}"#;
+
+    // A namespace member comes back with `namespace` and its own `name`.
+    let body1 = format!(
+        r#"{{"model":"gpt-x","stream":true,"input":[{tools},{{"type":"message","role":"user","content":[{{"type":"input_text","text":"go"}}]}},{{"type":"configuration_update","reasoning":{{"effort":"low"}}}}]}}"#
+    );
+    let ev1 = events(&plain_post(handle.port, "/v1/responses", &[], &body1));
+    assert_eq!(ev1[1]["item"]["type"], "custom_tool_call");
+    assert_eq!(ev1[1]["item"]["namespace"], "functions");
+    assert_eq!(ev1[1]["item"]["name"], "exec");
+    assert_eq!(ev1[1]["item"]["input"], "text(1)");
+
+    // Its output is matched by the qualified name; streamed text is announced
+    // by `output_item.added` before its deltas.
+    let body2 = format!(
+        r#"{{"model":"gpt-x","stream":true,"input":[{tools},{{"type":"custom_tool_call","call_id":"call_js","namespace":"functions","name":"exec","input":"text(1)"}},{{"type":"custom_tool_call_output","call_id":"call_js","output":[{{"type":"input_text","text":"1"}}]}},{{"type":"configuration_update","reasoning":{{"effort":"low"}}}}]}}"#
+    );
+    let ev2 = events(&plain_post(handle.port, "/v1/responses", &[], &body2));
+    let kinds: Vec<&str> = ev2.iter().filter_map(|e| e["type"].as_str()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "response.created",
+            "response.output_item.added",
+            "response.output_text.delta",
+            "response.output_text.delta",
+            "response.output_item.done",
+            "response.completed",
+        ]
+    );
+    let text: String = ev2.iter().filter_map(|e| e["delta"].as_str()).collect();
+    assert_eq!(text, "ALL_DONE");
+    assert_eq!(ev2[4]["item"]["content"][0]["text"], "ALL_DONE");
+
+    let transcript = handle.shutdown();
+    assert!(
+        transcript.violations.is_empty(),
+        "{:?}",
+        transcript.violations
+    );
+    let rules: Vec<_> = transcript
+        .requests
+        .iter()
+        .map(|r| r.matched_rule.as_deref())
+        .collect();
+    assert_eq!(rules, [Some("exec"), Some("done")]);
+}
