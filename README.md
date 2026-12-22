@@ -22,8 +22,10 @@ toolchain and your ports. devcroft gives each sandbox:
   All four share one store, so eight sandboxes of a project cost one build.
 - **No host tools.** The shell, utilities and toolchain come from the lock or
   from devcroft itself, never from your machine (see the following section).
-- **A kernel-enforced boundary** (Landlock on Linux, Seatbelt on macOS). Your
-  SSH keys, cloud credentials and the rest of your disk are refused.
+- **A kernel-enforced boundary** (Landlock on Linux, Seatbelt on macOS). On
+  Linux the sandbox only sees the paths you granted; on macOS Seatbelt
+  refuses everything else. Your SSH keys, cloud credentials and the rest of
+  your disk are unreachable.
 - **Its own ports on Linux.** Every branch can bind 5432; outbound traffic goes
   through a domain-filtered proxy.
 - **An SSH endpoint** for VS Code, Cursor, `ssh`, `scp` and `rsync`.
@@ -76,11 +78,15 @@ devcroft exec -- rg --version
 Commands run with the packages from the lock. Basic utilities (`ls`, `cat`,
 `pwd` and the rest of coreutils) and a shell come from devcroft itself when the
 environment doesn't provide them, never from your host. Anything outside the
-project directory is refused:
+project directory is unreachable — it isn't visible on Linux, and Seatbelt
+refuses it on macOS:
 
 ```sh
-devcroft exec -- cat ~/.ssh/known_hosts   # fails with a permission error
+devcroft exec -- cat ~/.ssh/known_hosts   # not found on Linux, permission error on macOS
 ```
+
+Your host shell expands `~` in that command; inside a sandbox, `~` (`$HOME`)
+is the sandbox's own directory under `.devcroft/`.
 
 ## Configure
 
@@ -201,7 +207,7 @@ commands (Linux) and the `agent` commands used inside a sandbox.
 | Platform | Mechanism | Minimum | Notes |
 |---|---|---|---|
 | Linux | Landlock, with user, mount, PID and network namespaces | Kernel 5.13 | On Ubuntu 24.04, set `kernel.apparmor_restrict_unprivileged_userns=0` |
-| macOS | Seatbelt | 10.5 | No per-sandbox ports or process isolation; files, execution and egress are enforced |
+| macOS | Seatbelt | 10.5 | No private filesystem view, per-sandbox ports or process isolation; files, execution and egress are enforced |
 
 ## Status
 
