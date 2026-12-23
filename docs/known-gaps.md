@@ -649,7 +649,7 @@ arm64 with dummy keys, through `agent run`:
 |---|---|
 | Amp 0.0.1797177637-gd129ff | It resolves API paths against `AMP_URL`'s origin and drops `/broker0`: it requests `/api/internal?loadPlugins` on the proxy, no route matches, and the connection is reset (`ECONNRESET`). The proxy logs nothing for it |
 | Copilot CLI 1.0.125 | `COPILOT_API_URL` moves some of its `api.github.com` traffic to `broker0`, and the rest opens a direct `CONNECT api.github.com:443`, which the proxy refuses (`CONNECT bypasses L7 filtering`) |
-| Codex 0.177.4 | Its Responses WebSocket upgrade is refused (`reason=websocket`); it falls back to HTTPS on the broker, which works |
+| Codex 0.177.4 | With `-c openai_base_url=…`, its Responses WebSocket upgrade is refused (`reason=websocket`) and it falls back to HTTPS on the broker, which works. The embedded recipe selects a provider with `supports_websockets = false`, which makes no attempt (measured 2026-12-22) |
 
 Neither Amp nor Copilot reaches its model through the broker, so both
 recipes' `broker-route` probe is `fail` and `up` refuses them

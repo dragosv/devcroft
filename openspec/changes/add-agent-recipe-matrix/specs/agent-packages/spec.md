@@ -46,11 +46,14 @@ refused at layer `config`; a sandbox that records no broker for that
 `endpoint_env` SHALL make `agent run` fail at layer `config`, naming it.
 
 #### Scenario: Codex takes its endpoint as a flag
-- **WHEN** the `codex` recipe declares
-  `endpoint_args = ["-c", "openai_base_url={endpoint}/v1"]` and the user runs
-  `agent run codex -- exec "say ok"`
-- **THEN** Codex starts with `-c openai_base_url=http://127.0.0.1:<port>/broker<n>/v1`
-  before `exec "say ok"`, and its first model request reaches the broker
+- **WHEN** the `codex` recipe declares `endpoint_args` that select a custom
+  provider, including
+  `"-c", "model_providers.devcroft-broker.base_url=\"{endpoint}/v1\""`, and
+  the user runs `agent run codex -- exec "say ok"`
+- **THEN** Codex starts with
+  `-c model_providers.devcroft-broker.base_url="http://127.0.0.1:<port>/broker<n>/v1"`
+  among those arguments, before `exec "say ok"`, and its first model request
+  reaches the broker
 
 #### Scenario: A recipe without it
 - **WHEN** a recipe's broker declares no `endpoint_args`
@@ -70,8 +73,8 @@ recorded before the field SHALL read as declaring none.
 - **WHEN** the `codex` recipe declares
   `args = ["-c", "sandbox_mode=\"danger-full-access\"", "-c", "analytics.enabled=false"]`
   and the user runs `agent run codex -- exec "say ok"`
-- **THEN** Codex starts with those arguments, then
-  `-c openai_base_url=http://127.0.0.1:<port>/broker<n>/v1`, then
+- **THEN** Codex starts with those arguments, then the broker's
+  `endpoint_args` with the broker URL in place of `{endpoint}`, then
   `exec "say ok"`
 
 #### Scenario: The user overrides a recipe argument

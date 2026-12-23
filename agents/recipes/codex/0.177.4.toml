@@ -16,7 +16,7 @@ codex = "0.177.4"
 interactive = ["bin/codex"]
 
 [launch]
-args = ["-c", "sandbox_mode=\"danger-full-access\"", "-c", "analytics.enabled=false", "-c", "features.plugins=false"]
+args = ["-c", "sandbox_mode=\"danger-full-access\"", "-c", "analytics.enabled=false", "-c", "features.plugins=false", "-c", "check_for_update_on_startup=false"]
 
 [auth.api-key.broker]
 host = "api.openai.com"
@@ -24,7 +24,7 @@ header = "authorization"
 env = "CODEX_API_KEY"
 endpoint_env = "OPENAI_BASE_URL"
 placeholder = "sk-devcroft-{}"
-endpoint_args = ["-c", "openai_base_url={endpoint}/v1"]
+endpoint_args = ["-c", "model_provider=\"devcroft-broker\"", "-c", "model_providers.devcroft-broker.name=\"OpenAI through the devcroft broker\"", "-c", "model_providers.devcroft-broker.base_url=\"{endpoint}/v1\"", "-c", "model_providers.devcroft-broker.env_key=\"CODEX_API_KEY\"", "-c", "model_providers.devcroft-broker.wire_api=\"responses\"", "-c", "model_providers.devcroft-broker.supports_websockets=false"]
 
 [[platforms.macos-arm64.artifacts]]
 url = "https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-package-aarch64-apple-darwin.tar.gz"

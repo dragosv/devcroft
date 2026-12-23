@@ -71,7 +71,7 @@ logged each request and answered `401`.
 | Agent | Moved by | First request it sent | Key travels in |
 |---|---|---|---|
 | Claude Code | `ANTHROPIC_BASE_URL` | `POST /v1/messages?beta=true` | `x-api-key` |
-| Codex | config `openai_base_url` (`-c openai_base_url=…`); **not** `OPENAI_BASE_URL` | `GET /v1/responses` (WebSocket upgrade), then `POST /v1/responses` | `Authorization: Bearer` |
+| Codex | config `openai_base_url` (`-c openai_base_url=…`) or a custom provider's `base_url`; **not** `OPENAI_BASE_URL` | `GET /v1/responses` (WebSocket upgrade), then `POST /v1/responses` | `Authorization: Bearer` |
 | Antigravity | `GOOGLE_GEMINI_BASE_URL` | `POST /v1beta/models/…:streamGenerateContent` | `X-Goog-Api-Key` |
 | OpenCode | `OPENAI_BASE_URL` (for its OpenAI provider) | `POST /v1/responses` | `Authorization: Bearer` |
 | Copilot CLI | `COPILOT_API_URL` | `POST /mcp/readonly`, `GET /models` | `Authorization: Bearer` |
@@ -182,7 +182,14 @@ Per agent:
 - **Codex** takes its endpoint from config, not a variable, so pick any free
   name for `endpoint_env` and pass it as a flag:
   `codex -c openai_base_url="$CODEX_BASE_URL" exec …`. Its WebSocket attempt
-  is refused and it falls back to `POST`, which a route serves.
+  is refused and it falls back to `POST`, which a route serves. That's
+  enough for `codex exec`, which reads `CODEX_API_KEY`. The interactive TUI
+  doesn't read that variable for the built-in `openai` provider: it opens a
+  sign-in screen instead. The embedded recipe therefore selects a custom
+  provider with `base_url` set to the broker, `env_key = "CODEX_API_KEY"`,
+  `wire_api = "responses"` and `supports_websockets = false`. The TUI then
+  starts without a sign-in, and no WebSocket attempt is made (measured
+  2026-12-22, macOS 27.3).
 - **Copilot** rejects a classic `ghp_` token locally, so give it
   `placeholder = "github_pat_{}"`. Which upstream `COPILOT_API_URL` replaces
   is not settled. Copilot reaches both `api.github.com` and
@@ -403,7 +410,8 @@ Embedded agent recipes are versioned in [agents/recipes/](../agents/recipes/) an
   - `goose 1.63.0`: unmeasured. It was bumped on 2026-12-14 with `scripts/gen-agent-recipes.py --bump`, both artifacts verified against GitHub's asset digests, and it has no row yet, so `up` refuses it. The last measured version, `goose 1.62.0`, was `unqualified`: it passed `artifact-integrity`, `header-abi`, `readonly-object`, `path-unchanged`, `sandbox-exec`, `broker-route` (against Level 4 `fake-llm`), and `workspace-edit-test` (against Level 4 `fake-llm`), while `osc7501-transport` is `skipped` and Level 5 live named-provider qualification + `linux-aarch64` runs are pending.
   - `claude-code 2.1.332`: `qualified` on macOS 27.3 (2026-12-22). Every probe passes, including `broker-route` and `workspace-edit-test` against the live Anthropic API through the broker, and `osc7501-transport` through `agent run`. The gate matches platform, launch path and auth mode, not the macOS version, so this row admits it on every `macos-arm64` host. The recipe declares only `api-key`; Claude's login state (`add-claude-agent-recipe` 2.3) and `linux-aarch64` aren't qualified.
   - `opencode 2.5.1`: `unqualified` — passes `sandbox-exec` since its recipe declares `system_data = ["icu"]` (Bun's `Intl.Segmenter` reads `/usr/share/icu`). Its openai provider ignores `OPENAI_BASE_URL`, so the recipe sets the provider's `baseURL` through `OPENCODE_CONFIG_CONTENT`. `broker-route` hasn't been re-measured through `agent run`, which can't start on macOS: unless its background service was started first on a fixed port, `opencode` starts a private server with `serve --stdio --port 0`, an ephemeral loopback port a macOS sandbox refuses ([known gap](known-gaps.md#networkloopback--any-is-linux-only)). `broker-route`, `workspace-edit-test` and `osc7501-transport` are `skipped`.
-  - `codex 0.177.4` and `crush 1.0.0`: `unqualified`. Measured 2026-12-14 through `agent run` from a user copy with a dummy key: both started re-signed under Seatbelt and sent their model request on `broker0`. Codex's endpoint comes from `endpoint_args` (`-c openai_base_url=…`), and OpenAI's 401 named the host's dummy key, not the placeholder. Codex's Responses WebSocket upgrade is refused and it falls back to HTTPS; its Code Mode is unavailable because the pinned archive has no `codex-code-mode-host`. `workspace-edit-test` is `skipped`: `fake-llm` has no Responses API for Codex, and Crush's run against `fake-llm`'s Anthropic Messages is still to do.
+  - `codex 0.177.4`: `unqualified`. Its 15.8.3 row (2026-12-14) measured the bare binary, whose Code Mode had no `codex-code-mode-host`; that row's artifact is no longer the recipe's. The recipe now installs the release's package layout (`codex-package-aarch64-apple-darwin.tar.gz`), and `[launch] args` turn off Codex's own sandbox, its analytics, its plugins and its update check. Measured 2026-12-22 on macOS 27.3 through `agent run` against `fake-llm`'s Responses protocol: `codex exec` and a TUI turn each wrote a file through `apply_patch` in Code Mode, and the host saw it. Every request reached `broker0` carrying the host's key, while the sandbox held the placeholder and no `auth.json`. The TUI started without a sign-in because the recipe selects a provider that reads `CODEX_API_KEY` (above). The only refusal was the TUI's announcement-tip fetch from `raw.githubusercontent.com`, which Codex makes at every start and needs no answer. There's no 27.3 row yet: the live OpenAI run is still to do.
+  - `crush 1.0.0`: `unqualified`. Measured 2026-12-14 through `agent run` from a user copy with a dummy key: it started re-signed under Seatbelt and sent its model request on `broker0`. `workspace-edit-test` is `skipped`: Crush's run against `fake-llm`'s Anthropic Messages is still to do.
   - `copilot 1.0.125`: `unqualified`. `broker-route` is `fail`: part of its `api.github.com` traffic ignores `COPILOT_API_URL` and is refused as a direct `CONNECT`. It isn't re-signed: as a Node single executable application it aborts once an inserted library loads, so the redirect doesn't reach it ([known gap](known-gaps.md#on-macos-absolute-paths-are-redirected-and-some-programs-lose-the-redirect)).
   - `amp 0.0.1797177637-gd129ff`: `unqualified`. `broker-route` is `fail`: Amp drops `AMP_URL`'s `/broker0` path, so no request reaches the broker ([known gap](known-gaps.md#some-agents-cant-be-brokered-through-a-path-prefixed-endpoint)).
   - `fx 0.0.19` (comparator row): `unqualified` — fails `broker-route` because it bypasses `FX_GATEWAY_BASE_URL` with direct `CONNECT ai-gateway.vercel.sh:443`.
@@ -416,6 +424,7 @@ Embedded agent recipes are versioned in [agents/recipes/](../agents/recipes/) an
   - With a terminal that never replies, the terminal received only the query, and the turn still completed (`OSC-05`).
   - `claude -p` emits no OSC 7501.
   - Not measured: how `hc ls` shows these states, and Linux.
+- `codex 0.177.4` emits OSC 7501 natively in its TUI, without querying first: it reports whenever its stdout is a terminal that isn't an old VTE. Measured 2026-12-22 on macOS 27.3 arm64, through `agent run` under Seatbelt against `fake-llm`, with a scripted terminal that answered nothing: the terminal received `state=idle:app=codex`, then `working` and `done` around a turn that edited a file, `idle` again, and `state=clear` at exit, each unchanged. Not measured: `codex exec`, `hc ls`, and Linux.
 - Not measured with any other packaged agent. Earlier versions of this page said `osc7501_native = false` for `goose 1.62.0` and `opencode 2.5.1`, but no run backed it: opencode didn't start under Seatbelt then, and goose's row recorded the probe as `skipped`.
 - Transport cases `T01`–`T10` and `T12` pass across `devcroft shell`, `ssh`, and `devcroft agent run` (tested via `tests/osc7501_transport.rs` and `tests/agent_osc7501.rs`). On Linux aarch64 (2026-12-11, Landlock ABI 10), `agent_osc7501` passed 7 of 7 and `osc7501_transport` 10 of 10, with nothing skipped.
 - Per `OSC-05`, devcroft forwards OSC 7501 frames unchanged and never fabricates a query reply, identity, or state on behalf of a silent or exiting packaged agent.

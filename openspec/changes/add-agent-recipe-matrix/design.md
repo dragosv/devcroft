@@ -163,6 +163,26 @@ Codex's approval prompts are unchanged. `analytics.enabled=false` and
 `api.github.com` and `chatgpt.com`. These settings travel as `[launch] args`,
 literal arguments before the endpoint and the user's own, because
 `endpoint_args` is for the broker endpoint and Codex reads TOML, not JSON.
+`check_for_update_on_startup=false` stops the TUI's `api.github.com` check.
+
+**D10. Codex's TUI reads the placeholder through a custom provider.**
+`CODEX_API_KEY` reaches only `codex exec`. The TUI, with the built-in
+`openai` provider, loads its key from `$CODEX_HOME/auth.json` and otherwise
+opens a sign-in screen (measured 2026-12-22). A provider whose
+`requires_openai_auth` is false (the default for a custom one) skips that
+screen and reads the variable its `env_key` names. So the broker's
+`endpoint_args` select `model_provider="devcroft-broker"` and define it:
+`base_url` the broker plus `/v1`, `env_key = "CODEX_API_KEY"`,
+`wire_api = "responses"`, `supports_websockets = false`. That's data in the
+recipe, not a new mechanism. Rejected: having `up` write `auth.json` with
+the placeholder, which needs a new recipe field that writes a credential
+file into `HOME` at every `up` and gives the same result. Measured with it
+against `fake-llm`: both `exec` and the TUI ran a turn with the default
+model and requested only `POST /v1/responses`, and no WebSocket attempt was
+made. Cost: any `-c` makes Codex run its app server embedded rather than
+shared, and the TUI says so in one warning at every start. Not measured:
+whether features keyed to the `openai` provider (ChatGPT account features,
+the remote model catalog) are missed with an API key.
 
 ## Risks / Trade-offs
 
