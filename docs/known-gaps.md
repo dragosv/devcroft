@@ -901,6 +901,12 @@ The consequence: Antigravity does not run in a devcroft sandbox on macOS;
 the macOS run of the agent matrix refuses it at `up` (measured 2026-12-06 and
 2026-12-13, [agents.md](agents.md#macos)). What would change that is a flag in
 `agy` that fixes its language server's ports. None exists in 1.4.1 or 1.5.6.
+agy 1.6.3 (measured 2026-12-23 on macOS 27.3, through `agent run` from a user
+recipe pinning its GitHub release) still listens on `127.0.0.1:0`: Seatbelt
+refuses the bind (`listen tcp 127.0.0.1:0: bind: operation not permitted`),
+and the binary has no flag or setting for that port. Declaring a port in
+`network.ports` wouldn't help: as with opencode below, the bind would succeed
+and the connect to the ephemeral port would be refused.
 
 opencode 2.5.1 hits the same limit on macOS (measured 2026-12-12). When its
 background service isn't running, `opencode run` and its interface start a
@@ -1001,8 +1007,13 @@ baseline now grants metadata on the `/etc` link alone
 attributes. `/tmp` and `/var` already resolve. What remains:
 
 - **A file that exists stays `EPERM`.** `/etc/hosts` exists on every Mac,
-  and `cat`, `stat` and `ls /etc` are refused. No agent in the matrix probed
-  one.
+  and `cat`, `stat` and `ls /etc` are refused. One agent depends on it:
+  agy 1.6.3, a Go binary, failed to resolve `localhost` for its language
+  server (`listen tcp: lookup localhost: no such host`), because the system
+  resolver can read neither `/etc/hosts` nor reach `mDNSResponder` (measured
+  2026-12-23). With `GODEBUG=netdns=go`, Go's own resolver answers
+  `localhost` without the file, and agy reached its next limit, the
+  ephemeral port ([above](#networkloopback--any-is-linux-only)).
 - **`/home` stays unresolvable.** It's a link to `/System/Volumes/Data/home`,
   and nothing grants its metadata, so every `/home/...` path fails with
   `EPERM`. No measured agent used it.

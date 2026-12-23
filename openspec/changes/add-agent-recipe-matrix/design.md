@@ -145,7 +145,10 @@ release; a recipe would need a Python runtime plus a resolved set of wheels,
 a new artifact shape. Antigravity needs `network.loopback = "any"`, which is
 Linux-only, so it can't run on `macos-arm64`, and no Linux host is measured
 here. Both are recorded in `docs/decisions.md` with what would change the
-answer.
+answer. Re-measured 2026-12-23 with agy 1.6.3, now published on GitHub with
+asset digests: on macOS its language server's bind on `127.0.0.1:0` is still
+refused, with no flag for the port, so the deferral stands until a Linux
+host is measured.
 
 **D9. Codex runs from its package layout, with its own sandbox off.**
 Measured 2026-12-22 on macOS 27.3 against `fake-llm`'s Responses API:

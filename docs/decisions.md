@@ -1972,6 +1972,16 @@ a pinned interpreter plus a lockfile of hashed wheels exists; and for
 Antigravity, when a Linux host is measured, or macOS gets a loopback mode
 it can use.
 
+**Re-measured 2026-12-23 with agy 1.6.3:** the artifact half has changed.
+`google-antigravity/antigravity-cli` publishes each release on GitHub with an
+asset digest for each platform; the macOS arm64 archive holds one thin arm64
+binary signed Developer ID with the hardened runtime and no entitlements, so
+a recipe would re-sign it ad-hoc. The platform half hasn't changed: through
+`agent run` from a user recipe on macOS 27.3, its language server's bind on
+`127.0.0.1:0` was refused, and it has no flag or setting for the port
+([known gap](known-gaps.md#networkloopback--any-is-linux-only)). It also
+needs `GODEBUG=netdns=go` to resolve `localhost` there.
+
 ---
 
 ### Rejected: an FSKit file system in place of the macOS exec redirect

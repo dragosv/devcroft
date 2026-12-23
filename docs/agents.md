@@ -52,8 +52,10 @@ to them, so it needs `network.loopback = "any"`: any port on the sandbox's
 *own* loopback, inside its route-less namespace (`allow-loopback-ephemeral-ports`).
 macOS refuses that key, since its sandboxes share the host's loopback, so
 `agy` does not run in a devcroft sandbox there. A flag for the language
-server's ports would make the key unnecessary; none exists in agy 1.4.1 or
-1.5.6. It replaced Gemini CLI in this matrix on 2026-11-14.
+server's ports would make the key unnecessary; none exists in agy 1.4.1,
+1.5.6 or 1.6.3 (measured 2026-12-23 through `agent run`, where the bind on
+`127.0.0.1:0` was refused). It replaced Gemini CLI in this matrix on
+2026-11-14.
 
 ## Whose endpoint can be moved
 
