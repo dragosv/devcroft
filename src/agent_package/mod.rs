@@ -4,6 +4,7 @@
 //! task group 2).
 
 pub mod abi;
+pub mod acp;
 pub mod auth_state;
 pub mod catalog;
 pub mod credential_cmd;
@@ -23,6 +24,10 @@ use std::fmt;
 
 pub use abi::{
     HostPlatform, check_host_compatibility, verify_agent_executable_grants, verify_object_headers,
+};
+pub use acp::{
+    ACP_EDITORS, ACP_EOF_GRACE, AcpAttach, check_acp_recipe, plan_agent_acp, resolve_acp_argv,
+    zed_config,
 };
 pub use auth_state::{FoundAuthState, enforce_or_drop_auth_state, inspect_auth_state};
 pub use catalog::{Catalog, user_recipes_dir};

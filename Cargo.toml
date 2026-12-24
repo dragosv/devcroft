@@ -224,3 +224,7 @@ harness = false
 [[test]]
 name = "agent_osc7501"
 harness = false
+
+[[test]]
+name = "agent_acp_transport"
+harness = false

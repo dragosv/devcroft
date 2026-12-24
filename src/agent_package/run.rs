@@ -308,10 +308,29 @@ pub fn resolve_interactive_argv(
     recorded: &RecordedAgent,
     extra_args: &[String],
 ) -> Result<(String, Vec<String>), AgentPackageError> {
-    let mut parts = recorded.resolved_recipe.entrypoints.interactive.iter();
+    resolve_entrypoint_argv(
+        content_dir,
+        recorded,
+        &recorded.resolved_recipe.entrypoints.interactive,
+        "interactive",
+        extra_args,
+    )
+}
+
+/// Resolves `entrypoint` (a recorded recipe's interactive or ACP vector)
+/// to an absolute executable inside `content_dir` plus its arguments,
+/// refusing one that escapes the object.
+pub(crate) fn resolve_entrypoint_argv(
+    content_dir: &Path,
+    recorded: &RecordedAgent,
+    entrypoint: &[String],
+    which: &str,
+    extra_args: &[String],
+) -> Result<(String, Vec<String>), AgentPackageError> {
+    let mut parts = entrypoint.iter();
     let Some(rel_exe) = parts.next() else {
         return Err(AgentPackageError::Config(format!(
-            "recorded recipe `{}` has an empty interactive entrypoint",
+            "recorded recipe `{}` has an empty {which} entrypoint",
             recorded.recipe
         )));
     };

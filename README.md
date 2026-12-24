@@ -158,7 +158,7 @@ under the sandbox and show in `devcroft status`. The environment must include
 (`devcroft exec feature-auth -- cargo test`), run a personal agent from a
 tooling layer (`[tools] path = "~/agents"` in `~/.config/devcroft/config.toml`),
 or manage versioned agent recipes (`devcroft agent list`, `agent install`,
-`agent run`) selected with `--agent` / `--agent-auth` / `--agent-upgrade` /
+`agent run`, and `agent acp` for an editor on a running sandbox) selected with `--agent` / `--agent-auth` / `--agent-upgrade` /
 `--drop-auth-state`. Embedded recipes require a passing qualification row for the
 host platform; user recipes live in `$XDG_CONFIG_HOME/devcroft/agents/`. In the
 shared sandbox mode, agents share the sandbox `HOME`, policy, and brokered

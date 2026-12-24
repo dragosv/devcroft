@@ -449,6 +449,8 @@ devcroft agent list                                           # recipes, platfor
 devcroft agent install <recipe> [--version <v>]               # download, verify ABI/SHA-256, and pin in store
 devcroft agent uninstall <recipe> [--version <v>]             # unpin and sweep unreferenced objects
 devcroft agent run [<recipe>] [--sandbox <name>]              # attach interactive agent PTY (auto-up / materialize)
+devcroft agent acp [<recipe>] [--sandbox <name>]              # relay an editor's ACP client to a running sandbox; starts nothing
+devcroft agent acp --print-config [zed]                       # the editor entry that runs it, by absolute path
 
 devcroft up [--recreate] --agent <recipe> [--agent-auth <m>]  # select recipe and auth mode
 devcroft up --recreate --agent-upgrade                        # adopt updated release recipe for recorded selection
@@ -456,6 +458,29 @@ devcroft up --recreate --agent-auth <m> --drop-auth-state [--yes]  # drop declar
 devcroft up --recreate --no-agent                             # opt out while retaining Meta.mode1_recipes audit
 devcroft up --recreate --agent-from-config                    # re-adopt [agent] from ~/.config/devcroft/config.toml
 ```
+
+### Editors (ACP)
+
+`agent acp` connects an editor's ACP client to the recorded agent's ACP
+entrypoint in a sandbox that is already running. Bring the sandbox up from a
+terminal first (`devcroft up --agent <recipe>` or `devcroft agent run`): the
+key reaches the broker then, so the editor needs none in its environment.
+`agent acp` refuses at once, on `stderr` and with the command to run, when
+the sandbox is down, being prepared, records another recipe or none, or the
+recipe has no ACP entrypoint; it never starts, downloads or recreates
+anything. `stdout` carries the agent's bytes and nothing of devcroft's.
+
+`agent acp --print-config` prints a Zed `agent_servers` entry that runs
+devcroft by absolute path and names the sandbox (`--sandbox <name>`), for
+`~/.config/zed/settings.json`. Zed hasn't been qualified with it yet.
+
+Measured 2026-12-23 on macOS 27.3 (Seatbelt), with goose 1.63.0 from a user
+copy of its recipe: `initialize` was answered in 1.19 s, and after the
+client's EOF goose exited and no session was left. When the client closes
+`stdin` and the agent keeps running, `agent acp` ends the session after 3 s,
+and the keeper ends its process group. A process that left that group
+(`setsid`, a double fork) isn't covered, and whether `down` ends one on
+macOS hasn't been measured.
 
 ## Qualification record
 

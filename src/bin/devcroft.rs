@@ -291,6 +291,9 @@ agents (host)
       [--version <v>]
   agent run [<recipe>]        run the selected agent inside the project sandbox
       [--sandbox <name>]
+  agent acp [<recipe>]        attach an editor's ACP client to the agent in a running
+      [--sandbox <name>]      sandbox; starts nothing
+      [--print-config [zed]]  print the editor configuration that runs it
 
 ssh
   ssh [name]                  connect over the sandbox's own SSH server
@@ -5209,7 +5212,7 @@ fn own_sandbox_dir() -> Option<std::path::PathBuf> {
 fn cli_agent(args: &[String]) -> i32 {
     use devcroft::fleet::report::{self, Claim, ClaimOutcome, Note};
     const USAGE: &str = "devcroft agent: usage:\n  \
-        on host:         devcroft agent list | install <recipe> [--version <v>] | uninstall <recipe> [--version <v>] | run [<recipe>] [--sandbox <name>]\n  \
+        on host:         devcroft agent list | install <recipe> [--version <v>] | uninstall <recipe> [--version <v>] | run [<recipe>] [--sandbox <name>] | acp [<recipe>] [--sandbox <name>] [--print-config [zed]]\n  \
         inside sandbox:  devcroft agent attention <message> | attention --clear | progress <message> | done [message] | failed [message] | hook claude-code";
     let (verb, rest) = match args.split_first() {
         Some((v, rest)) => (v.as_str(), rest),
@@ -5218,7 +5221,7 @@ fn cli_agent(args: &[String]) -> i32 {
             return 2;
         }
     };
-    if matches!(verb, "list" | "install" | "uninstall" | "run") {
+    if matches!(verb, "list" | "install" | "uninstall" | "run" | "acp") {
         if own_sandbox_dir().is_some() {
             eprintln!(
                 "devcroft agent: config: `agent {verb}` is a host command and cannot run inside a sandbox"
@@ -5230,6 +5233,7 @@ fn cli_agent(args: &[String]) -> i32 {
             "install" => cli_agent_install(rest),
             "uninstall" => cli_agent_uninstall(rest),
             "run" => cli_agent_run(rest),
+            "acp" => cli_agent_acp(rest),
             _ => unreachable!(),
         };
     }
@@ -5567,6 +5571,267 @@ fn cli_agent_run(args: &[String]) -> i32 {
             5
         }
     }
+}
+
+/// `devcroft agent acp [<recipe>] [--sandbox <name>] [--print-config [<editor>]]`
+/// (`add-agent-editor-acp`): relays an editor's ACP client to the recorded
+/// agent's ACP entrypoint in a sandbox that is already running. It never
+/// starts, recreates or downloads anything and never runs a credential
+/// command; `stdout` carries the agent's bytes and nothing of devcroft's.
+fn cli_agent_acp(args: &[String]) -> i32 {
+    const USAGE: &str = "devcroft agent acp: usage: devcroft agent acp [<recipe>] [--sandbox <name>] [--print-config [zed]]";
+    let mut recipe_arg: Option<String> = None;
+    let mut sandbox_flag: Option<String> = None;
+    let mut print_config: Option<String> = None;
+    let mut i = 0usize;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--help" || a == "-h" {
+            // Help goes to stderr: an editor may run this, and stdout is its stream.
+            eprintln!("{USAGE}");
+            return 0;
+        }
+        if a == "--sandbox" || a.starts_with("--sandbox=") {
+            let val = match a.strip_prefix("--sandbox=") {
+                Some(v) => v.to_string(),
+                None => {
+                    let Some(v) = args.get(i + 1) else {
+                        eprintln!("{USAGE}");
+                        return 2;
+                    };
+                    i += 1;
+                    v.clone()
+                }
+            };
+            if sandbox_flag.replace(val).is_some() {
+                eprintln!("{USAGE}");
+                return 2;
+            }
+            i += 1;
+            continue;
+        }
+        if a == "--print-config" {
+            if print_config.is_some() {
+                eprintln!("{USAGE}");
+                return 2;
+            }
+            let editor = match args.get(i + 1) {
+                Some(e) if devcroft::agent_package::ACP_EDITORS.contains(&e.as_str()) => {
+                    i += 1;
+                    e.clone()
+                }
+                _ => "zed".to_string(),
+            };
+            print_config = Some(editor);
+            i += 1;
+            continue;
+        }
+        if a.starts_with('-') || recipe_arg.is_some() {
+            eprintln!("{USAGE}");
+            return 2;
+        }
+        recipe_arg = Some(a.to_string());
+        i += 1;
+    }
+
+    let cwd = match std::env::current_dir() {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("devcroft agent acp: cannot determine current directory: {e}");
+            return 1;
+        }
+    };
+    let target = match devcroft::agent_package::resolve_target(
+        &devcroft::agent_package::TargetResolveRequest {
+            sandbox: sandbox_flag.as_deref(),
+            cwd: &cwd,
+            state_root: None,
+        },
+    ) {
+        Ok(t) => t,
+        Err(e) => {
+            eprintln!("devcroft agent acp: {e}");
+            return e.exit_code();
+        }
+    };
+    let user_config = match devcroft::config::load_user_config() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("devcroft agent acp: config: {e}");
+            return 2;
+        }
+    };
+    let catalog = match devcroft::agent_package::Catalog::load() {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("devcroft agent acp: {e}");
+            return e.exit_code();
+        }
+    };
+
+    if print_config.is_some() {
+        return print_acp_config(&target, recipe_arg.as_deref(), &user_config, &catalog);
+    }
+
+    let paths = match devcroft::lifecycle::StatePaths::new(&target.sandbox_name) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("devcroft agent acp: config: {e}");
+            return 2;
+        }
+    };
+    let liveness = match devcroft::lifecycle::liveness(&paths) {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("devcroft agent acp: keeper: cannot read sandbox state: {e}");
+            return 5;
+        }
+    };
+    let attach = match devcroft::agent_package::plan_agent_acp(
+        &target,
+        recipe_arg.as_deref(),
+        &cwd,
+        &user_config,
+        &catalog,
+        liveness,
+    ) {
+        Ok(a) => a,
+        Err(e) => {
+            eprintln!("devcroft agent acp: {e}");
+            return e.exit_code();
+        }
+    };
+    if let Some(meta) = &target.meta
+        && let Err(msg) = devcroft::trust::check_attach(&target.sandbox_name, &cwd, meta)
+    {
+        eprintln!("devcroft agent acp: config: {msg}");
+        return 2;
+    }
+    if let Some(note) = &attach.stale_note {
+        eprintln!("devcroft agent acp: note: {note}");
+    }
+    let recorded = *attach.recorded;
+
+    // The running sandbox's `Meta` references this object, so no sweep can
+    // remove it; a missing one is a store fault, not something to fetch here.
+    let store = match devcroft::agent_package::AgentStore::open_default() {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("devcroft agent acp: {e}");
+            return e.exit_code();
+        }
+    };
+    let content_dir = store.root().join(&recorded.object_id).join("content");
+    if !content_dir.is_dir() {
+        eprintln!(
+            "devcroft agent acp: provider: agent object `{}` for `{}` is missing from the store; \
+             recreate the sandbox from a terminal with `devcroft up --recreate`",
+            recorded.object_id, recorded.recipe
+        );
+        return 3;
+    }
+    if let Err(e) = devcroft::agent_package::check_qualified_object(
+        &recorded,
+        &store.root().join(&recorded.object_id),
+    ) {
+        eprintln!("devcroft agent acp: {e}");
+        return e.exit_code();
+    }
+    let (cmd, argv) = match devcroft::agent_package::resolve_acp_argv(&content_dir, &recorded) {
+        Ok(v) => v,
+        Err(e) => {
+            eprintln!("devcroft agent acp: {e}");
+            return e.exit_code();
+        }
+    };
+    let canon_cwd = cwd.canonicalize().unwrap_or_else(|_| cwd.clone());
+    let canon_root = target
+        .project_root
+        .canonicalize()
+        .unwrap_or_else(|_| target.project_root.clone());
+    let sandbox_cwd = if canon_cwd.starts_with(&canon_root) {
+        canon_cwd
+    } else {
+        canon_root
+    };
+    let (stripped_runtime_env, agent_shell) = target
+        .meta
+        .as_ref()
+        .map(|m| (m.agent_stripped_runtime_env.clone(), m.agent_shell.clone()))
+        .unwrap_or_default();
+    let (launch_env, unset_env) = devcroft::agent_package::build_agent_launch_env(
+        &recorded,
+        &stripped_runtime_env,
+        agent_shell.as_deref(),
+    );
+    let req = devcroft::exec::PipedExecRequest {
+        cmd,
+        args: argv,
+        cwd: sandbox_cwd.to_string_lossy().into_owned(),
+        env: launch_env,
+        unset_env,
+        temp_env: recorded.resolved_recipe.requires.temp_env.clone(),
+        eof_grace: devcroft::agent_package::ACP_EOF_GRACE,
+    };
+    match devcroft::exec::run_piped(&target.sandbox_name, &req) {
+        Ok(code) => code,
+        Err(e) => {
+            eprintln!("devcroft agent acp: {e}");
+            5
+        }
+    }
+}
+
+/// `agent acp --print-config`: the editor entry that runs `agent acp` for
+/// this target through this binary's absolute path. Needs a recipe with an
+/// ACP endpoint, from the command line, the sandbox's `Meta` or `[agent]`;
+/// the sandbox need not be running.
+fn print_acp_config(
+    target: &devcroft::agent_package::ResolvedTarget,
+    cli_recipe: Option<&str>,
+    user_config: &devcroft::config::UserConfig,
+    catalog: &devcroft::agent_package::Catalog,
+) -> i32 {
+    let recorded = target.meta.as_ref().and_then(|m| match &m.agent_state {
+        devcroft::lifecycle::AgentMetaState::Selected(rec) => Some(rec.as_ref()),
+        _ => None,
+    });
+    let recipe = cli_recipe
+        .map(str::to_string)
+        .or_else(|| recorded.map(|r| r.recipe.clone()))
+        .or_else(|| user_config.agent.as_ref().map(|a| a.name.clone()));
+    let Some(recipe) = recipe else {
+        eprintln!(
+            "devcroft agent acp: config: no agent recipe selected: pass `devcroft agent acp <recipe> --print-config`"
+        );
+        return 2;
+    };
+    let acp_ok = match recorded.filter(|r| r.recipe == recipe) {
+        Some(r) => devcroft::agent_package::check_acp_recipe(&r.recipe, &r.resolved_recipe),
+        None => match catalog.find(&recipe, None) {
+            Ok(l) if l.acp && l.entrypoints.acp.is_some() => Ok(()),
+            Ok(_) => Err(devcroft::agent_package::AgentPackageError::Config(format!(
+                "recipe `{recipe}` has no ACP endpoint; use it from a terminal: devcroft agent run {recipe}"
+            ))),
+            Err(e) => Err(e),
+        },
+    };
+    if let Err(e) = acp_ok {
+        eprintln!("devcroft agent acp: {e}");
+        return e.exit_code();
+    }
+    let exe = match std::env::current_exe().and_then(|p| p.canonicalize()) {
+        Ok(p) => p,
+        Err(e) => {
+            eprintln!("devcroft agent acp: cannot resolve devcroft's own path: {e}");
+            return 1;
+        }
+    };
+    print!(
+        "{}",
+        devcroft::agent_package::zed_config(&exe, &recipe, &target.sandbox_name)
+    );
+    0
 }
 
 fn cli_agent_list(args: &[String]) -> i32 {

@@ -136,6 +136,8 @@ fn help_distinguishes_host_and_in_sandbox_agent_commands_and_flags() {
         "agent install <recipe>",
         "agent uninstall <recipe>",
         "agent run [<recipe>]",
+        "agent acp [<recipe>]",
+        "--print-config [zed]",
         "--agent <recipe>",
         "--agent-auth <mode>",
         "--no-agent",

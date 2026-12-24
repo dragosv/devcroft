@@ -14,6 +14,13 @@ For GUI launch, print an absolute executable path and one measured editor config
 
 Spawn with `pty: None` and apply the recipe’s launch restrictions. Relay requests and replies as bytes. Send diagnostics to `stderr`. Forward EOF, allow a grace period and then end the session’s process group. A descendant that left the group (`setsid`, double fork) is not covered. On Linux the sandbox’s PID namespace ends it at `down`; elsewhere, whether `down` ends it is measured per backend and published, never assumed. The qualification records whether the qualified harness does that. Request cancellation travels to the agent as an ordinary protocol message.
 
+### As implemented (2026-12-23)
+
+- **Running.** `lifecycle::liveness` answers `Preparing` while another process holds the sandbox's lifecycle lock (probed with a non-blocking shared `flock`, never creating the file), `Down` without a keeper whose pidfile still names the same process (pid and start time), and `Running` only when that keeper answers a `Query`, which it does from its accept loop, after it restricted itself and ran the hooks. A socket that accepts and doesn't answer is `Preparing`. `Meta` records no keeper generation of its own; the pidfile's process identity is what ties the answer to this sandbox's keeper.
+- **Entrypoint.** The ACP entrypoint runs exactly as `entrypoints.acp` declares it, with the recipe's launch environment and reserved-variable removal. `[launch] args` and the broker's `endpoint_args` belong to the interactive entrypoint, which may be a different program; a recipe whose broker needs `endpoint_args` is refused for ACP rather than started without its endpoint.
+- **End of a session.** After the client's EOF, `agent acp` waits `ACP_EOF_GRACE` (3 s) for the agent to exit, then closes the connection, and the keeper ends the session's process group as for any client that went away (SIGTERM, then SIGKILL after 2 s). `agent acp` then exits `128 + SIGTERM`. A client that dies closes the connection at once, with the same result. Still open: members of the group that outlive an agent that exited by itself, since the keeper stops tracking the group when the leader exits.
+- **Editor.** `--print-config` prints a Zed `agent_servers` entry (`type = "custom"`, the absolute path of `devcroft`, `agent acp <recipe> --sandbox <name>`). Zed's documentation doesn't say which directory it starts an agent in, so the entry names the sandbox instead of relying on it. Help goes to `stderr`, because `stdout` is the editor's stream.
+
 ## Evidence
 
 The evidence comes in three layers, and each proves something the others cannot:

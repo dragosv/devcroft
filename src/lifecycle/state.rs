@@ -943,6 +943,66 @@ pub fn health(paths: &StatePaths) -> io::Result<Health> {
     }
 }
 
+/// Whether a sandbox is ready to admit a session, as `agent acp` must
+/// decide it (`add-agent-editor-acp`): from the keeper's answer, never from
+/// an accepted connection alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Liveness {
+    /// The pidfile names a live keeper and that keeper answered a `Query`.
+    Running,
+    /// A lifecycle operation holds the sandbox's lock, or a live keeper
+    /// accepts connections but hasn't answered yet.
+    Preparing,
+    /// No keeper, or a stale one.
+    Down,
+}
+
+/// Decides [`Liveness`] without starting, waiting on or changing anything.
+///
+/// The lifecycle lock comes first: `up`, `down` and `rm` hold it for their
+/// whole critical section, and a keeper that `up` is still preparing
+/// already has a pidfile and a socket. The listener exists before the
+/// keeper restricts itself and admits sessions (listener-before-restriction
+/// ordering), so a socket that accepts proves nothing; the keeper answers a
+/// `Query` only from its accept loop.
+pub fn liveness(paths: &StatePaths) -> io::Result<Liveness> {
+    if lifecycle_lock_held(&paths.lifecycle_lock)? {
+        return Ok(Liveness::Preparing);
+    }
+    match health(paths)? {
+        Health::None | Health::Stale(_) => Ok(Liveness::Down),
+        Health::Healthy(_) => Ok(if super::up::keeper_answers(&paths.socket) {
+            Liveness::Running
+        } else {
+            Liveness::Preparing
+        }),
+    }
+}
+
+/// Whether another process holds `path`'s lifecycle lock, probed with a
+/// non-blocking shared `flock` that is released at once. A missing lock
+/// file is an unheld lock; the file is never created here.
+fn lifecycle_lock_held(path: &Path) -> io::Result<bool> {
+    use std::os::fd::AsRawFd;
+    let file = match std::fs::File::open(path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
+    };
+    // SAFETY: `file` owns a valid fd for the duration of this call; `flock`
+    // neither reads nor writes through it, and closing `file` releases a
+    // lock this call took.
+    if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0 {
+        return Ok(false);
+    }
+    let err = io::Error::last_os_error();
+    if err.raw_os_error() == Some(libc::EWOULDBLOCK) {
+        Ok(true)
+    } else {
+        Err(err)
+    }
+}
+
 /// Clears everything a dead or unresponsive keeper left behind so a fresh
 /// `up` can bind the socket again. Deliberately leaves `profile`/`log`
 /// alone: `up` recompiles and overwrites the profile unconditionally on
@@ -1360,6 +1420,61 @@ mod tests {
             health(&paths).unwrap(),
             Health::Healthy(std::process::id() as libc::pid_t)
         );
+    }
+
+    /// `agent acp`'s readiness (`add-agent-editor-acp` task 1.2): down
+    /// without a keeper; preparing while another process holds the
+    /// lifecycle lock, or while a live keeper's socket accepts but doesn't
+    /// answer; running only once it answers `Query`.
+    #[test]
+    fn liveness_comes_from_the_lock_and_the_keepers_answer() {
+        let paths = tempdir("liveness");
+        assert_eq!(liveness(&paths).unwrap(), Liveness::Down);
+        assert!(
+            !paths.lifecycle_lock.exists(),
+            "probing must not create the lock file"
+        );
+
+        let held = acquire_lifecycle_lock(&paths.lifecycle_lock).unwrap();
+        assert_eq!(liveness(&paths).unwrap(), Liveness::Preparing);
+        drop(held);
+        assert_eq!(liveness(&paths).unwrap(), Liveness::Down);
+
+        // A listener that accepts and never answers: the keeper before its
+        // accept loop.
+        let listener = UnixListener::bind(&paths.socket).unwrap();
+        write_pidfile(&paths.pidfile, std::process::id() as libc::pid_t).unwrap();
+        assert_eq!(
+            health(&paths).unwrap(),
+            Health::Healthy(std::process::id() as libc::pid_t)
+        );
+        assert_eq!(liveness(&paths).unwrap(), Liveness::Preparing);
+
+        // A fresh listener (the old backlog holds the probes above) that
+        // answers `Query` as the accept loop does.
+        drop(listener);
+        std::fs::remove_file(&paths.socket).unwrap();
+        let listener = UnixListener::bind(&paths.socket).unwrap();
+        let answering = std::thread::spawn(move || {
+            use crate::keeper::protocol::{self, Frame, QueryResult};
+            for _ in 0..4 {
+                let (mut conn, _) = listener.accept().unwrap();
+                if matches!(protocol::read_frame(&mut conn), Ok(Frame::Query)) {
+                    let _ = protocol::write_frame(
+                        &mut conn,
+                        &Frame::QueryResult(QueryResult {
+                            uptime_secs: 1,
+                            sessions: vec![],
+                        }),
+                    );
+                    return;
+                }
+            }
+        });
+        // `health` itself connects once and sends nothing; the second
+        // connection carries the `Query`.
+        assert_eq!(liveness(&paths).unwrap(), Liveness::Running);
+        answering.join().unwrap();
     }
 
     #[test]

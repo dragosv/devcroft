@@ -16,7 +16,8 @@ accepted socket connection alone. Every refusal SHALL be immediate, on
 ]devcroft …` and `--name <n>` whenever `sandbox_name != manifest.sandbox.name`.
 The refusals are:
 
-- `acp = "none"`, naming `devcroft agent run <recipe>`;
+- a recipe without an ACP entrypoint (`acp = false`, or no `entrypoints.acp`), naming `devcroft agent run <recipe>`;
+- a recipe whose broker passes its endpoint as an argument (`endpoint_args`), which the ACP entrypoint doesn't take, naming `devcroft agent run <recipe>`;
 - no `Meta` and neither `<recipe>` nor `[agent]` selecting a recipe, at layer `config`;
 - `Meta` with `Unset`, `Disabled` or a recipe other than the target one, naming `devcroft up [--name <n>] --recreate [--agent <recipe>]`;
 - a sandbox that is down, or has no `Meta` yet, naming `devcroft up [--name <n>] [--agent <recipe>]` (or `devcroft agent run <recipe>`);
@@ -25,7 +26,9 @@ The refusals are:
 A running sandbox whose `recipe_digest` is stale SHALL be used, with one
 `stderr` line naming `up --recreate --agent-upgrade`. `agent acp` SHALL pass `stdin` and
 `stdout` through unmodified (`pty: None`), with zero devcroft messages or OSC
-sequences on `stdout`.
+sequences on `stdout`. It SHALL run the recorded ACP entrypoint exactly as
+declared, with the recipe's launch environment and without `[launch] args`,
+which belong to the interactive entrypoint.
 
 #### Scenario: Editor attaches to a running sandbox
 - **WHEN** the user ran `devcroft agent run <recipe>` in a terminal, and a GUI-launched ACP client with no key in its environment then runs `devcroft agent acp <recipe>` in that project

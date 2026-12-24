@@ -34,9 +34,10 @@ pub use materialize::{
 };
 pub(crate) use state::recorded_artifact_objects;
 pub use state::{
-    AgentMetaState, Allocation, Health, KEEPER_PROTOCOL_VERSION, Meta, RecordedAgent, StatePaths,
-    ToolsRecord, client_key_paths, data_dir, fleet_state_dir, health, list_recorded_sandboxes,
-    list_recorded_sandboxes_in, policy_digest, read_meta, required_keeper_protocol,
+    AgentMetaState, Allocation, Health, KEEPER_PROTOCOL_VERSION, Liveness, Meta, RecordedAgent,
+    StatePaths, ToolsRecord, client_key_paths, data_dir, fleet_state_dir, health,
+    list_recorded_sandboxes, list_recorded_sandboxes_in, liveness, policy_digest, read_meta,
+    required_keeper_protocol,
 };
 pub use status::{
     KeeperStatus, SandboxStatus, SandboxSummary, StatusError, escape_terminal_controls, logs,

@@ -22,6 +22,7 @@ use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc;
 use std::thread;
+use std::time::Duration;
 
 use crate::keeper::protocol::{self, ExitStatus, Frame, PtySize, SessionSignal, SpawnRequest};
 use crate::lifecycle::{Health, StatePaths, health};
@@ -46,6 +47,23 @@ pub struct PtyExecRequest {
     pub unset_env: Vec<String>,
     /// See [`SpawnRequest::temp_env`].
     pub temp_env: Vec<String>,
+}
+
+/// Request to run an explicit command inside the sandbox with piped stdio
+/// and no PTY (`devcroft agent acp`): `stdin` and `stdout` carry the
+/// client's byte stream unchanged.
+pub struct PipedExecRequest {
+    pub cmd: String,
+    pub args: Vec<String>,
+    pub cwd: String,
+    pub env: BTreeMap<String, String>,
+    pub unset_env: Vec<String>,
+    /// See [`SpawnRequest::temp_env`].
+    pub temp_env: Vec<String>,
+    /// How long the session may run after this process's `stdin` reaches
+    /// EOF. When it expires, devcroft closes the connection, and the keeper
+    /// ends the session's process group as for any client that went away.
+    pub eof_grace: Duration,
 }
 
 #[derive(Debug)]
@@ -96,7 +114,7 @@ pub fn exec(sandbox_name: &str, req: &ExecRequest) -> Result<i32, ExecError> {
         pty: None,
     };
     let stream = connect_and_spawn(sandbox_name, &spawn_req)?;
-    stream_session(stream, false)
+    stream_session(stream, false, None)
 }
 
 /// The shell to fall back to when `$SHELL` is unset, unusable, or (own-
@@ -176,7 +194,7 @@ pub fn shell(sandbox_name: &str, req: &ShellRequest) -> Result<i32, ExecError> {
     // `stream_session`, strictly after `SpawnOk`, so interrupting a slow
     // spawn keeps default signal handling and `SpawnErr` renders in cooked
     // mode (`support-osc7501-terminal` 2.1).
-    stream_session(stream, interactive)
+    stream_session(stream, interactive, None)
 }
 
 /// Runs an explicit executable inside `sandbox_name`'s running keeper attached
@@ -195,7 +213,27 @@ pub fn run_pty(sandbox_name: &str, req: &PtyExecRequest) -> Result<i32, ExecErro
         pty: interactive.then_some(size),
     };
     let stream = connect_and_spawn(sandbox_name, &spawn_req)?;
-    stream_session(stream, interactive)
+    stream_session(stream, interactive, None)
+}
+
+/// Runs `req` inside `sandbox_name`'s running keeper with piped stdio and
+/// no PTY, writing nothing of devcroft's own to `stdout`. After `stdin`
+/// reaches EOF the session gets `req.eof_grace` to exit; then the
+/// connection closes, and the keeper ends the session's process group
+/// (`add-agent-editor-acp`, "ACP session lifecycle"). Returns the child's
+/// exit code, or `128 + SIGTERM` when the grace period ended it.
+pub fn run_piped(sandbox_name: &str, req: &PipedExecRequest) -> Result<i32, ExecError> {
+    let spawn_req = SpawnRequest {
+        cmd: req.cmd.clone(),
+        args: req.args.clone(),
+        cwd: req.cwd.clone(),
+        env: req.env.clone(),
+        unset_env: req.unset_env.clone(),
+        temp_env: req.temp_env.clone(),
+        pty: None,
+    };
+    let stream = connect_and_spawn(sandbox_name, &spawn_req)?;
+    stream_session(stream, false, Some(req.eof_grace))
 }
 
 /// Connects to `sandbox_name`'s keeper and sends `spawn_req`, returning
@@ -232,7 +270,11 @@ fn connect_and_spawn(
 /// `Resize`), and returns devcroft's own exit code. Shared by `exec` and
 /// `shell` — the only difference between them is which signals get
 /// blocked and what a pty session does with `SIGWINCH`.
-fn stream_session(stream: UnixStream, pty: bool) -> Result<i32, ExecError> {
+fn stream_session(
+    stream: UnixStream,
+    pty: bool,
+    eof_grace: Option<Duration>,
+) -> Result<i32, ExecError> {
     // Block the forwarded signals on this (main) thread *before* enabling raw
     // mode or spawning any other thread, so the mask — and with it, "a
     // dedicated thread handles these signals, nothing dies from the default
@@ -269,7 +311,15 @@ fn stream_session(stream: UnixStream, pty: bool) -> Result<i32, ExecError> {
         })
     };
 
-    spawn_stdin_pump(tx.clone());
+    let on_eof = match eof_grace {
+        Some(grace) => Some(EofGrace {
+            grace,
+            connection: stream_clone(&giving_up)?,
+            ended_by_signal: ended_by_signal.clone(),
+        }),
+        None => None,
+    };
+    spawn_stdin_pump(tx.clone(), on_eof);
     spawn_signal_forwarder(
         signal_set,
         tx.clone(),
@@ -325,22 +375,37 @@ fn exit_code_from(status: ExitStatus) -> i32 {
     }
 }
 
-fn spawn_stdin_pump(tx: mpsc::Sender<Frame>) {
+/// What a piped session does once `stdin` reaches EOF: wait `grace`, then
+/// end the session from this side, reporting it as ended by `SIGTERM`.
+struct EofGrace {
+    grace: Duration,
+    connection: UnixStream,
+    ended_by_signal: std::sync::Arc<std::sync::atomic::AtomicI32>,
+}
+
+fn stream_clone(stream: &UnixStream) -> Result<UnixStream, ExecError> {
+    stream.try_clone().map_err(ExecError::Connect)
+}
+
+fn spawn_stdin_pump(tx: mpsc::Sender<Frame>, on_eof: Option<EofGrace>) {
     thread::spawn(move || {
         let mut buf = [0u8; 8192];
         loop {
             match io::stdin().read(&mut buf) {
-                Ok(0) => {
-                    let _ = tx.send(Frame::StdinClosed);
-                    return;
-                }
-                Ok(n) => {
+                Ok(n) if n > 0 => {
                     if tx.send(Frame::Stdin(buf[..n].to_vec())).is_err() {
                         return;
                     }
                 }
-                Err(_) => {
+                // EOF, or a read error, which ends input the same way.
+                _ => {
                     let _ = tx.send(Frame::StdinClosed);
+                    if let Some(eof) = on_eof {
+                        thread::sleep(eof.grace);
+                        eof.ended_by_signal
+                            .store(libc::SIGTERM, std::sync::atomic::Ordering::SeqCst);
+                        let _ = eof.connection.shutdown(std::net::Shutdown::Both);
+                    }
                     return;
                 }
             }
