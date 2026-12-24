@@ -35,13 +35,13 @@ pub use credential_cmd::{
     CredentialCmdOptions, CredentialStatus, DEFAULT_CREDENTIAL_CMD_TIMEOUT,
     inspect_credential_status, resolve_api_key_for_up,
 };
-pub use extract::{ExtractLimits, extract_artifact};
-pub use fetch::{FetchLimits, download_verified};
+pub use extract::{ExtractLimits, extract_artifact, extract_npm_package};
+pub use fetch::{ExpectedDigest, FetchLimits, download_digest, download_verified};
 pub use home_config::{apply_recipe_home_settings, merge_json_in_sandbox_home};
 pub use recipe::{
     ArchiveFormat, ArtifactDecl, AuthBrokerDecl, AuthModeDecl, AuthStateDecl, CpuArch,
-    EntrypointsDecl, Layout, LinuxLibc, LoadedRecipe, OsVersion, RecipeSource, RequiresDecl,
-    ResolvedRecipe, parse_recipe,
+    EntrypointsDecl, Layout, LinuxLibc, LoadedRecipe, NpmLockDecl, NpmPackageDecl, OsVersion,
+    RecipeSource, RequiresDecl, ResolvedRecipe, parse_recipe,
 };
 pub use run::{
     AgentRunAction, agent_run_extra_args, broker_endpoint_args, build_agent_launch_env,

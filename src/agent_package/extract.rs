@@ -76,7 +76,13 @@ pub fn extract_artifact(
             extract_single_binary(payload, &canon_root, dest_rel, limits)?;
         }
         Layout::Archive(ArchiveFormat::TarGz) => {
-            extract_tar_gz(payload, &canon_root, &target_root, limits)?;
+            extract_tar_gz(payload, &canon_root, &target_root, limits, false)?;
+        }
+        Layout::NpmLock => {
+            return Err(AgentPackageError::Config(
+                "an npm-lock artifact is unpacked one package at a time (`extract_npm_package`)"
+                    .to_string(),
+            ));
         }
         Layout::Archive(ArchiveFormat::Zip) => {
             extract_zip(payload, &canon_root, &target_root, limits)?;
@@ -221,11 +227,54 @@ impl ExtractTracker {
     }
 }
 
+/// Unpacks one npm package tarball (`payload`, already verified) into
+/// `staging_content/<package_dir>`, dropping the tarball's first path
+/// component as npm does (`package/` by convention). Links may not leave
+/// the package's directory. Nothing from the package runs.
+pub fn extract_npm_package(
+    payload: &Path,
+    staging_content: &Path,
+    package_dir: &str,
+    limits: ExtractLimits,
+) -> Result<(), AgentPackageError> {
+    std::fs::create_dir_all(staging_content)
+        .map_err(|e| AgentPackageError::Provider(format!("{}: {e}", staging_content.display())))?;
+    let canon_root = staging_content
+        .canonicalize()
+        .map_err(|e| AgentPackageError::Provider(format!("{}: {e}", staging_content.display())))?;
+    let comps = validate_rel_components(package_dir, true)?;
+    let target = join_no_symlink_dirs(&canon_root, &comps, false)?;
+    std::fs::create_dir_all(&target)
+        .map_err(|e| AgentPackageError::Provider(format!("{}: {e}", target.display())))?;
+    let target = target
+        .canonicalize()
+        .map_err(|e| AgentPackageError::Provider(format!("{}: {e}", target.display())))?;
+    if !target.starts_with(&canon_root) {
+        return Err(AgentPackageError::Provider(format!(
+            "npm package directory `{package_dir}` leaves the object"
+        )));
+    }
+    // Links resolve inside the package's own directory, not the whole object.
+    extract_tar_gz(payload, &target, &target, limits, true)
+}
+
+/// Drops a tar path's first component (npm's `package/`); `None` for the
+/// top directory itself or an entry beside it.
+fn strip_first_component(name: &str) -> Option<&str> {
+    match name.split_once('/') {
+        Some((_, rest)) if !rest.trim_start_matches('/').is_empty() => {
+            Some(rest.trim_start_matches('/'))
+        }
+        _ => None,
+    }
+}
+
 fn extract_tar_gz(
     payload: &Path,
     canon_root: &Path,
     target_root: &Path,
     limits: ExtractLimits,
+    strip_first: bool,
 ) -> Result<(), AgentPackageError> {
     let file = File::open(payload)
         .map_err(|e| AgentPackageError::Provider(format!("{}: {e}", payload.display())))?;
@@ -339,6 +388,24 @@ fn extract_tar_gz(
         }
 
         let clean_name = name.strip_prefix("./").unwrap_or(&name);
+        let clean_name = if strip_first {
+            match strip_first_component(clean_name) {
+                Some(rest) => rest,
+                // The top directory itself: nothing to create.
+                None if typeflag == b'5' && size == 0 => continue,
+                None => {
+                    return Err(AgentPackageError::Provider(format!(
+                        "npm package entry `{clean_name}` is outside the package's top directory"
+                    )));
+                }
+            }
+        } else {
+            clean_name
+        };
+        if strip_first && typeflag == b'1' {
+            let link = linkname.strip_prefix("./").unwrap_or(&linkname);
+            linkname = strip_first_component(link).unwrap_or_default().to_string();
+        }
         if (clean_name.is_empty() || clean_name == ".") && typeflag == b'5' {
             discard_tar_padding(&mut decoder, size)?;
             continue;
@@ -1128,6 +1195,12 @@ fn sanitize_file_mode(raw: u32) -> u32 {
 /// (refuses escaping symlinks, dangling symlinks, setuid/setgid, special files,
 /// and external hardlinks).
 pub(crate) fn verify_extracted_tree(root: &Path) -> Result<(), AgentPackageError> {
+    // A symlink's target is compared canonically, so the root is too: a
+    // store under a symlinked directory (macOS `/var` -> `/private/var`)
+    // would otherwise refuse every link inside it.
+    let root = &root
+        .canonicalize()
+        .map_err(|e| AgentPackageError::Provider(format!("{}: {e}", root.display())))?;
     let mut linked: BTreeMap<(u64, u64), (u64, u64, PathBuf)> = BTreeMap::new();
     walk_tree(root, root, &mut linked)?;
     if let Some((_, _, path)) = linked.values().find(|(seen, nlink, _)| seen < nlink) {

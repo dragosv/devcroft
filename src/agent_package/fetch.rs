@@ -1,5 +1,6 @@
 //! Bounded HTTPS fetcher with connect/stall/total timeouts, max download size,
-//! HTTPS-only redirect enforcement, and streaming SHA-256 verification.
+//! HTTPS-only redirect enforcement, and streaming SHA-256 or SHA-512
+//! verification.
 
 use std::future::Future;
 use std::io::Write;
@@ -14,7 +15,7 @@ use hyper::body::Bytes;
 use hyper_util::rt::TokioIo;
 use rustls::RootCertStore;
 use rustls_pki_types::ServerName;
-use sha2::{Digest, Sha256};
+use sha2::{Digest, Sha256, Sha512};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 
@@ -42,6 +43,64 @@ impl Default for FetchLimits {
     }
 }
 
+/// The digest a download must match.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ExpectedDigest {
+    /// Lowercase or uppercase hex SHA-256 (a recipe artifact's `sha256`).
+    Sha256Hex(String),
+    /// Raw SHA-512 (an npm lockfile `integrity` of `sha512-<base64>`).
+    Sha512([u8; 64]),
+}
+
+enum Hasher {
+    Sha256(Sha256),
+    Sha512(Sha512),
+}
+
+impl Hasher {
+    fn for_expected(expected: &ExpectedDigest) -> Self {
+        match expected {
+            ExpectedDigest::Sha256Hex(_) => Self::Sha256(Sha256::new()),
+            ExpectedDigest::Sha512(_) => Self::Sha512(Sha512::new()),
+        }
+    }
+
+    fn update(&mut self, chunk: &[u8]) {
+        match self {
+            Self::Sha256(h) => h.update(chunk),
+            Self::Sha512(h) => h.update(chunk),
+        }
+    }
+
+    /// `Ok` when the bytes match `expected`, else the mismatch message.
+    fn check(self, expected: &ExpectedDigest, url: &str) -> Result<(), AgentPackageError> {
+        let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
+        match (self, expected) {
+            (Self::Sha256(h), ExpectedDigest::Sha256Hex(want)) => {
+                let got = hex(&h.finalize());
+                if got == want.to_ascii_lowercase() {
+                    return Ok(());
+                }
+                Err(AgentPackageError::Provider(format!(
+                    "checksum mismatch for `{url}`: expected sha256:{want}, got sha256:{got}"
+                )))
+            }
+            (Self::Sha512(h), ExpectedDigest::Sha512(want)) => {
+                let got = h.finalize();
+                if got.as_slice() == want.as_slice() {
+                    return Ok(());
+                }
+                Err(AgentPackageError::Provider(format!(
+                    "checksum mismatch for `{url}`: expected sha512:{}, got sha512:{}",
+                    hex(want),
+                    hex(&got)
+                )))
+            }
+            _ => unreachable!("the hasher is chosen from the expected digest"),
+        }
+    }
+}
+
 /// Builds the standard TLS root certificate store from Mozilla roots (`webpki-roots`)
 /// and host platform roots (`rustls-native-certs`).
 pub fn default_root_store() -> RootCertStore {
@@ -64,8 +123,25 @@ pub fn download_verified(
     limits: FetchLimits,
     custom_roots: Option<Arc<RootCertStore>>,
 ) -> Result<(), AgentPackageError> {
+    download_digest(
+        url,
+        ExpectedDigest::Sha256Hex(expected_sha256_hex.to_string()),
+        dest,
+        limits,
+        custom_roots,
+    )
+}
+
+/// Like [`download_verified`], but for any [`ExpectedDigest`] (an npm
+/// package's SHA-512 integrity).
+pub fn download_digest(
+    url: &str,
+    expected: ExpectedDigest,
+    dest: &Path,
+    limits: FetchLimits,
+    custom_roots: Option<Arc<RootCertStore>>,
+) -> Result<(), AgentPackageError> {
     let url = url.to_string();
-    let expected = expected_sha256_hex.to_string();
     let dest = dest.to_path_buf();
 
     let run = move || -> Result<(), AgentPackageError> {
@@ -73,7 +149,7 @@ pub fn download_verified(
             .enable_all()
             .build()
             .map_err(|e| AgentPackageError::Provider(format!("creating HTTP runtime: {e}")))?;
-        rt.block_on(download_verified_async(
+        rt.block_on(download_digest_async(
             &url,
             &expected,
             &dest,
@@ -95,6 +171,23 @@ pub fn download_verified(
 pub async fn download_verified_async(
     url: &str,
     expected_sha256_hex: &str,
+    dest: &Path,
+    limits: FetchLimits,
+    custom_roots: Option<Arc<RootCertStore>>,
+) -> Result<(), AgentPackageError> {
+    download_digest_async(
+        url,
+        &ExpectedDigest::Sha256Hex(expected_sha256_hex.to_string()),
+        dest,
+        limits,
+        custom_roots,
+    )
+    .await
+}
+
+async fn download_digest_async(
+    url: &str,
+    expected: &ExpectedDigest,
     dest: &Path,
     limits: FetchLimits,
     custom_roots: Option<Arc<RootCertStore>>,
@@ -240,7 +333,7 @@ pub async fn download_verified_async(
         }
         let mut out_file = std::fs::File::create(dest)
             .map_err(|e| AgentPackageError::Provider(format!("{}: {e}", dest.display())))?;
-        let mut hasher = Sha256::new();
+        let mut hasher = Hasher::for_expected(expected);
         let mut total_bytes: u64 = 0;
 
         let mut body = resp.into_body();
@@ -278,17 +371,7 @@ pub async fn download_verified_async(
             .flush()
             .map_err(|e| AgentPackageError::Provider(format!("{}: {e}", dest.display())))?;
 
-        let actual_hex: String = hasher
-            .finalize()
-            .iter()
-            .map(|b| format!("{b:02x}"))
-            .collect();
-        if actual_hex != expected_sha256_hex.to_ascii_lowercase() {
-            return Err(AgentPackageError::Provider(format!(
-                "checksum mismatch for `{url}`: expected sha256:{expected_sha256_hex}, got sha256:{actual_hex}"
-            )));
-        }
-        return Ok(());
+        return hasher.check(expected, url);
     }
 }
 

@@ -445,6 +445,7 @@ fn extract_single_binary_tar_gz_and_zip_safely_and_refuse_escapes_and_bombs() {
         min_os: OsVersion::parse("13.0").unwrap(),
         libc: None,
         macos_signature: None,
+        npm: None,
     };
     let out = dir.join("out-single");
     extract_artifact(&art, &payload, &out, ExtractLimits::default()).unwrap();
@@ -1478,4 +1479,290 @@ fn recipe_home_settings_fill_absent_keys_replace_the_approval_and_never_follow_l
             .is_symlink()
     );
     let _ = std::fs::remove_dir_all(&artifact);
+}
+
+fn npm_integrity(seed: u8) -> String {
+    use base64::Engine as _;
+    format!(
+        "sha512-{}",
+        base64::engine::general_purpose::STANDARD.encode([seed; 64])
+    )
+}
+
+/// One lockfile entry of the macOS `npm-lock` fixture artifact.
+fn npm_pkg(path: &str, seed: u8, extra: &str) -> String {
+    let name = path.rsplit_once("node_modules/").map_or(path, |(_, n)| n);
+    let base = name.rsplit('/').next().unwrap();
+    format!(
+        "[[platforms.macos-arm64.artifacts.packages]]\npath = \"{path}\"\n\
+         resolved = \"https://registry.example.invalid/{name}/-/{base}-1.0.0.tgz\"\n\
+         integrity = \"{}\"\n{extra}\n",
+        npm_integrity(seed)
+    )
+}
+
+/// The minimal recipe plus a second macOS artifact of layout `npm-lock`.
+fn npm_recipe(artifact_fields: &str, packages: &str) -> String {
+    format!(
+        "{}\n[[platforms.macos-arm64.artifacts]]\nurl = \"https://registry.example.invalid/\"\n\
+         layout = \"npm-lock\"\ndest = \"adapter\"\narch = \"aarch64\"\nmin_os = \"13.0\"\n\
+         {artifact_fields}\n{packages}",
+        minimal_valid_recipe_toml()
+    )
+}
+
+#[test]
+fn npm_lock_keeps_this_platforms_packages_and_digests_them() {
+    let packages = [
+        npm_pkg(
+            "node_modules/@scope/adapter",
+            1,
+            "bin = { adapter = \"./dist/index.js\" }",
+        ),
+        npm_pkg(
+            "node_modules/@scope/adapter/node_modules/zod",
+            2,
+            "bin = { zod-cli = \"cli.js\" }",
+        ),
+        npm_pkg(
+            "node_modules/@scope/native-darwin-arm64",
+            3,
+            "optional = true\nos = [\"darwin\"]\ncpu = [\"arm64\"]",
+        ),
+        npm_pkg(
+            "node_modules/@scope/native-darwin-x64",
+            4,
+            "optional = true\nos = [\"darwin\"]\ncpu = [\"x64\"]",
+        ),
+        npm_pkg(
+            "node_modules/@scope/native-linux-arm64",
+            5,
+            "optional = true\nos = [\"linux\"]\ncpu = [\"arm64\"]\nlibc = [\"glibc\"]",
+        ),
+        npm_pkg(
+            "node_modules/not-windows",
+            6,
+            "os = [\"!win32\"]\nhasInstallScript = true",
+        ),
+    ]
+    .concat();
+    let txt = npm_recipe(
+        "omit_install_scripts = [\"node_modules/not-windows\"]",
+        &packages,
+    );
+    let loaded = parse_recipe(&txt, RecipeSource::Embedded).unwrap();
+    let resolved = loaded.resolve("macos-arm64", None).unwrap();
+    let art = resolved
+        .artifacts
+        .iter()
+        .find(|a| a.layout == Layout::NpmLock)
+        .expect("npm-lock artifact");
+    let npm = art.npm.as_ref().unwrap();
+    let paths: Vec<&str> = npm.packages.iter().map(|p| p.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            "node_modules/@scope/adapter",
+            "node_modules/@scope/adapter/node_modules/zod",
+            "node_modules/@scope/native-darwin-arm64",
+            "node_modules/not-windows",
+        ]
+    );
+    // `./` is dropped from a bin path; a nested package's bins aren't linked.
+    assert_eq!(
+        npm.packages[0].bin.get("adapter").map(String::as_str),
+        Some("dist/index.js")
+    );
+    assert!(npm.packages[1].bin.is_empty());
+    assert_eq!(npm.packages[0].name(), "@scope/adapter");
+    assert!(npm.packages[3].install_script_omitted);
+    assert_eq!(npm.packages[0].sha512(), Some([1u8; 64]));
+    // The artifact's digest is computed from the list, and the object id
+    // follows any package's integrity.
+    assert_eq!(art.sha256, npm.digest());
+    let changed = txt.replacen(&npm_integrity(2), &npm_integrity(9), 1);
+    let changed = parse_recipe(&changed, RecipeSource::Embedded)
+        .unwrap()
+        .resolve("macos-arm64", None)
+        .unwrap();
+    assert_ne!(changed.object_id(), resolved.object_id());
+}
+
+#[test]
+fn npm_lock_refuses_what_it_cannot_install_unchanged() {
+    let user_src = RecipeSource::User("/tmp/npm-recipe.toml".into());
+    let ok = npm_pkg("node_modules/a", 1, "");
+    let cases: Vec<(String, &str)> = vec![
+        (
+            npm_recipe(
+                "sha256 = \"sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\"",
+                &ok,
+            ),
+            "sha256",
+        ),
+        (
+            npm_recipe("", &ok).replace(
+                "url = \"https://registry.example.invalid/\"",
+                "url = \"https://registry.example.invalid\"",
+            ),
+            "must end with `/`",
+        ),
+        (npm_recipe("", ""), "no `packages`"),
+        (
+            npm_recipe("", &ok).replace(
+                "https://registry.example.invalid/a/-/",
+                "https://elsewhere.example.invalid/a/-/",
+            ),
+            "under the registry",
+        ),
+        (
+            npm_recipe("", &ok).replace(
+                "https://registry.example.invalid/a/-/",
+                "https://registry.example.invalid/a/../../",
+            ),
+            "under the registry",
+        ),
+        (
+            npm_recipe("", &npm_pkg("node_modules/a", 1, "hasInstallScript = true")),
+            "install script",
+        ),
+        (
+            npm_recipe("omit_install_scripts = [\"node_modules/b\"]", &ok),
+            "omit_install_scripts",
+        ),
+        (
+            npm_recipe("", &npm_pkg("node_modules/a", 1, "link = true")),
+            "link",
+        ),
+        (
+            npm_recipe("", &ok).replace(&npm_integrity(1), "sha1-AAAAAAAAAAAAAAAAAAAAAAAAAAA="),
+            "sha512",
+        ),
+        (npm_recipe("", &[ok.clone(), ok.clone()].concat()), "twice"),
+        (
+            npm_recipe("", &npm_pkg("node_modules/a", 1, "os = [\"linux\"]")),
+            "excludes this platform",
+        ),
+        (npm_recipe("", &npm_pkg("node_modules/../a", 1, "")), "path"),
+        (npm_recipe("", &npm_pkg("lib/a", 1, "")), "path"),
+        (
+            npm_recipe("", &npm_pkg("node_modules/a", 1, "bin = { a = \"../x\" }")),
+            "bin",
+        ),
+        (
+            npm_recipe(
+                "",
+                &[
+                    npm_pkg("node_modules/a", 1, "bin = { tool = \"a.js\" }"),
+                    npm_pkg("node_modules/b", 2, "bin = { tool = \"b.js\" }"),
+                ]
+                .concat(),
+            ),
+            "another top-level package",
+        ),
+        (
+            npm_recipe("", &npm_pkg("node_modules/a", 1, "unknownField = 1")),
+            "unknownField",
+        ),
+    ];
+    for (txt, needle) in cases {
+        let err = parse_recipe(&txt, user_src.clone())
+            .and_then(|l| l.resolve("macos-arm64", None))
+            .unwrap_err();
+        assert_eq!(err.layer(), "config", "{needle}: {err}");
+        assert!(err.to_string().contains(needle), "{needle}: {err}");
+    }
+
+    // `packages` belong to an npm-lock artifact only.
+    let stray = format!("{}{}", minimal_valid_recipe_toml(), ok);
+    let err = parse_recipe(&stray, user_src).unwrap_err();
+    assert!(err.to_string().contains("npm-lock"), "{err}");
+}
+
+/// A gzip tarball of `(path, mode, contents)` regular files and
+/// `(path, target)` symlinks.
+fn npm_tgz(path: &Path, files: &[(&str, u32, &[u8])], links: &[(&str, &str)]) {
+    let mut entries: Vec<TarEntry<'_>> = files
+        .iter()
+        .map(|(n, m, b)| (n.as_bytes(), b'0', *m, *b, &b""[..]))
+        .collect();
+    entries.extend(
+        links
+            .iter()
+            .map(|(n, t)| (n.as_bytes(), b'2', 0o777, &b""[..], t.as_bytes())),
+    );
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    enc.write_all(&build_tar_bytes(&entries)).unwrap();
+    std::fs::write(path, enc.finish().unwrap()).unwrap();
+}
+
+#[test]
+fn npm_package_unpacks_below_its_path_without_the_tarball_top_directory() {
+    use super::extract::extract_npm_package;
+    let dir = scratch_dir("npm-extract");
+    let tgz = dir.join("a.tgz");
+    npm_tgz(
+        &tgz,
+        &[
+            ("package/package.json", 0o644, b"{}"),
+            ("package/dist/index.js", 0o644, b"console.log(1)"),
+        ],
+        &[("package/dist/alias.js", "index.js")],
+    );
+    let content = dir.join("content");
+    extract_npm_package(
+        &tgz,
+        &content,
+        "adapter/node_modules/@scope/a",
+        ExtractLimits::default(),
+    )
+    .unwrap();
+    let pkg = content.join("adapter/node_modules/@scope/a");
+    assert_eq!(std::fs::read(pkg.join("package.json")).unwrap(), b"{}");
+    assert!(pkg.join("dist/index.js").is_file());
+    assert!(
+        pkg.join("dist/alias.js")
+            .symlink_metadata()
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
+    assert!(!pkg.join("package").exists());
+
+    // A file beside the top directory is refused, not dropped.
+    let stray = dir.join("stray.tgz");
+    npm_tgz(
+        &stray,
+        &[("package/index.js", 0o644, b""), ("stray.txt", 0o644, b"x")],
+        &[],
+    );
+    let err = extract_npm_package(
+        &stray,
+        &content,
+        "adapter/node_modules/s",
+        ExtractLimits::default(),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("stray.txt"), "{err}");
+
+    // A link out of the package's directory is refused, even into the object.
+    let escape = dir.join("escape.tgz");
+    npm_tgz(
+        &escape,
+        &[("package/index.js", 0o644, b"")],
+        &[("package/peer.js", "../b/index.js")],
+    );
+    let err = extract_npm_package(
+        &escape,
+        &content,
+        "adapter/node_modules/c",
+        ExtractLimits::default(),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("outside"), "{err}");
+
+    // The package directory is a lockfile path, never an escape.
+    let err = extract_npm_package(&tgz, &content, "../out", ExtractLimits::default()).unwrap_err();
+    assert!(!dir.join("out").exists(), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
 }

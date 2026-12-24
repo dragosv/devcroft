@@ -216,6 +216,9 @@ impl fmt::Display for ArchiveFormat {
 pub enum Layout {
     SingleBinary,
     Archive(ArchiveFormat),
+    /// An npm package tree from a `package-lock.json` v3, each package
+    /// pinned by its SHA-512 integrity ([`NpmLockDecl`]).
+    NpmLock,
 }
 
 impl Layout {
@@ -224,13 +227,14 @@ impl Layout {
         match self {
             Self::SingleBinary => "single-binary",
             Self::Archive(_) => "archive",
+            Self::NpmLock => "npm-lock",
         }
     }
 
     /// Archive format if `Archive`.
     pub fn archive_format(&self) -> Option<ArchiveFormat> {
         match self {
-            Self::SingleBinary => None,
+            Self::SingleBinary | Self::NpmLock => None,
             Self::Archive(fmt) => Some(*fmt),
         }
     }
@@ -254,6 +258,91 @@ pub struct ArtifactDecl {
     /// published as downloaded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub macos_signature: Option<MacosSignature>,
+    /// The package tree of an `npm-lock` artifact, already narrowed to this
+    /// platform. Its `url` is then the registry every package comes from,
+    /// and its `sha256` is [`NpmLockDecl::digest`], computed, not declared.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub npm: Option<NpmLockDecl>,
+}
+
+/// The packages of an `npm-lock` artifact (`add-claude-agent-recipe`): the
+/// entries of a `package-lock.json` v3 that this platform installs, in
+/// lockfile order. Each is downloaded from the artifact's registry, checked
+/// against its SHA-512 integrity, and unpacked at its lockfile path under
+/// the artifact's `dest`. Nothing from a package runs.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct NpmLockDecl {
+    pub packages: Vec<NpmPackageDecl>,
+}
+
+/// One installed package of an [`NpmLockDecl`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct NpmPackageDecl {
+    /// Lockfile path, such as `node_modules/@scope/name` or
+    /// `node_modules/a/node_modules/b`.
+    pub path: String,
+    /// The tarball, under the artifact's registry.
+    pub url: String,
+    /// `sha512-<base64>`, as the lockfile records it.
+    pub integrity: String,
+    /// Commands linked into `node_modules/.bin`, name to path inside the
+    /// package; only for a top-level package.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub bin: BTreeMap<String, String>,
+    /// The lockfile marked an install script, and the recipe lists the
+    /// package in `omit_install_scripts`: it is installed without it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub install_script_omitted: bool,
+}
+
+impl NpmLockDecl {
+    /// `sha256:<hex>` over the canonical package list: the artifact's digest
+    /// in the object id and recipe digest, and what materialization checks
+    /// a recorded list against.
+    pub fn digest(&self) -> String {
+        let mut h = Sha256::new();
+        h.update(b"devcroft-npm-lock-v1");
+        feed_u32(&mut h, self.packages.len() as u32);
+        for p in &self.packages {
+            feed_str(&mut h, &p.path);
+            feed_str(&mut h, &p.url);
+            feed_str(&mut h, &p.integrity);
+            feed_u32(&mut h, p.bin.len() as u32);
+            for (name, rel) in &p.bin {
+                feed_str(&mut h, name);
+                feed_str(&mut h, rel);
+            }
+            h.update([u8::from(p.install_script_omitted)]);
+        }
+        let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        format!("sha256:{hex}")
+    }
+}
+
+impl NpmPackageDecl {
+    /// The 64 bytes of its `sha512-` integrity.
+    pub fn sha512(&self) -> Option<[u8; 64]> {
+        use base64::Engine as _;
+        let b64 = self.integrity.strip_prefix("sha512-")?;
+        let raw = base64::engine::general_purpose::STANDARD.decode(b64).ok()?;
+        raw.try_into().ok()
+    }
+
+    /// The package's name (`@scope/name` or `name`): the last
+    /// `node_modules/` segment of its path.
+    pub fn name(&self) -> &str {
+        self.path
+            .rsplit_once("node_modules/")
+            .map(|(_, n)| n)
+            .unwrap_or(&self.path)
+    }
+
+    /// Whether it sits directly under `node_modules`, where npm links bins.
+    pub fn is_top_level(&self) -> bool {
+        self.path
+            .strip_prefix("node_modules/")
+            .is_some_and(|rest| !rest.contains("/node_modules/"))
+    }
 }
 
 /// What `macos_signature` asks for. The only value is `adhoc`: an ad-hoc
@@ -571,6 +660,11 @@ struct RawPlatform {
 struct RawArtifact {
     url: String,
     sha256: Option<String>,
+    /// `npm-lock` only: the lockfile's `packages` entries.
+    packages: Option<Vec<RawNpmPackage>>,
+    /// `npm-lock` only: lockfile paths whose install script is omitted.
+    #[serde(default)]
+    omit_install_scripts: Vec<String>,
     layout: String,
     archive_format: Option<String>,
     dest: Option<String>,
@@ -578,6 +672,30 @@ struct RawArtifact {
     min_os: String,
     libc: Option<String>,
     macos_signature: Option<String>,
+}
+
+/// One `packages` entry of an `npm-lock` artifact, with the lockfile's own
+/// field names.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+struct RawNpmPackage {
+    path: String,
+    resolved: String,
+    integrity: String,
+    #[serde(default)]
+    bin: BTreeMap<String, String>,
+    #[serde(default)]
+    os: Vec<String>,
+    #[serde(default)]
+    cpu: Vec<String>,
+    #[serde(default)]
+    libc: Vec<String>,
+    #[serde(default)]
+    optional: bool,
+    #[serde(default)]
+    has_install_script: bool,
+    #[serde(default)]
+    link: bool,
 }
 
 fn cfg_err(source: &RecipeSource, detail: impl fmt::Display) -> AgentPackageError {
@@ -1331,24 +1449,49 @@ fn parse_artifact(
             ),
         ));
     }
-    let raw_sha = raw.sha256.as_deref().ok_or_else(|| {
-        cfg_err(
+    let is_npm = raw.layout == "npm-lock";
+    if !is_npm && (raw.packages.is_some() || !raw.omit_install_scripts.is_empty()) {
+        return Err(cfg_err(
             source,
             format!(
-                "artifact `{}` for platform `{platform}` is missing a sha256 checksum",
+                "artifact `{}`: `packages` and `omit_install_scripts` belong to an `npm-lock` artifact",
                 raw.url
             ),
-        )
-    })?;
-    let sha256 = normalize_sha256(raw_sha).ok_or_else(|| {
-        cfg_err(
-            source,
-            format!(
-                "artifact `{}` for platform `{platform}` has invalid sha256 checksum {raw_sha:?}",
-                raw.url
-            ),
-        )
-    })?;
+        ));
+    }
+    // An `npm-lock` artifact's digest is computed from its packages below.
+    let sha256 = if is_npm {
+        if raw.sha256.is_some() {
+            return Err(cfg_err(
+                source,
+                format!(
+                    "npm-lock artifact `{}` must not set `sha256`: each package carries its own \
+                     integrity, and devcroft computes the artifact's digest from them",
+                    raw.url
+                ),
+            ));
+        }
+        String::new()
+    } else {
+        let raw_sha = raw.sha256.as_deref().ok_or_else(|| {
+            cfg_err(
+                source,
+                format!(
+                    "artifact `{}` for platform `{platform}` is missing a sha256 checksum",
+                    raw.url
+                ),
+            )
+        })?;
+        normalize_sha256(raw_sha).ok_or_else(|| {
+            cfg_err(
+                source,
+                format!(
+                    "artifact `{}` for platform `{platform}` has invalid sha256 checksum {raw_sha:?}",
+                    raw.url
+                ),
+            )
+        })?
+    };
 
     if let Some(ref dest) = raw.dest
         && !is_safe_rel_path(dest)
@@ -1401,6 +1544,25 @@ fn parse_artifact(
                 )
             })?;
             Layout::Archive(fmt)
+        }
+        "npm-lock" => {
+            if raw.archive_format.is_some() {
+                return Err(cfg_err(
+                    source,
+                    format!("npm-lock artifact `{}` cannot set archive_format", raw.url),
+                ));
+            }
+            if raw.dest.is_none() {
+                return Err(cfg_err(
+                    source,
+                    format!(
+                        "npm-lock artifact `{}` must set `dest`, the directory its \
+                         `node_modules` goes in",
+                        raw.url
+                    ),
+                ));
+            }
+            Layout::NpmLock
         }
         other => {
             return Err(cfg_err(
@@ -1474,6 +1636,21 @@ fn parse_artifact(
         })?),
     };
 
+    let (sha256, npm) = if is_npm {
+        let decl = parse_npm_packages(
+            source,
+            platform,
+            &raw.url,
+            raw.packages.unwrap_or_default(),
+            &raw.omit_install_scripts,
+            arch,
+            libc,
+        )?;
+        (decl.digest(), Some(decl))
+    } else {
+        (sha256, None)
+    };
+
     Ok(ArtifactDecl {
         url: raw.url,
         sha256,
@@ -1483,7 +1660,222 @@ fn parse_artifact(
         min_os,
         libc,
         macos_signature,
+        npm,
     })
+}
+
+/// Validates an `npm-lock` artifact's `packages` and keeps the ones this
+/// platform installs: a package whose `os`, `cpu` or `libc` excludes it is
+/// dropped when `optional`, and refused otherwise (npm's own rules).
+fn parse_npm_packages(
+    source: &RecipeSource,
+    platform: &str,
+    registry: &str,
+    raw: Vec<RawNpmPackage>,
+    omit_install_scripts: &[String],
+    arch: CpuArch,
+    libc: Option<LinuxLibc>,
+) -> Result<NpmLockDecl, AgentPackageError> {
+    let ctx = format!("npm-lock artifact `{registry}` for platform `{platform}`");
+    if !registry.ends_with('/') {
+        return Err(cfg_err(
+            source,
+            format!("{ctx}: `url` is the registry and must end with `/`"),
+        ));
+    }
+    if raw.is_empty() {
+        return Err(cfg_err(source, format!("{ctx} has no `packages`")));
+    }
+    let npm_os = if platform.starts_with("macos-") {
+        "darwin"
+    } else {
+        "linux"
+    };
+    let npm_cpu = match arch {
+        CpuArch::Aarch64 => "arm64",
+        CpuArch::X86_64 => "x64",
+    };
+    let npm_libc = match libc {
+        Some(LinuxLibc::Gnu) => Some("glibc"),
+        Some(LinuxLibc::Musl) => Some("musl"),
+        _ => None,
+    };
+    let mut seen = BTreeSet::new();
+    let mut bin_names = BTreeSet::new();
+    let mut omit_used = BTreeSet::new();
+    let mut packages = Vec::new();
+    for p in raw {
+        let pctx = format!("{ctx}: package `{}`", p.path);
+        if !is_npm_lock_path(&p.path) {
+            return Err(cfg_err(
+                source,
+                format!(
+                    "{pctx}: path must be `node_modules/<name>`, nested only through `node_modules`"
+                ),
+            ));
+        }
+        if !seen.insert(p.path.clone()) {
+            return Err(cfg_err(source, format!("{pctx} is listed twice")));
+        }
+        if p.link {
+            return Err(cfg_err(
+                source,
+                format!("{pctx} is a link to a local directory, not a published package"),
+            ));
+        }
+        let matches = npm_constraint_matches(&p.os, npm_os)
+            && npm_constraint_matches(&p.cpu, npm_cpu)
+            && (npm_os != "linux"
+                || p.libc.is_empty()
+                || npm_libc.is_some_and(|l| npm_constraint_matches(&p.libc, l)));
+        if !matches {
+            if p.optional {
+                continue;
+            }
+            return Err(cfg_err(
+                source,
+                format!(
+                    "{pctx} is required but excludes this platform (os {:?}, cpu {:?}, libc {:?})",
+                    p.os, p.cpu, p.libc
+                ),
+            ));
+        }
+        let rest = p.resolved.strip_prefix(registry).unwrap_or_default();
+        if rest.is_empty()
+            || !p.resolved.starts_with("https://")
+            || rest.contains(['?', '#', '\\'])
+            || rest
+                .split('/')
+                .any(|c| c.is_empty() || c == "." || c == "..")
+        {
+            return Err(cfg_err(
+                source,
+                format!(
+                    "{pctx}: `resolved` {:?} must be a tarball under the registry `{registry}`",
+                    p.resolved
+                ),
+            ));
+        }
+        let install_script_omitted = if p.has_install_script {
+            if !omit_install_scripts.contains(&p.path) {
+                return Err(cfg_err(
+                    source,
+                    format!(
+                        "{pctx} has an install script, and devcroft never runs one; list it in \
+                         `omit_install_scripts` once a qualification shows it works without it"
+                    ),
+                ));
+            }
+            omit_used.insert(p.path.clone());
+            true
+        } else {
+            false
+        };
+        let mut bin = BTreeMap::new();
+        for (name, rel) in p.bin {
+            let rel = rel.strip_prefix("./").unwrap_or(&rel).to_string();
+            let valid_name = !name.is_empty()
+                && !name.starts_with('.')
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b));
+            if !valid_name || !is_safe_rel_path(&rel) {
+                return Err(cfg_err(
+                    source,
+                    format!(
+                        "{pctx}: bin `{name}` = {rel:?} must be a plain name and a path inside the package"
+                    ),
+                ));
+            }
+            bin.insert(name, rel);
+        }
+        let decl = NpmPackageDecl {
+            path: p.path,
+            url: p.resolved,
+            integrity: p.integrity,
+            // npm links only a top-level package's commands.
+            bin,
+            install_script_omitted,
+        };
+        if decl.sha512().is_none() || decl.integrity.contains(' ') {
+            return Err(cfg_err(
+                source,
+                format!("{pctx}: integrity must be one `sha512-<base64>` value"),
+            ));
+        }
+        let decl = if decl.is_top_level() {
+            for name in decl.bin.keys() {
+                if !bin_names.insert(name.clone()) {
+                    return Err(cfg_err(
+                        source,
+                        format!("{pctx}: bin `{name}` is also another top-level package's command"),
+                    ));
+                }
+            }
+            decl
+        } else {
+            NpmPackageDecl {
+                bin: BTreeMap::new(),
+                ..decl
+            }
+        };
+        packages.push(decl);
+    }
+    for stale in omit_install_scripts {
+        if !omit_used.contains(stale) {
+            return Err(cfg_err(
+                source,
+                format!(
+                    "{ctx}: `omit_install_scripts` names `{stale}`, which this platform doesn't install with an install script"
+                ),
+            ));
+        }
+    }
+    Ok(NpmLockDecl { packages })
+}
+
+/// npm's rule for one of `os`, `cpu` or `libc`: an empty list allows any
+/// value; a `!value` entry excludes that value; any plain entry makes the
+/// list an allowlist.
+fn npm_constraint_matches(list: &[String], value: &str) -> bool {
+    if list.iter().any(|v| v.strip_prefix('!') == Some(value)) {
+        return false;
+    }
+    let allowed: Vec<&String> = list.iter().filter(|v| !v.starts_with('!')).collect();
+    allowed.is_empty() || allowed.iter().any(|v| *v == value)
+}
+
+/// `node_modules/<name>` repeated, where a name is `pkg` or `@scope/pkg`
+/// of plain characters: never `.`, `..`, empty or absolute.
+fn is_npm_lock_path(path: &str) -> bool {
+    let Some(mut rest) = path.strip_prefix("node_modules/") else {
+        return false;
+    };
+    loop {
+        let (name, next) = match rest.find("/node_modules/") {
+            Some(i) => (&rest[..i], Some(&rest[i + "/node_modules/".len()..])),
+            None => (rest, None),
+        };
+        let parts: Vec<&str> = name.split('/').collect();
+        let ok_part = |s: &str| {
+            !s.is_empty()
+                && !s.starts_with('.')
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.~".contains(&b))
+        };
+        let valid = match parts.as_slice() {
+            [pkg] => ok_part(pkg),
+            [scope, pkg] => scope.strip_prefix('@').is_some_and(ok_part) && ok_part(pkg),
+            _ => false,
+        };
+        if !valid {
+            return false;
+        }
+        match next {
+            Some(n) => rest = n,
+            None => return true,
+        }
+    }
 }
 
 fn normalize_sha256(raw: &str) -> Option<String> {

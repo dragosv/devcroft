@@ -1597,3 +1597,14 @@ A runtime generation isn't rebuilt while the generation number stays the
 same. So after a rebuild, a sandbox kept running the previous binary's
 applets until `up --recreate`. The first retry of the five fixes measured
 the old binary for that reason.
+
+**An agent object's symlink check compared a canonical path with a raw
+one (2026-12-24).** Both the extracted-tree check and the content digest
+resolved each symlink with `canonicalize` and then tested the result
+against the store root as given. Under a root reached through a symlinked
+directory, such as macOS's `/var` → `/private/var` for `TMPDIR`, every link
+inside the object looked like an escape. No recipe before `npm-lock`
+shipped a symlink, so nothing had hit it. The `.bin` links of the first
+`npm-lock` test did. Both checks now compare against the canonical root.
+The digest still names entries relative to the root as given, so its
+values didn't change.

@@ -201,6 +201,7 @@ pub(crate) fn installed_digest(provider: &str, root: &Path) -> Result<String, Pr
         provider: &str,
         path: &Path,
         root: &Path,
+        canon_root: &Path,
         digest: &mut Sha256,
     ) -> Result<(), ProviderError> {
         let err = |e: std::io::Error| fail(provider, format!("{}: {e}", path.display()));
@@ -216,7 +217,7 @@ pub(crate) fn installed_digest(provider: &str, root: &Path) -> Result<String, Pr
         if metadata.file_type().is_symlink() {
             digest.update(b"symlink");
             let target = path.canonicalize().map_err(err)?;
-            if !target.starts_with(root) {
+            if !target.starts_with(canon_root) {
                 return Err(fail(
                     provider,
                     format!("installed symlink {} escapes its object", path.display()),
@@ -237,7 +238,7 @@ pub(crate) fn installed_digest(provider: &str, root: &Path) -> Result<String, Pr
                 .map_err(err)?;
             children.sort();
             for child in children {
-                visit(provider, &child, root, digest)?;
+                visit(provider, &child, root, canon_root, digest)?;
             }
         } else if metadata.is_file() {
             digest.update(b"file");
@@ -251,8 +252,14 @@ pub(crate) fn installed_digest(provider: &str, root: &Path) -> Result<String, Pr
         }
         Ok(())
     }
+    // Names are digested relative to `root` as given; a link's target is
+    // compared canonically, so against the canonical root (a store under
+    // macOS `/var` -> `/private/var`).
+    let canon_root = root
+        .canonicalize()
+        .map_err(|e| fail(provider, format!("{}: {e}", root.display())))?;
     let mut digest = Sha256::new();
-    visit(provider, root, root, &mut digest)?;
+    visit(provider, root, root, &canon_root, &mut digest)?;
     Ok(digest
         .finalize()
         .iter()

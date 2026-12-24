@@ -918,10 +918,14 @@ fn a_declared_macos_artifact_is_re_signed_ad_hoc_reproducibly_after_verification
 /// A tar entry: `typeflag` `b'0'` for a file with `body`, `b'1'` for a hard
 /// link to `link`.
 fn tar_entry(name: &[u8], typeflag: u8, body: &[u8], link: &[u8]) -> Vec<u8> {
+    tar_entry_mode(name, typeflag, 0o755, body, link)
+}
+
+fn tar_entry_mode(name: &[u8], typeflag: u8, mode: u32, body: &[u8], link: &[u8]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut hdr = [0u8; 512];
     hdr[..name.len()].copy_from_slice(name);
-    hdr[100..108].copy_from_slice(b"0000755\0");
+    hdr[100..108].copy_from_slice(format!("{mode:07o}\0").as_bytes());
     hdr[108..116].copy_from_slice(b"0000000\0");
     hdr[116..124].copy_from_slice(b"0000000\0");
     let sz = format!("{:011o}\0", body.len());
@@ -1104,6 +1108,178 @@ fn umask_child_materializes_a_re_signed_object() {
     let mat = store.materialize(resolved, &opts).unwrap();
     let receipt = std::fs::read_to_string(mat.object_dir.join("complete.sha256")).unwrap();
     println!("RECEIPT={}", receipt.trim());
+    drop(mat);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+fn npm_sha512_integrity(bytes: &[u8]) -> String {
+    use base64::Engine as _;
+    use sha2::Sha512;
+    format!(
+        "sha512-{}",
+        base64::engine::general_purpose::STANDARD.encode(Sha512::digest(bytes))
+    )
+}
+
+/// A recipe whose host artifact is `bin/agent` plus an `npm-lock` adapter
+/// tree under `adapter`, served from `registry`; `served` maps each tarball
+/// path to its bytes and `integrity` overrides what the lock records.
+fn npm_lock_recipe(
+    host: &HostPlatform,
+    port: u16,
+    agent_tgz: &[u8],
+    packages: &[(&str, &str, &[u8], &str)],
+) -> String {
+    let base = recipe_toml_for_host(
+        "npm-agent",
+        "1.0.0",
+        &format!("https://127.0.0.1:{port}/agent.tar.gz"),
+        &sha256_hex(agent_tgz),
+        host,
+    );
+    let (min_os, libc_line) = match host.linux_libc {
+        None => ("13.0", String::new()),
+        Some(LinuxLibc::Gnu) => ("0.0", "libc = \"gnu\"\n".to_string()),
+        Some(LinuxLibc::Musl) => ("0.0", "libc = \"musl\"\n".to_string()),
+        Some(LinuxLibc::Static) => ("0.0", "libc = \"static\"\n".to_string()),
+    };
+    let plat = &host.platform_id;
+    let mut out = format!(
+        "{base}\n[[platforms.{plat}.artifacts]]\nurl = \"https://127.0.0.1:{port}/registry/\"\n\
+         layout = \"npm-lock\"\ndest = \"adapter\"\narch = \"{}\"\nmin_os = \"{min_os}\"\n{libc_line}\n",
+        host.arch.as_str()
+    );
+    for (path, tarball, bytes, extra) in packages {
+        out.push_str(&format!(
+            "[[platforms.{plat}.artifacts.packages]]\npath = \"{path}\"\n\
+             resolved = \"https://127.0.0.1:{port}/registry/{tarball}\"\n\
+             integrity = \"{}\"\n{extra}\n",
+            npm_sha512_integrity(bytes)
+        ));
+    }
+    out
+}
+
+/// `add-claude-agent-recipe` task 1.2: an `npm-lock` artifact installs the
+/// lockfile's tree for this platform from its registry, every tarball
+/// checked against its SHA-512 integrity, links the top-level commands, and
+/// a tarball whose bytes differ from the lock publishes nothing.
+#[test]
+fn an_npm_lock_artifact_installs_the_locked_tree_and_refuses_a_changed_tarball() {
+    let dir = scratch("npm-lock");
+    let tls = tls_fixture();
+    let host = HostPlatform::current().unwrap();
+    let agent_tgz = tar_gz(&[tar_entry(
+        b"bin/agent",
+        b'0',
+        &host_compatible_executable_bytes(&host),
+        b"",
+    )]);
+    let adapter = tar_gz(&[
+        tar_entry_mode(b"package/package.json", b'0', 0o644, b"{}", b""),
+        tar_entry_mode(
+            b"package/dist/index.js",
+            b'0',
+            0o644,
+            b"console.log(1)\n",
+            b"",
+        ),
+    ]);
+    let dep = tar_gz(&[tar_entry_mode(
+        b"package/index.js",
+        b'0',
+        0o644,
+        b"1\n",
+        b"",
+    )]);
+    let foreign = b"never fetched".to_vec();
+
+    let served: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let tampered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let port = {
+        let (served, tampered) = (Arc::clone(&served), Arc::clone(&tampered));
+        let (agent_tgz, adapter, dep) = (agent_tgz.clone(), adapter.clone(), dep.clone());
+        spawn_https_server(&tls, move |path| {
+            served.lock().unwrap().push(path.to_string());
+            ServerBehavior::Bytes(match path {
+                "/agent.tar.gz" => agent_tgz.clone(),
+                "/registry/@scope/adapter/-/adapter-1.0.0.tgz" => adapter.clone(),
+                "/registry/dep/-/dep-2.0.0.tgz"
+                    if tampered.load(std::sync::atomic::Ordering::SeqCst) =>
+                {
+                    tar_gz(&[tar_entry(b"package/index.js", b'0', b"changed\n", b"")])
+                }
+                "/registry/dep/-/dep-2.0.0.tgz" => dep.clone(),
+                _ => b"not found".to_vec(),
+            })
+        })
+    };
+    let packages: [(&str, &str, &[u8], &str); 3] = [
+        (
+            "node_modules/@scope/adapter",
+            "@scope/adapter/-/adapter-1.0.0.tgz",
+            &adapter,
+            "bin = { scope-adapter = \"dist/index.js\" }",
+        ),
+        (
+            "node_modules/@scope/adapter/node_modules/dep",
+            "dep/-/dep-2.0.0.tgz",
+            &dep,
+            "",
+        ),
+        (
+            "node_modules/foreign",
+            "foreign/-/foreign-1.0.0.tgz",
+            &foreign,
+            "optional = true\nos = [\"win32\"]",
+        ),
+    ];
+    let toml = npm_lock_recipe(&host, port, &agent_tgz, &packages);
+    let resolved = parse_recipe(&toml, RecipeSource::Embedded)
+        .unwrap()
+        .resolve(&host.platform_id, None)
+        .unwrap();
+    let opts = MaterializeOptions {
+        custom_roots: Some(Arc::clone(&tls.roots)),
+        host: Some(host.clone()),
+        ..MaterializeOptions::default()
+    };
+
+    // A changed tarball fails its integrity and publishes nothing.
+    tampered.store(true, std::sync::atomic::Ordering::SeqCst);
+    let store = AgentStore::open_at(dir.join("store"));
+    let err = store.materialize(resolved.clone(), &opts).err().unwrap();
+    assert_eq!(err.layer(), "provider", "{err}");
+    assert!(err.to_string().contains("expected sha512:"), "{err}");
+    assert!(store.list_entries().unwrap().is_empty());
+
+    tampered.store(false, std::sync::atomic::Ordering::SeqCst);
+    served.lock().unwrap().clear();
+    let mat = store.materialize(resolved, &opts).unwrap();
+    let root = mat.content_dir.join("adapter/node_modules");
+    assert_eq!(
+        std::fs::read(root.join("@scope/adapter/package.json")).unwrap(),
+        b"{}"
+    );
+    assert_eq!(
+        std::fs::read(root.join("@scope/adapter/node_modules/dep/index.js")).unwrap(),
+        b"1\n"
+    );
+    // The command is linked as npm links it, and its target is executable.
+    let link = root.join(".bin/scope-adapter");
+    assert_eq!(
+        std::fs::read_link(&link).unwrap(),
+        PathBuf::from("../@scope/adapter/dist/index.js")
+    );
+    let mode = std::fs::metadata(&link).unwrap().permissions().mode();
+    assert_eq!(mode & 0o111, 0o111, "{mode:o}");
+    // The other platform's optional package is never fetched.
+    let fetched = served.lock().unwrap().clone();
+    assert!(
+        !fetched.iter().any(|p| p.contains("foreign")),
+        "{fetched:?}"
+    );
+    assert_eq!(fetched.len(), 3, "{fetched:?}");
     drop(mat);
     let _ = std::fs::remove_dir_all(dir);
 }

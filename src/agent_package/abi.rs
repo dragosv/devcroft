@@ -278,10 +278,20 @@ pub fn verify_object_headers(
             .canonicalize()
             .ok()
             .is_some_and(|c| entry_paths.contains(&c));
+        // The artifact that put the file there: the one whose `dest` is the
+        // file, else the deepest one whose `dest` directory holds it (an
+        // `npm-lock` tree), else the primary.
         let matching_artifact = recipe
             .artifacts
             .iter()
             .find(|a| a.dest.as_deref() == Some(rel_str.as_ref()))
+            .or_else(|| {
+                recipe
+                    .artifacts
+                    .iter()
+                    .filter(|a| a.dest.as_deref().is_some_and(|d| rel.starts_with(d)))
+                    .max_by_key(|a| a.dest.as_deref().map_or(0, str::len))
+            })
             .unwrap_or(primary);
         inspect_file_if_native(&path, &rel_str, is_entry, matching_artifact)?;
     }

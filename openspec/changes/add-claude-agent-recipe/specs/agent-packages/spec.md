@@ -4,6 +4,22 @@
 
 This change SHALL extend `agent-packages` materialization with the `node-tarball` and `npm-lock` v3 layouts without running downloaded code on the host. The Claude recipe SHALL pin each component and platform payload, verify every lockfile tarball, declare `state_paths = [".claude", ".claude.json"]` and Linux-scoped `procfs = true`, and refuse any selected install script unless its omission is qualified. Interactive and ACP launches SHALL use their respective pinned executables, reserve `CLAUDE_CODE_EXECUTABLE` on every launch path, and keep session headers and credentials out of child arguments.
 
+#### Scenario: A tarball that differs from the lock publishes nothing
+- **WHEN** an `npm-lock` artifact is materialized and one package's tarball doesn't match its lockfile `sha512-` integrity
+- **THEN** materialization fails at layer `provider` naming the expected and actual SHA-512, and no object is published
+
+#### Scenario: Another platform's optional package is never fetched
+- **WHEN** the lock lists an optional package whose `os` or `cpu` excludes the platform being materialized
+- **THEN** that package is dropped when the recipe resolves, its tarball is never requested, and the object id doesn't depend on it
+
+#### Scenario: An install script devcroft would skip
+- **WHEN** a selected lockfile entry has `hasInstallScript` and its path isn't in the artifact's `omit_install_scripts`
+- **THEN** the recipe is refused at layer `config` naming the package, before anything is downloaded
+
+#### Scenario: The installed tree matches npm's
+- **WHEN** an `npm-lock` artifact is materialized
+- **THEN** each package is unpacked at its lockfile path without the tarball's top directory, links stay inside their package, and each top-level package's commands are linked under `node_modules/.bin` with executable targets
+
 #### Scenario: Both entrypoints use the same sandbox
 - **WHEN** the CLI and adapter are launched successively in either order
 - **THEN** both work from the verified read-only object, preserving settings, login and history across launches

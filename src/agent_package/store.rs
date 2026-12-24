@@ -2,7 +2,7 @@
 //! explicit install pins, store leases, and garbage-collection sweeps.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -13,9 +13,11 @@ use serde::{Deserialize, Serialize};
 use super::AgentPackageError;
 use super::abi::{HostPlatform, check_host_compatibility, verify_object_headers};
 use super::catalog::Catalog;
-use super::extract::{ExtractLimits, extract_artifact, verify_extracted_tree};
-use super::fetch::{FetchLimits, download_verified};
-use super::recipe::{ArtifactDecl, MacosSignature, RecipeSource, ResolvedRecipe};
+use super::extract::{ExtractLimits, extract_artifact, extract_npm_package, verify_extracted_tree};
+use super::fetch::{
+    ExpectedDigest, FetchLimits, default_root_store, download_digest, download_verified,
+};
+use super::recipe::{ArtifactDecl, Layout, MacosSignature, RecipeSource, ResolvedRecipe};
 use crate::provider::artifacts;
 
 /// Subdirectory inside the agent store holding explicit `agent install` pins.
@@ -181,20 +183,24 @@ impl AgentStore {
         // and re-signing in place would change the other artifact.
         let mut owners: BTreeMap<(u64, u64), Option<MacosSignature>> = BTreeMap::new();
         for (idx, art) in sorted_artifacts.iter().enumerate() {
-            let payload_path = downloads_dir.join(format!("artifact-{idx}.bin"));
-            download_verified(
-                &art.url,
-                art.sha256_hex(),
-                &payload_path,
-                opts.fetch_limits,
-                opts.custom_roots.clone(),
-            )?;
             // Artifacts never overwrite each other's files (extraction
             // creates every file new), so the names that appear now are
             // this one's; a hard link among them may still share an earlier
             // artifact's inode.
             let before = regular_files(&stage_content)?;
-            extract_artifact(art, &payload_path, &stage_content, opts.extract_limits)?;
+            if art.layout == Layout::NpmLock {
+                install_npm_tree(art, idx, &downloads_dir, &stage_content, opts)?;
+            } else {
+                let payload_path = downloads_dir.join(format!("artifact-{idx}.bin"));
+                download_verified(
+                    &art.url,
+                    art.sha256_hex(),
+                    &payload_path,
+                    opts.fetch_limits,
+                    opts.custom_roots.clone(),
+                )?;
+                extract_artifact(art, &payload_path, &stage_content, opts.extract_limits)?;
+            }
             let added: Vec<PathBuf> = regular_files(&stage_content)?
                 .difference(&before)
                 .cloned()
@@ -547,6 +553,111 @@ fn read_pins_in(pins_dir: &Path) -> Result<Vec<InstalledPin>, AgentPackageError>
 }
 
 /// Every regular file under `root`, without following symlinks.
+/// Installs an `npm-lock` artifact's packages under its `dest`
+/// (`add-claude-agent-recipe`): each tarball is checked against its SHA-512
+/// integrity and unpacked at its lockfile path, then each top-level
+/// package's commands are linked into `node_modules/.bin` and made
+/// executable, as npm does. No package script runs.
+fn install_npm_tree(
+    art: &ArtifactDecl,
+    idx: usize,
+    downloads_dir: &Path,
+    stage_content: &Path,
+    opts: &MaterializeOptions,
+) -> Result<(), AgentPackageError> {
+    let npm = art.npm.as_ref().ok_or_else(|| {
+        AgentPackageError::Provider(format!(
+            "npm-lock artifact `{}` carries no package list",
+            art.url
+        ))
+    })?;
+    // The digest is what the object id covers: a list that doesn't match
+    // it isn't the list the recipe resolved.
+    if npm.digest() != art.sha256 {
+        return Err(AgentPackageError::Provider(format!(
+            "npm-lock artifact `{}`: its package list doesn't match its digest {}",
+            art.url, art.sha256
+        )));
+    }
+    let dest = art
+        .dest
+        .as_deref()
+        .map(|d| d.trim_end_matches('/'))
+        .ok_or_else(|| {
+            AgentPackageError::Provider(format!("npm-lock artifact `{}` has no `dest`", art.url))
+        })?;
+    // One trust store for every package, not one per download.
+    let roots = opts
+        .custom_roots
+        .clone()
+        .unwrap_or_else(|| Arc::new(default_root_store()));
+    for (i, pkg) in npm.packages.iter().enumerate() {
+        let sha512 = pkg.sha512().filter(|_| pkg.url.starts_with(&art.url)).ok_or_else(|| {
+            AgentPackageError::Provider(format!(
+                "npm-lock artifact `{}`: package `{}` is not a SHA-512 tarball under the registry",
+                art.url, pkg.path
+            ))
+        })?;
+        let payload = downloads_dir.join(format!("artifact-{idx}-npm-{i}.tgz"));
+        download_digest(
+            &pkg.url,
+            ExpectedDigest::Sha512(sha512),
+            &payload,
+            opts.fetch_limits,
+            Some(Arc::clone(&roots)),
+        )?;
+        extract_npm_package(
+            &payload,
+            stage_content,
+            &format!("{dest}/{}", pkg.path),
+            opts.extract_limits,
+        )
+        .map_err(|e| match e {
+            AgentPackageError::Provider(m) => {
+                AgentPackageError::Provider(format!("npm package `{}`: {m}", pkg.path))
+            }
+            other => other,
+        })?;
+        let _ = std::fs::remove_file(&payload);
+    }
+
+    let modules = stage_content.join(dest).join("node_modules");
+    for pkg in npm.packages.iter().filter(|p| p.is_top_level()) {
+        let pkg_dir = stage_content.join(dest).join(&pkg.path);
+        let canon_pkg = pkg_dir
+            .canonicalize()
+            .map_err(|e| AgentPackageError::Provider(format!("{}: {e}", pkg_dir.display())))?;
+        for (name, rel) in &pkg.bin {
+            let target = pkg_dir.join(rel);
+            let canon = target
+                .canonicalize()
+                .ok()
+                .filter(|c| c.starts_with(&canon_pkg) && c.is_file())
+                .ok_or_else(|| {
+                    AgentPackageError::Provider(format!(
+                        "npm package `{}`: bin `{name}` (`{rel}`) is not a file inside the package",
+                        pkg.path
+                    ))
+                })?;
+            let mode = std::fs::metadata(&canon)
+                .map_err(|e| AgentPackageError::Provider(format!("{}: {e}", canon.display())))?
+                .mode();
+            std::fs::set_permissions(
+                &canon,
+                std::fs::Permissions::from_mode((mode & 0o777) | 0o555),
+            )
+            .map_err(|e| AgentPackageError::Provider(format!("{}: {e}", canon.display())))?;
+            let bin_dir = modules.join(".bin");
+            std::fs::create_dir_all(&bin_dir)
+                .map_err(|e| AgentPackageError::Provider(format!("{}: {e}", bin_dir.display())))?;
+            let link = bin_dir.join(name);
+            std::os::unix::fs::symlink(format!("../{}/{rel}", pkg.name()), &link)
+                .map_err(|e| AgentPackageError::Provider(format!("{}: {e}", link.display())))?;
+        }
+    }
+    Ok(())
+}
+
 fn regular_files(root: &Path) -> Result<BTreeSet<PathBuf>, AgentPackageError> {
     let io =
         |p: &Path, e: std::io::Error| AgentPackageError::Provider(format!("{}: {e}", p.display()));
