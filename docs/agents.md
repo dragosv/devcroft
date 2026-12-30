@@ -419,6 +419,38 @@ Embedded agent recipes are versioned in [agents/recipes/](../agents/recipes/) an
   - `fx 0.0.19` (comparator row): `unqualified` — fails `broker-route` because it bypasses `FX_GATEWAY_BASE_URL` with direct `CONNECT ai-gateway.vercel.sh:443`.
   - `linux-aarch64`: no qualifying rows recorded yet.
 
+### Measured without a recipe: pi
+
+[pi](https://pi.dev) 1.11.0 (`earendil-works/pi`) has no embedded recipe. It
+was measured on 2026-12-24 on macOS 27.3 arm64 from a user recipe, through
+`agent run` under Seatbelt against `fake-llm`, with a `pixi` project and an
+empty allowlist:
+
+- **Artifact.** Each GitHub release has standalone archives with SHA-256
+  digests, so pi needs no Node. The macOS one holds an ad-hoc signed Bun
+  binary without the hardened runtime (`minos` 13.0), which needs no
+  re-signing.
+- **Endpoint.** Only `providers.anthropic.baseUrl` in
+  `~/.pi/agent/models.json` moves it, and that value is a literal. pi
+  ignores `ANTHROPIC_BASE_URL`: without the file its requests went to
+  `api.anthropic.com` and were refused.
+- **What stops a recipe.** The broker's address changed at the next `up`, so
+  the file has to be rewritten each time. `[launch.home_json]` holds fixed
+  values only. For the measurement, the file was written by hand with
+  `devcroft exec` after each `up`.
+- **With that file,** `pi -p` wrote a file and ran a check with its `bash`
+  tool, and the host saw the file. Every request was
+  `POST /v1/messages?beta=true` on `broker0`, carrying the host's key in
+  `x-api-key`, while the sandbox held the placeholder.
+- **OSC 7501** is native. The TUI queries first, then sent
+  `state=idle:app=pi`, `working`, `done` and, at exit, `clear`.
+- **Other traffic.** With `PI_OFFLINE=1` nothing was refused. Without it, pi
+  also tried `github.com` and `pi.dev`; both were refused and the turn still
+  completed.
+- **ACP.** Its documentation describes an RPC mode of its own (`--mode rpc`), not ACP,
+  so `agent acp` can't attach an editor to it.
+- Not measured: a live provider, a provider other than Anthropic, and Linux.
+
 ### OSC 7501 status
 
 - `claude-code 2.1.332` emits OSC 7501 natively. Measured 2026-12-21 on macOS 27.3 arm64, through `agent run` under Seatbelt, with the broker pointed at `fake-llm` and a scripted terminal that answers as herdr-core does:

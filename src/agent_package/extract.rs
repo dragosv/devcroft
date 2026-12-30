@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use flate2::read::{DeflateDecoder, GzDecoder};
 
 use super::AgentPackageError;
-use super::recipe::{ArchiveFormat, ArtifactDecl, Layout};
+use super::recipe::{ArchiveFormat, ArtifactDecl, Layout, NODE_TARBALL_FILES};
 
 /// Safety bounds enforced during extraction before publication.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,7 +76,19 @@ pub fn extract_artifact(
             extract_single_binary(payload, &canon_root, dest_rel, limits)?;
         }
         Layout::Archive(ArchiveFormat::TarGz) => {
-            extract_tar_gz(payload, &canon_root, &target_root, limits, false)?;
+            extract_tar_gz(
+                payload,
+                &canon_root,
+                &target_root,
+                limits,
+                TarSelection::Everything,
+            )?;
+        }
+        Layout::NodeTarball => {
+            let dest = artifact.dest.as_deref().ok_or_else(|| {
+                AgentPackageError::Config("node-tarball artifact is missing `dest`".to_string())
+            })?;
+            extract_node_tarball(payload, &canon_root, dest, limits)?;
         }
         Layout::NpmLock => {
             return Err(AgentPackageError::Config(
@@ -255,7 +267,51 @@ pub fn extract_npm_package(
         )));
     }
     // Links resolve inside the package's own directory, not the whole object.
-    extract_tar_gz(payload, &target, &target, limits, true)
+    extract_tar_gz(payload, &target, &target, limits, TarSelection::BelowTop)
+}
+
+/// Unpacks a nodejs.org tarball's [`NODE_TARBALL_FILES`] into `dest`, and
+/// nothing else of it. Each must be there as a regular file.
+fn extract_node_tarball(
+    payload: &Path,
+    canon_root: &Path,
+    dest: &str,
+    limits: ExtractLimits,
+) -> Result<(), AgentPackageError> {
+    let comps = validate_rel_components(dest, true)?;
+    let target = join_no_symlink_dirs(canon_root, &comps, false)?;
+    std::fs::create_dir_all(&target)
+        .map_err(|e| AgentPackageError::Provider(format!("{}: {e}", target.display())))?;
+    extract_tar_gz(
+        payload,
+        &target,
+        &target,
+        limits,
+        TarSelection::FilesBelowTop(NODE_TARBALL_FILES),
+    )?;
+    for file in NODE_TARBALL_FILES {
+        let regular = target
+            .join(file)
+            .symlink_metadata()
+            .is_ok_and(|m| m.file_type().is_file());
+        if !regular {
+            return Err(AgentPackageError::Provider(format!(
+                "node-tarball has no regular file `{file}` below its top directory"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Which entries of a tarball are unpacked, and under what name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TarSelection {
+    /// Every entry, by its own path.
+    Everything,
+    /// Every entry, without its first path component.
+    BelowTop,
+    /// Only these files, named without the first path component.
+    FilesBelowTop(&'static [&'static str]),
 }
 
 /// Drops a tar path's first component (npm's `package/`); `None` for the
@@ -274,8 +330,9 @@ fn extract_tar_gz(
     canon_root: &Path,
     target_root: &Path,
     limits: ExtractLimits,
-    strip_first: bool,
+    select: TarSelection,
 ) -> Result<(), AgentPackageError> {
+    let strip_first = select != TarSelection::Everything;
     let file = File::open(payload)
         .map_err(|e| AgentPackageError::Provider(format!("{}: {e}", payload.display())))?;
     let counter = Arc::new(AtomicU64::new(0));
@@ -395,7 +452,7 @@ fn extract_tar_gz(
                 None if typeflag == b'5' && size == 0 => continue,
                 None => {
                     return Err(AgentPackageError::Provider(format!(
-                        "npm package entry `{clean_name}` is outside the package's top directory"
+                        "tarball entry `{clean_name}` is outside the tarball's top directory"
                     )));
                 }
             }
@@ -413,6 +470,27 @@ fn extract_tar_gz(
 
         tracker.count_entry(clean_name)?;
         let comps = validate_rel_components(clean_name, typeflag == b'5')?;
+        if let TarSelection::FilesBelowTop(files) = select
+            && !files.contains(&clean_name)
+        {
+            // Left out, but still read to reach the next header, and still
+            // counted against the expansion limits.
+            let baseline = tracker.compressed_counter.load(Ordering::Relaxed);
+            let mut buf = [0u8; 32 * 1024];
+            let mut skipped = 0u64;
+            while skipped < size {
+                let want = (size - skipped).min(buf.len() as u64) as usize;
+                decoder.read_exact(&mut buf[..want]).map_err(|e| {
+                    AgentPackageError::Provider(format!(
+                        "corrupt tar.gz stream while reading `{clean_name}`: {e}"
+                    ))
+                })?;
+                skipped += want as u64;
+                tracker.account_bytes(clean_name, skipped, baseline, None, want as u64)?;
+            }
+            discard_tar_padding(&mut decoder, size)?;
+            continue;
+        }
 
         match typeflag {
             b'5' => {

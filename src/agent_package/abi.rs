@@ -8,7 +8,7 @@ use object::read::elf::{ElfFile64, FileHeader as _, ProgramHeader as _};
 use object::read::macho::{MachHeader as _, MachOFatFile32, MachOFatFile64, MachOFile64};
 
 use super::AgentPackageError;
-use super::recipe::{ArtifactDecl, CpuArch, LinuxLibc, OsVersion, ResolvedRecipe};
+use super::recipe::{ArtifactDecl, CpuArch, LinuxLibc, OsVersion, ResolvedRecipe, object_argument};
 
 /// Detected host OS, architecture, platform ID, and Linux libc.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -261,6 +261,22 @@ pub fn verify_object_headers(
             )));
         }
         entry_paths.push(canon_entry);
+    }
+
+    // An `{object}/<path>` argument must name something the object holds.
+    let argv_tails = std::iter::once(&recipe.entrypoints.interactive)
+        .chain(recipe.entrypoints.acp.as_ref())
+        .flat_map(|argv| argv.iter().skip(1));
+    for rel in argv_tails.filter_map(|arg| object_argument(arg)) {
+        let inside = content_root
+            .join(rel)
+            .canonicalize()
+            .is_ok_and(|c| c.starts_with(&canon_root));
+        if !inside {
+            return Err(AgentPackageError::Provider(format!(
+                "entrypoint argument `{{object}}/{rel}` is missing in the object or resolves outside it"
+            )));
+        }
     }
 
     // Determine effective artifact constraints per platform (typically 1 artifact;

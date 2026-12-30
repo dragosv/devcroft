@@ -251,6 +251,30 @@ fn a_running_sandbox_attaches_to_its_recorded_acp_entrypoint() {
     assert_eq!(cmd, content.join("bin/acpfix").to_string_lossy());
     assert_eq!(args, vec!["acp".to_string()]);
 
+    // An `{object}/` argument becomes the object file's absolute path; one
+    // that resolves outside the object is refused.
+    let mut script = rec.clone();
+    script.resolved_recipe.entrypoints.acp = Some(vec![
+        "bin/acpfix".into(),
+        "{object}/lib/index.js".into(),
+        "--stdio".into(),
+    ]);
+    std::fs::create_dir_all(content.join("lib")).unwrap();
+    std::fs::write(content.join("lib/index.js"), "").unwrap();
+    let (_, args) = resolve_acp_argv(&content, &script).unwrap();
+    assert_eq!(
+        args,
+        [
+            content.join("lib/index.js").to_string_lossy().into_owned(),
+            "--stdio".to_string()
+        ]
+    );
+    std::fs::remove_file(content.join("lib/index.js")).unwrap();
+    std::fs::write(root.join("outside.js"), "").unwrap();
+    std::os::unix::fs::symlink(root.join("outside.js"), content.join("lib/index.js")).unwrap();
+    let err = resolve_acp_argv(&content, &script).unwrap_err();
+    assert!(err.to_string().contains("escapes object root"), "{err}");
+
     let _ = std::fs::remove_dir_all(&root);
 }
 

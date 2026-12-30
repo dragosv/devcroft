@@ -1766,3 +1766,146 @@ fn npm_package_unpacks_below_its_path_without_the_tarball_top_directory() {
     assert!(!dir.join("out").exists(), "{err}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A refused `node-tarball`: label, files, links, and what the error names.
+type NodeRefusal<'a> = (
+    &'a str,
+    Vec<(&'a str, u32, &'a [u8])>,
+    Vec<(&'a str, &'a str)>,
+    &'a str,
+);
+
+#[test]
+fn node_tarball_installs_only_the_runtime() {
+    let dir = scratch_dir("node-tarball");
+    let art = |dest: &str| ArtifactDecl {
+        url: "https://nodejs.example.invalid/node-v1.tar.gz".into(),
+        sha256: format!("sha256:{}", "0".repeat(64)),
+        layout: Layout::NodeTarball,
+        dest: Some(dest.into()),
+        arch: CpuArch::Aarch64,
+        min_os: OsVersion::parse("13.5").unwrap(),
+        libc: None,
+        macos_signature: None,
+        npm: None,
+    };
+    // A left-out file that isn't a multiple of 512 bytes comes first: the
+    // entries after it still line up.
+    let tgz = dir.join("node.tgz");
+    npm_tgz(
+        &tgz,
+        &[
+            ("node-v1/README.md", 0o644, &[b'r'; 700]),
+            ("node-v1/bin/node", 0o755, b"node-bytes"),
+            ("node-v1/lib/node_modules/npm/bin/npm-cli.js", 0o755, b"npm"),
+            ("node-v1/LICENSE", 0o644, b"license"),
+        ],
+        &[("node-v1/bin/npm", "../lib/node_modules/npm/bin/npm-cli.js")],
+    );
+    let out = dir.join("out");
+    extract_artifact(&art("node"), &tgz, &out, ExtractLimits::default()).unwrap();
+    assert_eq!(
+        std::fs::read(out.join("node/bin/node")).unwrap(),
+        b"node-bytes"
+    );
+    assert_eq!(std::fs::read(out.join("node/LICENSE")).unwrap(), b"license");
+    let names = |p: &Path| {
+        let mut v: Vec<String> = std::fs::read_dir(p)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        v.sort();
+        v
+    };
+    assert_eq!(names(&out.join("node")), ["LICENSE", "bin"]);
+    assert_eq!(names(&out.join("node/bin")), ["node"]);
+
+    // A runtime that is missing, or is a link, is refused; so is an unsafe
+    // path among the entries that would be left out, and expansion limits
+    // count those too.
+    let cases: [NodeRefusal<'_>; 3] = [
+        (
+            "missing",
+            vec![("n/LICENSE", 0o644, b"l")],
+            vec![],
+            "bin/node",
+        ),
+        (
+            "link",
+            vec![("n/LICENSE", 0o644, b"l"), ("n/bin/real", 0o755, b"x")],
+            vec![("n/bin/node", "../LICENSE")],
+            "bin/node",
+        ),
+        (
+            "escape",
+            vec![("n/../../evil", 0o644, b"x"), ("n/bin/node", 0o755, b"x")],
+            vec![],
+            "..",
+        ),
+    ];
+    for (label, files, links, needle) in cases {
+        let tgz = dir.join(format!("{label}.tgz"));
+        npm_tgz(&tgz, &files, &links);
+        let err = extract_artifact(
+            &art("node"),
+            &tgz,
+            &dir.join(format!("out-{label}")),
+            ExtractLimits::default(),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains(needle), "{label}: {err}");
+    }
+    let small = ExtractLimits {
+        max_expanded_bytes: 600,
+        ..ExtractLimits::default()
+    };
+    let err = extract_artifact(&art("node"), &tgz, &dir.join("out-small"), small).unwrap_err();
+    assert!(err.to_string().contains("max_expanded_bytes"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn node_tarball_and_object_arguments_are_validated_at_parse() {
+    let src = RecipeSource::User("/tmp/node-recipe.toml".into());
+    let node = |fields: &str| {
+        format!(
+            "{}\n[[platforms.macos-arm64.artifacts]]\nurl = \"https://nodejs.example.invalid/n.tar.gz\"\n\
+             sha256 = \"sha256:{}\"\nlayout = \"node-tarball\"\narch = \"aarch64\"\nmin_os = \"13.5\"\n{fields}\n",
+            minimal_valid_recipe_toml(),
+            "0".repeat(64)
+        )
+    };
+    parse_recipe(&node("dest = \"node\""), src.clone()).unwrap();
+    for (fields, needle) in [
+        ("", "must set `dest`"),
+        (
+            "dest = \"node\"\narchive_format = \"tar.gz\"",
+            "archive_format",
+        ),
+    ] {
+        let err = parse_recipe(&node(fields), src.clone()).unwrap_err();
+        assert!(err.to_string().contains(needle), "{needle}: {err}");
+    }
+
+    let acp = |argv: &str| {
+        minimal_valid_recipe_toml().replace(
+            "acp = [\"bin/fixture\", \"--acp\"]",
+            &format!("acp = {argv}"),
+        )
+    };
+    parse_recipe(
+        &acp("[\"bin/fixture\", \"{object}/lib/a.js\"]"),
+        src.clone(),
+    )
+    .unwrap();
+    for bad in [
+        "[\"{object}/bin/fixture\"]",
+        "[\"bin/fixture\", \"{object}\"]",
+        "[\"bin/fixture\", \"{object}/../a.js\"]",
+        "[\"bin/fixture\", \"--x={object}/a.js\"]",
+    ] {
+        let err = parse_recipe(&acp(bad), src.clone()).unwrap_err();
+        assert_eq!(err.layer(), "config", "{bad}: {err}");
+        assert!(err.to_string().contains("{object}"), "{bad}: {err}");
+    }
+}

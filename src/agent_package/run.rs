@@ -11,6 +11,7 @@ use crate::lifecycle::{AgentMetaState, RecordedAgent, required_keeper_protocol};
 use super::AgentPackageError;
 use super::abi::HostPlatform;
 use super::catalog::Catalog;
+use super::recipe::object_argument;
 use super::selection::{AgentCliFlags, format_up_remedy, select_auth_mode};
 use super::store::{AgentStore, MaterializeOptions, MaterializedAgent};
 use super::target::ResolvedTarget;
@@ -319,7 +320,9 @@ pub fn resolve_interactive_argv(
 
 /// Resolves `entrypoint` (a recorded recipe's interactive or ACP vector)
 /// to an absolute executable inside `content_dir` plus its arguments,
-/// refusing one that escapes the object.
+/// refusing one that escapes the object. An `{object}/<path>` argument
+/// becomes that file's absolute path under the same check; the caller's
+/// `extra_args` are passed as they are.
 pub(crate) fn resolve_entrypoint_argv(
     content_dir: &Path,
     recorded: &RecordedAgent,
@@ -340,17 +343,26 @@ pub(crate) fn resolve_entrypoint_argv(
             content_dir.display()
         ))
     })?;
-    let exe_path = canon_content.join(rel_exe);
-    let canon_exe = exe_path.canonicalize().map_err(|e| {
-        AgentPackageError::Provider(format!("agent entrypoint {}: {e}", exe_path.display()))
-    })?;
-    if !canon_exe.starts_with(&canon_content) {
-        return Err(AgentPackageError::Config(format!(
-            "agent entrypoint `{rel_exe}` escapes object root `{}`",
-            canon_content.display()
-        )));
-    }
-    let mut args: Vec<String> = parts.cloned().collect();
+    let in_object = |rel: &str| -> Result<String, AgentPackageError> {
+        let path = canon_content.join(rel);
+        let canon = path.canonicalize().map_err(|e| {
+            AgentPackageError::Provider(format!("agent entrypoint {}: {e}", path.display()))
+        })?;
+        if !canon.starts_with(&canon_content) {
+            return Err(AgentPackageError::Config(format!(
+                "agent entrypoint `{rel}` escapes object root `{}`",
+                canon_content.display()
+            )));
+        }
+        Ok(canon.to_string_lossy().into_owned())
+    };
+    let exe = in_object(rel_exe)?;
+    let mut args = parts
+        .map(|arg| match object_argument(arg) {
+            Some(rel) => in_object(rel),
+            None => Ok(arg.clone()),
+        })
+        .collect::<Result<Vec<String>, _>>()?;
     args.extend(extra_args.iter().cloned());
-    Ok((canon_exe.to_string_lossy().into_owned(), args))
+    Ok((exe, args))
 }

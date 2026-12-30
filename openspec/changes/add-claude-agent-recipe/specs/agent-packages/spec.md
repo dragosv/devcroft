@@ -20,6 +20,18 @@ This change SHALL extend `agent-packages` materialization with the `node-tarball
 - **WHEN** an `npm-lock` artifact is materialized
 - **THEN** each package is unpacked at its lockfile path without the tarball's top directory, links stay inside their package, and each top-level package's commands are linked under `node_modules/.bin` with executable targets
 
+#### Scenario: A private Node carries no package manager
+- **WHEN** a `node-tarball` artifact is materialized
+- **THEN** only `bin/node` and `LICENSE` are installed under its `dest`, and a tarball without either as a regular file is refused at layer `provider`
+
+#### Scenario: An interpreter's script comes from the object
+- **WHEN** an entrypoint argument after argv[0] is `{object}/<path>`
+- **THEN** the agent starts with that file's absolute path inside its object, whatever the session's working directory is
+
+#### Scenario: An object argument that leaves the object
+- **WHEN** an entrypoint uses `{object}` other than as `{object}/<safe relative path>` after argv[0]
+- **THEN** the recipe is refused at layer `config`, and a path that is missing or resolves outside the object is refused before the agent starts
+
 #### Scenario: Both entrypoints use the same sandbox
 - **WHEN** the CLI and adapter are launched successively in either order
 - **THEN** both work from the verified read-only object, preserving settings, login and history across launches

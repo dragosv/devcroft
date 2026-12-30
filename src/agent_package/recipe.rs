@@ -219,7 +219,15 @@ pub enum Layout {
     /// An npm package tree from a `package-lock.json` v3, each package
     /// pinned by its SHA-512 integrity ([`NpmLockDecl`]).
     NpmLock,
+    /// A nodejs.org release tarball, reduced to the runtime itself
+    /// ([`NODE_TARBALL_FILES`]): a private Node for a script agent.
+    NodeTarball,
 }
+
+/// What a `node-tarball` artifact installs, relative to its `dest`. The
+/// bundled `npm`, `npx` and `corepack` are left out: an agent's object
+/// carries no package manager.
+pub const NODE_TARBALL_FILES: &[&str] = &["bin/node", "LICENSE"];
 
 impl Layout {
     /// Layout tag (`"single-binary"` or `"archive"`).
@@ -228,13 +236,14 @@ impl Layout {
             Self::SingleBinary => "single-binary",
             Self::Archive(_) => "archive",
             Self::NpmLock => "npm-lock",
+            Self::NodeTarball => "node-tarball",
         }
     }
 
     /// Archive format if `Archive`.
     pub fn archive_format(&self) -> Option<ArchiveFormat> {
         match self {
-            Self::SingleBinary | Self::NpmLock => None,
+            Self::SingleBinary | Self::NpmLock | Self::NodeTarball => None,
             Self::Archive(fmt) => Some(*fmt),
         }
     }
@@ -472,6 +481,18 @@ pub const MAX_APPROVE_PLACEHOLDER_CHARS: u32 = 64;
 
 /// The placeholder in [`AuthBrokerDecl::endpoint_args`].
 pub const ENDPOINT_PLACEHOLDER: &str = "{endpoint}";
+
+/// Prefix of an entrypoint argument that names a file in the agent's own
+/// object: `{object}/<path>` becomes that file's absolute path at launch.
+/// An interpreter's script needs it, because a session's working directory
+/// is the project, not the object.
+pub const OBJECT_PLACEHOLDER: &str = "{object}";
+
+/// The object-relative path of a `{object}/<path>` entrypoint argument;
+/// `None` for a literal argument.
+pub fn object_argument(arg: &str) -> Option<&str> {
+    arg.strip_prefix(OBJECT_PLACEHOLDER)?.strip_prefix('/')
+}
 
 /// Platform-scoped authentication state kept under sandbox `HOME`.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1228,11 +1249,21 @@ fn validate_entrypoint(
             ),
         ));
     }
-    for arg in argv {
+    for (i, arg) in argv.iter().enumerate() {
         if arg.contains('\0') {
             return Err(cfg_err(
                 source,
                 format!("entrypoints.{name} contains NUL byte"),
+            ));
+        }
+        if arg.contains(OBJECT_PLACEHOLDER)
+            && (i == 0 || !object_argument(arg).is_some_and(is_safe_rel_path))
+        {
+            return Err(cfg_err(
+                source,
+                format!(
+                    "entrypoints.{name} {arg:?}: `{OBJECT_PLACEHOLDER}` is only valid as                      `{OBJECT_PLACEHOLDER}/<path inside the object>` after argv[0]"
+                ),
             ));
         }
     }
@@ -1563,6 +1594,27 @@ fn parse_artifact(
                 ));
             }
             Layout::NpmLock
+        }
+        "node-tarball" => {
+            if raw.archive_format.is_some() {
+                return Err(cfg_err(
+                    source,
+                    format!(
+                        "node-tarball artifact `{}` cannot set archive_format; it is always `tar.gz`",
+                        raw.url
+                    ),
+                ));
+            }
+            if raw.dest.is_none() {
+                return Err(cfg_err(
+                    source,
+                    format!(
+                        "node-tarball artifact `{}` must set `dest`, the directory `bin/node` goes in",
+                        raw.url
+                    ),
+                ));
+            }
+            Layout::NodeTarball
         }
         other => {
             return Err(cfg_err(
