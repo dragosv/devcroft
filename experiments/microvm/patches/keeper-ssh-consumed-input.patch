@@ -172,7 +172,16 @@
          let pending = self.pending.remove(&channel_id).unwrap_or_default();
          let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
          let req = SpawnRequest {
-@@ -189,9 +317,17 @@
+@@ -176,6 +304,8 @@
+             args,
+             cwd: cwd.to_string_lossy().into_owned(),
+             env: pending.env,
++            unset_env: Vec::new(),
++            temp_env: Vec::new(),
+             pty: pending.pty,
+         };
+ 
+@@ -189,9 +319,17 @@
          // Register cleanup even if sending the acknowledgement fails after the
          // child has already been spawned.
          let acknowledged = session.channel_success(channel_id);
@@ -192,7 +201,7 @@
  
          self.active.insert(
              channel_id,
-@@ -211,15 +347,15 @@
+@@ -211,15 +349,15 @@
  /// `keeper::connection`'s pump threads — this is the exact same "child
  /// process I/O is blocking" reality, just relayed to a different
  /// transport) and funneled through a `tokio` mpsc channel a spawned async
@@ -211,7 +220,7 @@
  ) -> SessionCleanup {
      enum Event {
          Stdout(Vec<u8>),
-@@ -229,6 +365,7 @@
+@@ -229,6 +367,7 @@
  
      let (tx, mut rx) = tokio::sync::mpsc::channel::<Event>(64);
      let (cleanup_tx, cleanup_rx) = std::sync::mpsc::channel();
@@ -219,7 +228,7 @@
  
      let stdout_handle = {
          let tx = tx.clone();
-@@ -289,6 +426,9 @@
+@@ -289,6 +428,9 @@
                      }
                  }
              };
@@ -229,7 +238,7 @@
              let _ = stdout_handle.join();
              if let Some(h) = stderr_handle {
                  let _ = h.join();
-@@ -301,17 +441,21 @@
+@@ -301,17 +443,21 @@
  
      let relay_cleanup = cleanup_tx.clone();
      tokio::spawn(async move {
@@ -253,7 +262,7 @@
                          let _ = relay_cleanup.send(SessionEvent::Cancel);
                          break;
                      }
-@@ -321,14 +465,17 @@
+@@ -321,14 +467,17 @@
                          .code
                          .unwrap_or_else(|| status.signal.map(|s| 128 + s).unwrap_or(1))
                          as u32;
@@ -278,7 +287,7 @@
  }
  
  /// A blocking read loop shared by the stdout/stderr pump threads above.
-@@ -646,13 +793,21 @@
+@@ -646,13 +795,21 @@
          &mut self,
          channel: ChannelId,
          data: &[u8],
@@ -305,7 +314,7 @@
          }
          Ok(())
      }
-@@ -663,7 +818,7 @@
+@@ -663,7 +820,7 @@
          _session: &mut Session,
      ) -> Result<(), Self::Error> {
          if let Some(active) = self.active.get_mut(&channel) {
@@ -314,7 +323,7 @@
          }
          Ok(())
      }
-@@ -927,6 +1082,292 @@
+@@ -927,6 +1084,292 @@
          authenticated_connection(client_key, authorized_key).await.1
      }
  
@@ -607,7 +616,7 @@
      #[tokio::test]
      async fn normal_keeper_rejects_remote_forwarding() {
          let key = PrivateKey::random(&mut rand::rng(), Algorithm::Ed25519).unwrap();
-@@ -1023,7 +1464,9 @@
+@@ -1023,7 +1466,9 @@
                      let mut output = Vec::new();
                      loop {
                          match next.wait().await.unwrap() {
@@ -618,7 +627,7 @@
                              russh::ChannelMsg::ExitStatus { exit_status } => {
                                  assert_eq!(exit_status, 0);
                                  break;
-@@ -1036,6 +1479,59 @@
+@@ -1036,6 +1481,59 @@
                  .await
                  .unwrap();
              }
@@ -678,7 +687,7 @@
          }
      }
  
-@@ -1086,6 +1582,123 @@
+@@ -1086,6 +1584,123 @@
          .unwrap();
      }
  

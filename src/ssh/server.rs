@@ -181,7 +181,7 @@ impl SessionStdin {
             return Ok(());
         }
         self.pending
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |pending| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |pending| {
                 pending
                     .checked_add(bytes.len())
                     .filter(|n| *n <= STDIN_BACKLOG_BYTES)

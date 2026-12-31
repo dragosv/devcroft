@@ -1759,6 +1759,22 @@ fn real_libkrun_vm_coding_agents_tls_and_broker_e2e() {
     h.sandbox_to_cleanup = None;
 }
 
+/// VM mode installs no agent package, so an agent flag is refused by name
+/// instead of being accepted and dropped.
+#[test]
+fn up_vm_refuses_agent_flags() {
+    let h = TempHarness::new("agentflags");
+    let proj = h.root.join("vmagent");
+    write_project_manifest(&proj, "vmagent", "nix");
+    for flags in [&["--agent", "codex"][..], &["--no-agent"][..]] {
+        let args: Vec<&str> = ["up", "--vm"].iter().chain(flags).copied().collect();
+        let up = h.run_in(&proj, &args, &[]);
+        let stderr = String::from_utf8_lossy(&up.stderr);
+        assert_eq!(up.status.code(), Some(2), "{flags:?}: {stderr}");
+        assert!(stderr.contains("not supported in VM mode"), "{stderr}");
+    }
+}
+
 #[test]
 fn up_vm_refuses_ungranted_egress_and_forward_and_why_explains() {
     let h = TempHarness::new("ungranted");

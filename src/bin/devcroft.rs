@@ -3609,6 +3609,14 @@ fn cli_up(args: &[String]) -> i32 {
     }
 
     if vm_flags.vm_mode == Some(true) {
+        // VM mode installs no agent package. An explicit request is refused
+        // rather than dropped; a configured default is reported once.
+        if agent_flags.has_selector() || agent_flags.drop_auth_state {
+            eprintln!(
+                "devcroft up: config: --agent*, --no-agent and --drop-auth-state are not supported in VM mode; drop them or drop --vm"
+            );
+            return 2;
+        }
         let user_config = match devcroft::config::load_user_config() {
             Ok(c) => c,
             Err(e) => {
@@ -3616,6 +3624,12 @@ fn cli_up(args: &[String]) -> i32 {
                 return 2;
             }
         };
+        if let Some(agent) = &user_config.agent {
+            eprintln!(
+                "devcroft: agent: VM mode does not install agent packages; starting without `{}`",
+                agent.name
+            );
+        }
         println!(
             "devcroft: bringing up opt-in VM sandbox '{}'...",
             manifest.sandbox.name

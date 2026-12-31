@@ -153,9 +153,9 @@
   },
   "keeper_fork": {
     "path": "guest-keeper/src/ssh_server.rs",
-    "sha256": "9e0095948d3f0634fab7e7598fe207aa2c88b447d12c661d05a2b76fda57882e",
+    "sha256": "5e1de8646f3670477a334b81d515f06b9ec7efe7af194fc669f5b5fe0eb9801f",
     "patch": "patches/keeper-ssh-consumed-input.patch",
-    "patch_sha256": "8f90e50db3563ac1f2f74d1e27d3e886efeca598009f92c93cde2c612787a325",
+    "patch_sha256": "a1bc213d2b77089d61977a4e06d84d33c12692e9e9194ac65e463f9e103ef8f3",
     "reconstruction": "Copy the recorded common-server baseline to the experimental ssh_server.rs, then apply the keeper patch there; do not patch the production source"
   }
 }
