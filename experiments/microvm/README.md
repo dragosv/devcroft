@@ -414,6 +414,9 @@ and tar, and `build.py` runs inside it. The VM's base image is the
 digest-pinned one in Lima's own config, and `build_editor.py` refuses to run
 if it differs. `--freeze-tools` repins the closure and records the contract.
 Resolving pins is the only step that still uses the VM's own apk and python3.
+`build_workload.py` takes `--freeze-tools` too. Both pin sets were repinned on
+2026-12-31, because Alpine's mirrors no longer serve some of the older package
+revisions; the receipts above record the earlier set.
 
 Two failures came first, and both are retained:
 

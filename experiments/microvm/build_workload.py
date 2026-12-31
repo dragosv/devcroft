@@ -22,6 +22,8 @@ REMOTE = "/tmp/devcroft-workload"
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--freeze-inputs", action="store_true", help="explicitly freeze a new Alpine APK closure")
+    p.add_argument("--freeze-tools", action="store_true",
+                   help="explicitly repin the orchestration closure and record the host contract")
     p.add_argument("--pins", type=Path, default=ROOT / "fixtures/workload-packages-aarch64.json")
     p.add_argument("--out", type=Path, default=ROOT / "artifacts/workload")
     p.add_argument("--extra-package", action="append", default=[])
@@ -43,7 +45,7 @@ def main():
     pins = args.pins
     if not pins.exists() and not args.freeze_inputs:
         p.error("initial package resolution requires --freeze-inputs")
-    image = orchestration.check_inputs(False)
+    image = orchestration.check_inputs(args.freeze_tools)
     env = dict(os.environ, LIMA_HOME=str(orchestration.LIMA_HOME))
 
     def lima(*args):
@@ -73,12 +75,13 @@ def main():
             lima("copy", pins, f"kernel-build:{REMOTE}/packages.json")
         wanted = {x["file"] for x in json.loads(pins.read_text())["packages"]} if pins.exists() else set()
         tools_pins = json.loads(orchestration.PINS.read_text())
-        wanted |= {x["file"] for x in [*tools_pins["bootstrap"], *tools_pins["packages"]]}
+        if not args.freeze_tools:
+            wanted |= {x["file"] for x in [*tools_pins["bootstrap"], *tools_pins["packages"]]}
         orchestration.stage_store(lima, REMOTE, out, ("apks", "tools-apks"), wanted)
-        tools, _ = orchestration.run(lima, REMOTE, out, "build.py", [
+        tools, host = orchestration.run(lima, REMOTE, out, "build.py", [
             *(["--freeze-inputs"] if args.freeze_inputs else []),
             *(f for name in args.extra_package for f in ("--extra-package", name)),
-            *(["--merge-bin-into-usr"] if args.merge_bin_into_usr else []), *compare], False)
+            *(["--merge-bin-into-usr"] if args.merge_bin_into_usr else []), *compare], args.freeze_tools)
         for name in ("toolchain.img", "data.seed.img", "packages.tar", "build.json", "packages.json"):
             lima("copy", f"kernel-build:{REMOTE}/{name}", out / name)
         lima("shell", "kernel-build", bb, "sh", "-c", f"cd {REMOTE} && {bb} tar -cf used-apks.tar tools-apks")
@@ -92,6 +95,8 @@ def main():
         receipt = json.loads((out / "build.json").read_text())
         receipt["lima_image"] = image
         (out / "build.json").write_text(json.dumps(receipt, indent=2) + "\n")
+        if args.freeze_tools:
+            orchestration.write_pins(tools, host, image)
         if args.freeze_inputs:
             pins.write_text((out / "packages.json").read_text())
         print((out / "build.json").read_text())
