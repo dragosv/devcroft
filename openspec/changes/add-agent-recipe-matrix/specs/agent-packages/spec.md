@@ -89,3 +89,46 @@ recorded before the field SHALL read as declaring none.
 #### Scenario: A recipe without it
 - **WHEN** a recipe declares no `[launch] args`, or an empty list
 - **THEN** its `recipe_digest` is the one it had before the field existed
+
+### Requirement: A recipe can have its broker endpoint written into its own configuration
+A recipe's `[auth.<mode>.broker]` MAY declare `endpoint_json`: entries keyed
+`<relative-path>#/<json-pointer>`, each a string that contains `{endpoint}`.
+On every `up` that starts the keeper with the recipe selected, devcroft SHALL
+set each key, host-side and before the agent starts, to its string with
+`{endpoint}` replaced by the URL the sandbox holds under the broker's
+`endpoint_env`, replacing any value already there. It SHALL use the safe
+update contract of `agent-packages`, creating the file and any missing objects
+on the way, and every other key in the file SHALL survive.
+
+A redirected, non-regular or malformed target, or a value on the path that
+isn't an object, SHALL be left unchanged, and `up` SHALL print one warning that
+names the file and says the agent has no broker endpoint, and continue.
+
+The recipe SHALL be refused at layer `config` when a key names a file outside
+its `state_paths`, a value lacks `{endpoint}` or holds NUL, a key equals or is
+nested with another key `up` writes (`endpoint_json`, `[launch.home_json]` or
+`approve_placeholder`), or the recipe declares more than one auth mode. The
+entries SHALL feed `recipe_digest` only when declared.
+
+#### Scenario: pi reaches the broker after a restart
+- **WHEN** the `pi` recipe declares
+  `".pi/agent/models.json#/providers/anthropic/baseUrl" = "{endpoint}"`, and
+  the sandbox is brought down and up again, so its proxy has another port
+- **THEN** `models.json` names the new `http://127.0.0.1:<port>/broker<n>`, and
+  the next `agent run` sends its model request to the broker
+- **AND** a provider the user added to `models.json` is still there
+
+#### Scenario: A file that can't be updated
+- **WHEN** `models.json` holds malformed JSON, or a process in the sandbox
+  replaced it with a symbolic link, and the sandbox is brought up again
+- **THEN** `up` prints one warning naming the file and the missing endpoint,
+  changes neither the file nor the link's target, and the sandbox starts
+- **AND** the proxy refuses the agent's direct requests to the brokered host
+
+#### Scenario: A fixed value in the wrong field
+- **WHEN** an `endpoint_json` value doesn't contain `{endpoint}`
+- **THEN** the recipe is refused at layer `config`, naming `launch.home_json`
+
+#### Scenario: A recipe without it
+- **WHEN** a recipe's broker declares no `endpoint_json`
+- **THEN** its `recipe_digest` is the one it had before the field existed

@@ -16,6 +16,9 @@ The owner wants every agent that can be packaged to have a recipe and a row.
     binary;
   - **Cursor** from `downloads.cursor.com`'s `agent-cli-package`;
   - **Qwen Code** from its npm bundle with a private Node from nodejs.org.
+- A seventh recipe, **pi**, from its GitHub release (added 2026-12-31). It
+  reads its endpoint only from its own JSON file, so a recipe's broker gains
+  `endpoint_json`, which `up` writes at each start (design D11).
 - Each recipe's `[auth.<mode>]` comes from the broker measurements already in
   `docs/agents.md` ("Whose endpoint can be moved"), re-measured on the pinned
   version. Cursor, which can't be brokered, ships a mode without a broker.

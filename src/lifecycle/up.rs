@@ -2748,28 +2748,26 @@ fn up_process(
     // The selected recipe's settings (`add-claude-agent-recipe` 1.4), now
     // that `env` holds the placeholder this `up` issued: the proxy's token
     // is new each time it starts, so an agent that records the key it was
-    // told to use (Claude Code) is told again here. Host-side, before the
+    // told to use (Claude Code) is told again here. So is its port, for an
+    // agent that reads its endpoint from its own file (pi, `endpoint_json`,
+    // `add-agent-recipe-matrix` D11). Host-side, before the
     // keeper starts anything.
     if let Some(p) = prepared
         && let state::AgentMetaState::Selected(rec) = &p.next_state
     {
         let recipe = &rec.resolved_recipe;
-        let placeholder = recipe
-            .auth
-            .broker
-            .as_ref()
-            .and_then(|b| env.get(&b.env))
+        let broker = recipe.auth.broker.as_ref();
+        let placeholder = broker.and_then(|b| env.get(&b.env)).map(String::as_str);
+        let endpoint = broker
+            .and_then(|b| env.get(&b.endpoint_env))
             .map(String::as_str);
         for problem in crate::agent_package::apply_recipe_home_settings(
             &artifact_for_home,
             recipe,
             placeholder,
+            endpoint,
         ) {
-            eprintln!(
-                "devcroft: warning: agent `{}`: left {problem} in the sandbox HOME unchanged \
-                 (fallback: the agent starts and may ask its first-run questions itself)",
-                rec.recipe
-            );
+            eprintln!("devcroft: warning: agent `{}`: left {problem}", rec.recipe);
         }
     }
 

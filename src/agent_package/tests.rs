@@ -1416,7 +1416,8 @@ fn recipe_home_settings_fill_absent_keys_replace_the_approval_and_never_follow_l
 
     // Absent file: created with every entry, owner-only.
     assert!(
-        apply_recipe_home_settings(&artifact, &recipe, Some("sk-devcroft-0123abcdef")).is_empty()
+        apply_recipe_home_settings(&artifact, &recipe, Some("sk-devcroft-0123abcdef"), None)
+            .is_empty()
     );
     assert_eq!(
         read(),
@@ -1434,7 +1435,9 @@ fn recipe_home_settings_fill_absent_keys_replace_the_approval_and_never_follow_l
         r#"{"onboarded": false, "ui": {"theme": "light", "font": 3}, "keys": {"approved": ["old111"], "rejected": ["x"]}, "login": "keep"}"#,
     )
     .unwrap();
-    assert!(apply_recipe_home_settings(&artifact, &recipe, Some("sk-devcroft-99ffee")).is_empty());
+    assert!(
+        apply_recipe_home_settings(&artifact, &recipe, Some("sk-devcroft-99ffee"), None).is_empty()
+    );
     assert_eq!(
         read(),
         serde_json::json!({"onboarded": false, "ui": {"theme": "light", "font": 3},
@@ -1442,7 +1445,7 @@ fn recipe_home_settings_fill_absent_keys_replace_the_approval_and_never_follow_l
     );
     // Without a placeholder (a mode with no broker), only absent keys.
     std::fs::write(&file, "{}").unwrap();
-    assert!(apply_recipe_home_settings(&artifact, &recipe, None).is_empty());
+    assert!(apply_recipe_home_settings(&artifact, &recipe, None, None).is_empty());
     assert_eq!(
         read(),
         serde_json::json!({"onboarded": true, "ui": {"theme": "dark"}})
@@ -1455,7 +1458,7 @@ fn recipe_home_settings_fill_absent_keys_replace_the_approval_and_never_follow_l
         (r#"{"ui": "flat"}"#, "not an object"),
     ] {
         std::fs::write(&file, contents).unwrap();
-        let problems = apply_recipe_home_settings(&artifact, &recipe, Some("sk-devcroft-1"));
+        let problems = apply_recipe_home_settings(&artifact, &recipe, Some("sk-devcroft-1"), None);
         assert_eq!(problems.len(), 1, "{contents}: {problems:?}");
         assert!(
             problems[0].contains(".config/fixture/state.json") && problems[0].contains(why),
@@ -1469,7 +1472,7 @@ fn recipe_home_settings_fill_absent_keys_replace_the_approval_and_never_follow_l
     std::fs::write(&outside, "{}").unwrap();
     std::fs::remove_file(&file).unwrap();
     std::os::unix::fs::symlink(&outside, &file).unwrap();
-    let problems = apply_recipe_home_settings(&artifact, &recipe, Some("sk-devcroft-1"));
+    let problems = apply_recipe_home_settings(&artifact, &recipe, Some("sk-devcroft-1"), None);
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), "{}");
     assert!(
@@ -1478,6 +1481,171 @@ fn recipe_home_settings_fill_absent_keys_replace_the_approval_and_never_follow_l
             .file_type()
             .is_symlink()
     );
+    let _ = std::fs::remove_dir_all(&artifact);
+}
+
+/// `minimal_valid_recipe_toml` with an `endpoint_json` table after its broker.
+fn with_endpoint_json(entries: &str) -> String {
+    minimal_valid_recipe_toml().replace(
+        "placeholder = \"sk-devcroft-{}\"\n",
+        &format!(
+            "placeholder = \"sk-devcroft-{{}}\"\n\n[auth.api-key.broker.endpoint_json]\n{entries}\n"
+        ),
+    )
+}
+
+/// `add-agent-recipe-matrix` D11: `endpoint_json` is validated, never
+/// overlaps another key `up` writes, and changes the digest only when
+/// declared.
+#[test]
+fn endpoint_json_validates_and_changes_the_digest_only_when_declared() {
+    let src = RecipeSource::User("/tmp/endpoint-json-recipe.toml".into());
+    let resolve = |toml: &str| {
+        parse_recipe(toml, src.clone())
+            .unwrap()
+            .resolve("macos-arm64", None)
+            .unwrap()
+    };
+    let key = "\".config/fixture/m.json#/p/a/baseUrl\"";
+    let plain = resolve(minimal_valid_recipe_toml());
+    let bare = resolve(&with_endpoint_json(&format!("{key} = \"{{endpoint}}\"")));
+    let v1 = resolve(&with_endpoint_json(&format!("{key} = \"{{endpoint}}/v1\"")));
+    assert_ne!(bare.recipe_digest(), plain.recipe_digest());
+    assert_ne!(bare.recipe_digest(), v1.recipe_digest());
+    assert_eq!(bare.object_id(), plain.object_id());
+    assert_eq!(
+        resolve(&with_endpoint_json("")).recipe_digest(),
+        plain.recipe_digest()
+    );
+    // A `Meta` without the field still reads, and doesn't gain it.
+    let recorded = serde_json::to_string(&plain).unwrap();
+    assert!(!recorded.contains("endpoint_json"));
+    let back: super::recipe::ResolvedRecipe = serde_json::from_str(&recorded).unwrap();
+    assert_eq!(back, plain);
+
+    let home_json = |entry: &str, toml: String| {
+        toml.replace(
+            "[launch.env]\nFIXTURE_MODE = \"1\"",
+            &format!("[launch.env]\nFIXTURE_MODE = \"1\"\n\n[launch.home_json]\n{entry}"),
+        )
+    };
+    let good = with_endpoint_json(&format!("{key} = \"{{endpoint}}\""));
+    // Another key of the same object doesn't overlap.
+    resolve(&home_json(
+        "\".config/fixture/m.json#/p/a/baseUrl2\" = true",
+        good.clone(),
+    ));
+    let approval = "approve_placeholder = \".config/fixture/m.json#/p\"\n\
+                    approve_placeholder_chars = 20\n\n[auth.api-key.broker.endpoint_json]";
+    for (toml, why) in [
+        (
+            with_endpoint_json("\".bashrc#/x\" = \"{endpoint}\""),
+            "none of the recipe's state_paths",
+        ),
+        (
+            with_endpoint_json("\".config/fixture/../m.json#/x\" = \"{endpoint}\""),
+            "invalid path",
+        ),
+        (
+            with_endpoint_json(&format!("{key} = \"http://127.0.0.1:1\"")),
+            "launch.home_json",
+        ),
+        (
+            with_endpoint_json(&format!("{key} = \"{{endpoint}}\\u0000\"")),
+            "NUL",
+        ),
+        (
+            home_json(&format!("{key} = \"x\""), good.clone()),
+            "overlaps",
+        ),
+        (
+            home_json("\".config/fixture/m.json#/p\" = \"x\"", good.clone()),
+            "overlaps",
+        ),
+        (
+            with_endpoint_json(&format!(
+                "{key} = \"{{endpoint}}\"\n\".config/fixture/m.json#/p/a\" = \"{{endpoint}}\""
+            )),
+            "overlaps",
+        ),
+        (
+            good.replace("[auth.api-key.broker.endpoint_json]", approval),
+            "overlaps",
+        ),
+        (
+            good.replace(
+                "[[platforms.linux-aarch64.artifacts]]",
+                "[auth.login]\nplatforms = [\"macos-arm64\"]\n\n\
+                 [[platforms.linux-aarch64.artifacts]]",
+            ),
+            "one auth mode",
+        ),
+    ] {
+        let err = parse_recipe(&toml, src.clone()).unwrap_err();
+        assert_eq!(err.layer(), "config", "{err}");
+        assert!(err.to_string().contains(why), "wanted {why:?}: {err}");
+    }
+}
+
+/// `add-agent-recipe-matrix` D11, on the embedded pi recipe: each `up`
+/// replaces the endpoint, keeps the user's other settings, and never writes
+/// through a link.
+#[test]
+fn pi_gets_the_current_broker_endpoint_in_its_models_file() {
+    use super::home_config::apply_recipe_home_settings;
+    let recipe = load_embedded_recipes()
+        .unwrap()
+        .into_iter()
+        .find(|r| r.name == "pi")
+        .unwrap()
+        .resolve("macos-arm64", None)
+        .unwrap();
+    let artifact = scratch_dir("endpoint-json");
+    let file = artifact.join("home/.pi/agent/models.json");
+    let read =
+        || -> serde_json::Value { serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap() };
+    let apply = |endpoint| apply_recipe_home_settings(&artifact, &recipe, Some("ph"), endpoint);
+
+    let first = "http://127.0.0.1:40001/broker0";
+    assert!(apply(Some(first)).is_empty());
+    assert_eq!(
+        read(),
+        serde_json::json!({"providers": {"anthropic": {"baseUrl": first}}})
+    );
+    // The next `up` has another port; what the user added stays.
+    std::fs::write(
+        &file,
+        r#"{"providers": {"anthropic": {"baseUrl": "http://127.0.0.1:40001/broker0", "x": 1}, "local": {"baseUrl": "http://127.0.0.1:1"}}}"#,
+    )
+    .unwrap();
+    let second = "http://127.0.0.1:40002/broker0";
+    assert!(apply(Some(second)).is_empty());
+    let want = serde_json::json!({"providers": {
+        "anthropic": {"baseUrl": second, "x": 1}, "local": {"baseUrl": "http://127.0.0.1:1"}}});
+    assert_eq!(read(), want);
+    // No endpoint, nothing to write.
+    assert!(apply(None).is_empty());
+    assert_eq!(read(), want);
+
+    // A file that can't be updated is left alone, and the message says the
+    // agent has no endpoint, not that it asks first-run questions.
+    std::fs::write(&file, "{broken").unwrap();
+    let outside = artifact.join("outside.json");
+    std::fs::write(&outside, "{}").unwrap();
+    for link in [false, true] {
+        if link {
+            std::fs::remove_file(&file).unwrap();
+            std::os::unix::fs::symlink(&outside, &file).unwrap();
+        }
+        let problems = apply(Some(first));
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(
+            problems[0].contains(".pi/agent/models.json")
+                && problems[0].contains("without its broker endpoint"),
+            "{problems:?}"
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "{}");
     let _ = std::fs::remove_dir_all(&artifact);
 }
 

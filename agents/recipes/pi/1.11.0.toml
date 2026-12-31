@@ -1,0 +1,40 @@
+# Generated from agents/seed.toml by scripts/gen-agent-recipes.py; do not edit by hand.
+# upstream=earendil-works/pi tag=v1.11.0 revision=2026-12-release-pin
+schema_version = 1
+name = "pi"
+version = "1.11.0"
+acp = false
+state_paths = [".pi"]
+reserved_env = []
+hosts = ["api.anthropic.com"]
+default_auth = "api-key"
+
+[components]
+pi = "1.11.0"
+
+[entrypoints]
+interactive = ["pi/pi"]
+
+[launch.env]
+PI_OFFLINE = "1"
+
+[requires.macos-arm64]
+system_data = ["icu"]
+
+[auth.api-key.broker]
+host = "api.anthropic.com"
+header = "x-api-key"
+env = "ANTHROPIC_API_KEY"
+endpoint_env = "ANTHROPIC_BASE_URL"
+placeholder = "sk-ant-api03-{}"
+
+[auth.api-key.broker.endpoint_json]
+".pi/agent/models.json#/providers/anthropic/baseUrl" = "{endpoint}"
+
+[[platforms.macos-arm64.artifacts]]
+url = "https://github.com/earendil-works/pi/releases/download/v1.11.0/pi-darwin-arm64.tar.gz"
+sha256 = "sha256:44628583b354ea6ed3652befc8fbedffdea637086cd845d2e10e8347f2436621"
+layout = "archive"
+archive_format = "tar.gz"
+arch = "aarch64"
+min_os = "13.0"

@@ -187,6 +187,35 @@ shared, and the TUI says so in one warning at every start. Not measured:
 whether features keyed to the `openai` provider (ChatGPT account features,
 the remote model catalog) are missed with an API key.
 
+**D11. pi's endpoint goes into its own file at each `up`.** pi 1.11.0
+(`earendil-works/pi`) is a seventh recipe, `macos-arm64` only. It ignores
+`ANTHROPIC_BASE_URL` and takes its endpoint only from a literal in
+`~/.pi/agent/models.json` (measured 2026-12-24), while the broker's port is
+new each time the proxy starts. `[launch.home_json]` can't carry it: its
+values are fixed and it never replaces one. So the broker gets
+`endpoint_json`, keyed like `home_json`, whose `{endpoint}` `up` replaces with
+the URL it exports as `endpoint_env`. It goes through the same safe update,
+in the same pass, as `home_json` and `approve_placeholder`.
+
+- **It overwrites its own key.** An address from an earlier `up` is dead, and
+  a brokered host is reachable only through the broker, so there is no value
+  of the user's worth keeping there. Other keys survive.
+- **A file it can't update is a warning, not a failed `up`.** The agent's
+  direct requests are then refused by the proxy, so nothing opens; the
+  warning says so and how to recover.
+- **One auth mode only, for now.** After a switch to a mode without the
+  broker, the dead address would stay in the file. No recipe needs both, so
+  the parser refuses the combination instead of leaving it to be found.
+- **No overlap.** A key equal to, above or below another key `up` writes is
+  refused, so the result never depends on write order.
+
+Rejected: a wrapper script that writes the file at launch, which would need
+an executable that isn't the vendor's in the object. Rejected: a fixed proxy
+port, which two sandboxes would compete for.
+
+pi has no qualification row yet. All its probes were measured on macOS 27.3,
+but the model turns only against `fake-llm`, which never qualifies a recipe.
+
 ## Risks / Trade-offs
 
 - [A Node-based package carries a fat Mach-O or a native addon the header

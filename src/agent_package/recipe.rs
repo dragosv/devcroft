@@ -459,6 +459,14 @@ pub struct AuthBrokerDecl {
     /// sandbox's `endpoint_env` holds (`add-agent-recipe-matrix` D3).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub endpoint_args: Vec<String>,
+    /// For an agent that takes its endpoint only from its own JSON
+    /// configuration (pi 1.11.0: `models.json`), keyed
+    /// `<relative-path>#/<json-pointer>` like [`LoadedRecipe::home_json`].
+    /// Each `{endpoint}` in a value is the broker URL. Unlike `home_json`,
+    /// `up` replaces what is there: the URL holds the proxy's port, which is
+    /// new each time it starts (`add-agent-recipe-matrix` D11).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub endpoint_json: BTreeMap<String, String>,
     /// For an agent that asks before it uses a key it finds in its
     /// environment (Claude Code): where it records the keys it was told to
     /// use. `up` puts this mode's placeholder there (`add-claude-agent-recipe`
@@ -479,7 +487,8 @@ pub struct PlaceholderApproval {
 /// The largest [`PlaceholderApproval::chars`] a recipe may declare.
 pub const MAX_APPROVE_PLACEHOLDER_CHARS: u32 = 64;
 
-/// The placeholder in [`AuthBrokerDecl::endpoint_args`].
+/// The placeholder in [`AuthBrokerDecl::endpoint_args`] and
+/// [`AuthBrokerDecl::endpoint_json`].
 pub const ENDPOINT_PLACEHOLDER: &str = "{endpoint}";
 
 /// Prefix of an entrypoint argument that names a file in the agent's own
@@ -657,6 +666,7 @@ struct RawAuthBroker {
     placeholder: Option<String>,
     #[serde(default)]
     endpoint_args: Option<Vec<String>>,
+    endpoint_json: Option<BTreeMap<String, String>>,
     approve_placeholder: Option<String>,
     approve_placeholder_chars: Option<u32>,
 }
@@ -987,6 +997,20 @@ pub fn parse_recipe(text: &str, source: RecipeSource) -> Result<LoadedRecipe, Ag
                         args
                     }
                 };
+                let endpoint_json = b.endpoint_json.unwrap_or_default();
+                for (key, value) in &endpoint_json {
+                    let field = format!("auth.{mode}.broker.endpoint_json");
+                    validate_home_json_key(&source, &field, key, &raw.state_paths)?;
+                    if !value.contains(ENDPOINT_PLACEHOLDER) || value.contains('\0') {
+                        return Err(cfg_err(
+                            &source,
+                            format!(
+                                "{field} `{key}` must name `{ENDPOINT_PLACEHOLDER}` and hold no \
+                                 NUL; a fixed value goes in `launch.home_json`"
+                            ),
+                        ));
+                    }
+                }
                 let approve_placeholder = match (b.approve_placeholder, b.approve_placeholder_chars)
                 {
                     (None, None) => None,
@@ -1025,6 +1049,7 @@ pub fn parse_recipe(text: &str, source: RecipeSource) -> Result<LoadedRecipe, Ag
                     endpoint_env: b.endpoint_env,
                     placeholder: b.placeholder,
                     endpoint_args,
+                    endpoint_json,
                     approve_placeholder,
                 })
             }
@@ -1187,6 +1212,8 @@ pub fn parse_recipe(text: &str, source: RecipeSource) -> Result<LoadedRecipe, Ag
         home_json.insert(key, value);
     }
 
+    validate_endpoint_json_overlap(&source, &auth, &home_json)?;
+
     // Literal arguments: the broker endpoint has its own field, which `agent
     // run` fills in from the sandbox (`endpoint_args`).
     if let Some(bad) = raw
@@ -1323,6 +1350,67 @@ fn validate_home_json_key(
         ));
     }
     Ok(())
+}
+
+/// Refuses an `endpoint_json` whose result would depend on what else `up`
+/// writes: a key equal to, above or below another key it sets, or a second
+/// auth mode, which would start with the previous mode's dead endpoint still
+/// in the agent's file.
+fn validate_endpoint_json_overlap(
+    source: &RecipeSource,
+    auth: &BTreeMap<String, AuthModeDecl>,
+    home_json: &BTreeMap<String, serde_json::Value>,
+) -> Result<(), AgentPackageError> {
+    for (mode, decl) in auth {
+        let Some(broker) = decl.broker.as_ref().filter(|b| !b.endpoint_json.is_empty()) else {
+            continue;
+        };
+        if auth.len() > 1 {
+            return Err(cfg_err(
+                source,
+                format!(
+                    "auth.{mode}.broker.endpoint_json is only supported in a recipe with one \
+                     auth mode"
+                ),
+            ));
+        }
+        let keys: Vec<&str> = broker.endpoint_json.keys().map(String::as_str).collect();
+        for (i, key) in keys.iter().enumerate() {
+            let others = keys[i + 1..]
+                .iter()
+                .copied()
+                .chain(home_json.keys().map(String::as_str))
+                .chain(
+                    broker
+                        .approve_placeholder
+                        .as_ref()
+                        .map(|a| a.json_key.as_str()),
+                );
+            for other in others {
+                if json_keys_overlap(key, other) {
+                    return Err(cfg_err(
+                        source,
+                        format!(
+                            "auth.{mode}.broker.endpoint_json `{key}` overlaps `{other}`, which \
+                             `up` also writes"
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether two `<path>#/<pointer>` keys name the same value of one file, or
+/// one names an object holding the other.
+fn json_keys_overlap(a: &str, b: &str) -> bool {
+    let (Some((file_a, ptr_a)), Some((file_b, ptr_b))) = (a.split_once('#'), b.split_once('#'))
+    else {
+        return false;
+    };
+    std::path::Path::new(file_a) == std::path::Path::new(file_b)
+        && ptr_a.split('/').zip(ptr_b.split('/')).all(|(x, y)| x == y)
 }
 
 fn parse_requires(
@@ -2207,6 +2295,14 @@ impl ResolvedRecipe {
                 if !b.endpoint_args.is_empty() {
                     h.update(b"endpoint_args");
                     feed_str_slice(&mut h, &b.endpoint_args);
+                }
+                if !b.endpoint_json.is_empty() {
+                    h.update(b"endpoint_json");
+                    feed_u32(&mut h, b.endpoint_json.len() as u32);
+                    for (key, value) in &b.endpoint_json {
+                        feed_str(&mut h, key);
+                        feed_str(&mut h, value);
+                    }
                 }
                 if let Some(a) = &b.approve_placeholder {
                     h.update(b"approve_placeholder");

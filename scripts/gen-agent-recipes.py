@@ -181,6 +181,9 @@ def render_recipe(recipe: dict[str, object], registry_info: dict[str, object]) -
                 if key in mode_cfg["broker"]:
                     lines.append(f"{key} = {fmt_val(mode_cfg['broker'][key])}")
             lines.append("")
+            emit_kv_section(
+                lines, f"auth.{mode}.broker.endpoint_json", dict(mode_cfg["broker"].get("endpoint_json", {}))
+            )
         state = dict(mode_cfg.get("state", {}))
         for platform in sorted(state):
             emit_kv_section(lines, f"auth.{mode}.state.{platform}", dict(state[platform]))

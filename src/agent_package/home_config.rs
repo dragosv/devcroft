@@ -8,7 +8,7 @@ use std::path::Path;
 use serde_json::{Map, Value};
 
 use super::AgentPackageError;
-use super::recipe::{ResolvedRecipe, is_safe_rel_path};
+use super::recipe::{ENDPOINT_PLACEHOLDER, ResolvedRecipe, is_safe_rel_path};
 use crate::runtime::owned_dir::OwnedDir;
 
 /// Merges `managed_entries` into the JSON object at `<artifact_dir>/home/<rel_path>`,
@@ -30,18 +30,23 @@ pub fn merge_json_in_sandbox_home(
 
 /// Writes a selected recipe's settings into its sandbox `HOME`
 /// (`add-claude-agent-recipe` 1.4): each `[launch.home_json]` entry where its
-/// key is absent, and, when the mode's broker declares `approve_placeholder`,
-/// that array replaced by the trailing characters of `placeholder`, the value
-/// this `up` gave the sandbox. Every other key survives.
+/// key is absent; when the mode's broker declares `approve_placeholder`,
+/// that array replaced by the trailing characters of `placeholder`; and each
+/// of its `endpoint_json` values replaced by its template with `endpoint`
+/// filled in. `placeholder` and `endpoint` are the values this `up` gave the
+/// sandbox. Every other key survives.
 ///
 /// Returns one message per file left unchanged (a redirected, non-regular or
-/// malformed file, or a value on the way that isn't an object): the agent
-/// still starts and asks its own questions, so the caller warns instead of
-/// failing `up`. Nothing is written through a link.
+/// malformed file, or a value on the way that isn't an object), with what the
+/// agent falls back to: it still starts, so the caller warns instead of
+/// failing `up`. Without its endpoint the agent calls its vendor directly,
+/// which the proxy refuses for a brokered host. Nothing is written through a
+/// link.
 pub fn apply_recipe_home_settings(
     artifact_dir: &Path,
     recipe: &ResolvedRecipe,
     placeholder: Option<&str>,
+    endpoint: Option<&str>,
 ) -> Vec<String> {
     let mut by_file: BTreeMap<&str, Vec<(&str, Value, bool)>> = BTreeMap::new();
     for (spec, value) in &recipe.home_json {
@@ -73,6 +78,20 @@ pub fn apply_recipe_home_settings(
         ));
     }
 
+    let mut endpoint_files: Vec<&str> = Vec::new();
+    if let (Some(broker), Some(endpoint)) = (recipe.auth.broker.as_ref(), endpoint) {
+        for (spec, template) in &broker.endpoint_json {
+            if let Some((rel, pointer)) = spec.split_once('#') {
+                let value = template.replace(ENDPOINT_PLACEHOLDER, endpoint);
+                by_file
+                    .entry(rel)
+                    .or_default()
+                    .push((pointer, Value::String(value), true));
+                endpoint_files.push(rel);
+            }
+        }
+    }
+
     let mut left_unchanged = Vec::new();
     for (rel, entries) in by_file {
         let result = update_json_in_sandbox_home(artifact_dir, rel, |obj| {
@@ -83,7 +102,15 @@ pub fn apply_recipe_home_settings(
             Ok(changed)
         });
         if let Err(e) = result {
-            left_unchanged.push(format!("`{rel}`: {e}"));
+            let fallback = if endpoint_files.contains(&rel) {
+                "the agent starts without its broker endpoint, and the proxy refuses its direct \
+                 model requests; fix or remove the file, then run `devcroft down` and `devcroft up`"
+            } else {
+                "the agent starts and may ask its first-run questions itself"
+            };
+            left_unchanged.push(format!(
+                "`{rel}` in the sandbox HOME unchanged: {e} (fallback: {fallback})"
+            ));
         }
     }
     left_unchanged

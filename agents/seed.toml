@@ -44,6 +44,11 @@ repository = "registry.npmjs.org/@ampcode/cli-darwin-arm64"
 tag = "0.0.1797177637-gd129ff"
 revision = "2026-12-release-pin"
 
+[registries.github_earendil_works_pi]
+repository = "earendil-works/pi"
+tag = "v1.11.0"
+revision = "2026-12-release-pin"
+
 [[recipes]]
 name = "goose"
 version = "1.63.0"
@@ -386,6 +391,56 @@ endpoint_env = "AMP_URL"
 [[recipes.platforms.macos-arm64.artifacts]]
 url = "https://registry.npmjs.org/@ampcode/cli-darwin-arm64/-/cli-darwin-arm64-0.0.1797177637-gd129ff.tgz"
 sha256 = "sha256:c9fa6f4aed3e2dec7d34c78cf13008cbea78a296248b6397087e55e1c9732917"
+layout = "archive"
+archive_format = "tar.gz"
+arch = "aarch64"
+min_os = "13.0"
+
+[[recipes]]
+name = "pi"
+version = "1.11.0"
+registry = "github_earendil_works_pi"
+# Its `--mode rpc` is a protocol of its own, not ACP.
+acp = false
+state_paths = [".pi"]
+reserved_env = []
+hosts = ["api.anthropic.com"]
+default_auth = "api-key"
+
+[recipes.components]
+pi = "1.11.0"
+
+[recipes.entrypoints]
+interactive = ["pi/pi"]
+
+# Without it, pi also tried github.com and pi.dev at start, which the proxy
+# refuses (measured 2026-12-24, macOS 27.3).
+[recipes.launch.env]
+PI_OFFLINE = "1"
+
+# Bun links the system ICU on macOS.
+[recipes.requires.macos-arm64]
+system_data = ["icu"]
+
+[recipes.auth.api-key.broker]
+host = "api.anthropic.com"
+header = "x-api-key"
+env = "ANTHROPIC_API_KEY"
+endpoint_env = "ANTHROPIC_BASE_URL"
+placeholder = "sk-ant-api03-{}"
+
+# pi ignores ANTHROPIC_BASE_URL: only this setting moves its endpoint, and it
+# takes a literal (measured 2026-12-24). The broker's port is new each time the
+# proxy starts, so `up` writes it again.
+[recipes.auth.api-key.broker.endpoint_json]
+".pi/agent/models.json#/providers/anthropic/baseUrl" = "{endpoint}"
+
+# macOS only for now: the release has Linux archives, not measured here.
+# A Bun binary signed ad-hoc without the hardened runtime, minos 13.0: the
+# redirect library loads in it without re-signing.
+[[recipes.platforms.macos-arm64.artifacts]]
+url = "https://github.com/earendil-works/pi/releases/download/v1.11.0/pi-darwin-arm64.tar.gz"
+sha256 = "sha256:44628583b354ea6ed3652befc8fbedffdea637086cd845d2e10e8347f2436621"
 layout = "archive"
 archive_format = "tar.gz"
 arch = "aarch64"
