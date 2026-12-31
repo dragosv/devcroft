@@ -24,8 +24,9 @@ use super::cli_runtime::{
 };
 use super::contract::{ErrorLayer, HostProcessIdentity};
 use super::launcher::{
-    HelperArtifactInput, HelperLaunchFileV1, HelperShare, MAX_SOCKET_PATH_BYTES, ShareRole,
-    StoreMode, prepare_instance_layout, spawn_detached_helper, write_private_launch_record,
+    HelperArtifactInput, HelperLaunchFileV1, HelperProtection, HelperShare, MAX_SOCKET_PATH_BYTES,
+    ShareRole, StoreMode, prepare_instance_layout, spawn_detached_helper,
+    write_private_launch_record,
 };
 use super::lifecycle::is_owned_helper_alive;
 use super::sha256::sha256_hex;
@@ -48,6 +49,8 @@ pub struct NixPreparation<'a> {
     pub runtime: HelperArtifactInput,
     pub preparation_image: HelperArtifactInput,
     pub store_seed: &'a Path,
+    /// What the project's flake must not change while it is evaluated.
+    pub protect: &'a [HelperProtection],
 }
 
 /// A project's published store disk and the environment captured with it.
@@ -247,6 +250,7 @@ fn run_preparation(
             role: ShareRole::Workspace,
             host_path: p.project_root.to_path_buf(),
         }],
+        protect: p.protect.to_vec(),
         store: Some(StoreMode::Prep),
         vcpus: 2,
         memory_mib: 2048,

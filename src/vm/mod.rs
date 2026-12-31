@@ -36,13 +36,13 @@ pub use cli_runtime::{
     DEFAULT_VM_MEMORY_MIB, DEFAULT_VM_VCPUS, GuestProvenance, InstallLocalVmBundleRequest,
     InstalledVmBundleSummary, LiveControlReply, VM_GUEST_EGRESS_PROXY_PORT, VmAuthorityPlan,
     VmBrokerSessionEntry, VmCliError, VmCliInstance, VmCliMetadata, VmLiveStatus, VmUpOptions,
-    VmUpOutcome, VmWhyVerdict, current_grant_timestamp, down_vm_instance, expected_share_paths,
-    explain_vm_why_env, explain_vm_why_host, explain_vm_why_path, export_vm_disk,
-    inspect_default_vm_bundle, install_local_vm_bundle, list_vm_instances, load_vm_instance,
-    logs_vm_instance, map_guest_cwd, native_share_set, plan_vm_authority, probe_live_control,
-    project_definition_sha256, provenance_summary, render_vm_policy_plan, resolve_vm_manifest_path,
-    rm_vm_instance, send_live_shutdown, status_vm_instance, up_vm_instance, vm_session_env,
-    write_vm_ssh_config_section,
+    VmUpOutcome, VmWhyVerdict, current_grant_timestamp, down_vm_instance, expected_protections,
+    expected_share_paths, explain_vm_why_env, explain_vm_why_host, explain_vm_why_path,
+    export_vm_disk, inspect_default_vm_bundle, install_local_vm_bundle, list_vm_instances,
+    load_vm_instance, logs_vm_instance, map_guest_cwd, native_share_set, plan_vm_authority,
+    probe_live_control, project_definition_sha256, provenance_summary, render_vm_policy_plan,
+    resolve_vm_manifest_path, rm_vm_instance, send_live_shutdown, status_vm_instance,
+    up_vm_instance, vm_session_env, write_vm_ssh_config_section,
 };
 pub use contract::{
     ComponentHealth, ContractError, DiskAttachment, ErrorLayer, GuestPhase, GuestTarget,
@@ -69,8 +69,9 @@ pub use guest_init::{
     wait_for_verified_handshake,
 };
 pub use launcher::{
-    HelperArtifactInput, HelperLaunchFileV1, HelperProcess, LaunchError, LogSnapshot,
-    VmEndpointPaths, prepare_instance_layout, spawn_helper, write_private_launch_record,
+    HelperArtifactInput, HelperLaunchFileV1, HelperProcess, HelperProtection, LaunchError,
+    LogSnapshot, ProtectedAccess, VmEndpointPaths, prepare_instance_layout, spawn_helper,
+    write_private_launch_record,
 };
 pub use lifecycle::{
     RemovalReport, RestartPlan, ShutdownOutcome, VmInstancePaths, VmLifecycleError,

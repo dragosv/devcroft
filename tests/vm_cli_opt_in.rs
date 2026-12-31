@@ -102,6 +102,18 @@ impl TempHarness {
         child.wait_with_output().expect("wait for devcroft")
     }
 
+    /// Approve the checkout's exact manifest, as a user does before their own
+    /// credentials reach it.
+    fn trust(&self, proj: &Path) {
+        let sha = sha256_file_hex(&proj.join("devcroft.toml")).unwrap();
+        let out = self.run_in(proj, &["trust", "--yes", "--sha256", &sha], &[]);
+        assert!(
+            out.status.success(),
+            "trust failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
     /// Accept the project's VM egress hosts and forwarded names, as a user
     /// does with `devcroft runtime grant` before `up --vm`.
     fn grant(&self, proj: &Path) {
@@ -382,6 +394,8 @@ fn vm_ssh_config_gates_on_trusted_editor_grant_and_preserves_native_default() {
         store_disk: None,
         provenance: Vec::new(),
         shell: None,
+        trusted_manifest_sha256: None,
+        protect: Vec::new(),
     };
     fs::write(
         ctrl.join("vm-cli.json"),
@@ -757,6 +771,7 @@ fn real_libkrun_vm_egress_proxy_and_brokered_credentials_e2e() {
         "[sandbox]\nname = \"vmegressproj\"\n\n[env]\nprovider = \"flox\"\n\n[env.vars]\nAPP_MODE = \"vm-e2e\"\n\n[network]\ndefault = \"deny\"\nallow = [\"api.openai.com\", \"api.anthropic.com\"]\n",
     )
     .unwrap();
+    h.trust(&proj);
     h.grant(&proj);
 
     let real_secret = "sk-ant-real-host-secret-9999";
@@ -1049,6 +1064,7 @@ fn vm_policy_render_and_doctor_surface_vm_authority_without_secrets() {
         "[sandbox]\nname = \"vmpolproj\"\n\n[env]\nprovider = \"flox\"\n\n[network]\ndefault = \"deny\"\nallow = [\"api.anthropic.com\"]\n",
     )
     .unwrap();
+    h.trust(&proj);
     h.grant(&proj);
 
     let real_secret = "sk-ant-policy-secret-never-render";
@@ -1297,6 +1313,7 @@ fn vm_why_explains_egress_broker_env_and_no_host_mounts() {
         "[sandbox]\nname = \"vmwhyproj\"\n\n[env]\nprovider = \"flox\"\n\n[env.vars]\nPUBLIC_VAR = \"dev\"\n\n[network]\ndefault = \"deny\"\nallow = [\"api.anthropic.com\"]\n",
     )
     .unwrap();
+    h.trust(&proj);
     h.grant(&proj);
 
     let real_secret = "sk-ant-why-secret-value";
@@ -1549,6 +1566,7 @@ fn real_libkrun_vm_coding_agents_tls_and_broker_e2e() {
         "[sandbox]\nname = \"vmagentproj\"\n\n[env]\nprovider = \"flox\"\n\n[env.vars]\nCLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = \"1\"\nCLAUDE_CODE_MAX_RETRIES = \"0\"\n\n[network]\ndefault = \"deny\"\nallow = [\"api.anthropic.com\", \"api.openai.com\"]\n",
     )
     .unwrap();
+    h.trust(&proj);
     h.grant(&proj);
 
     let real_secret = "sk-ant-real-host-agent-secret-4242";
@@ -2267,7 +2285,8 @@ fn real_libkrun_vm_base_runtime_matches_native_for_the_same_project_e2e() {
     .unwrap();
     let proj = fs::canonicalize(&proj).unwrap();
 
-    // Native.
+    // Native resolves the flake on the host, so it needs an approved checkout.
+    h.trust(&proj);
     let up = h.run_in(&proj, &["up"], &[]);
     assert_eq!(
         up.status.code(),
@@ -2418,4 +2437,224 @@ fn real_libkrun_vm_base_runtime_matches_native_for_the_same_project_e2e() {
         "the VM record does not match what runs:\n{}",
         mismatches.join("\n")
     );
+}
+
+/// `add-manifest-approval` D7, D9 and D11 in VM mode, without a VM: the
+/// user's credentials and brokers follow `devcroft trust`, and the policy
+/// names every path the helper keeps from the guest.
+#[test]
+fn vm_credentials_and_git_state_follow_manifest_approval() {
+    let h = TempHarness::new("vm-trust");
+    let proj = h.root.join("vmtrustproj");
+    fs::create_dir_all(proj.join(".git")).unwrap();
+    fs::write(proj.join(".git/config"), "[core]\n\tbare = false\n").unwrap();
+    fs::write(
+        proj.join("devcroft.toml"),
+        "[sandbox]\nname = \"vmtrustproj\"\n\n[env]\nprovider = \"flox\"\n\n[network]\ndefault = \"deny\"\nallow = [\"api.anthropic.com\"]\n",
+    )
+    .unwrap();
+    // `runtime grant` alone is not approval of the checkout.
+    h.grant(&proj);
+    let user_cfg_dir = h.xdg_config.join("devcroft");
+    fs::create_dir_all(&user_cfg_dir).unwrap();
+    fs::write(
+        user_cfg_dir.join("config.toml"),
+        "[credentials]\nenv = [\"MY_TOKEN\"]\n\n[[credentials.broker]]\nhost = \"api.anthropic.com\"\nheader = \"x-api-key\"\nenv = \"ANTHROPIC_API_KEY\"\nendpoint_env = \"ANTHROPIC_BASE_URL\"\n",
+    )
+    .unwrap();
+    let secrets = [("MY_TOKEN", "tok-1"), ("ANTHROPIC_API_KEY", "sk-2")];
+    let render = || {
+        let out = h.run_in(&proj, &["policy", "--render", "--vm"], &secrets);
+        assert_eq!(out.status.code(), Some(0), "{}", stdout_and_stderr(&out));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let why = |args: &[&str]| {
+        let mut all = vec!["why", "--vm"];
+        all.extend(args);
+        let out = h.run_in(&proj, &all, &secrets);
+        assert_eq!(out.status.code(), Some(0), "{}", stdout_and_stderr(&out));
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let git_config = proj.join(".git/config");
+    let git_config = git_config.to_str().unwrap();
+    let manifest = proj.join("devcroft.toml");
+    let manifest = manifest.to_str().unwrap();
+
+    let untrusted = render();
+    assert!(
+        untrusted.contains("withheld: user credential `MY_TOKEN`"),
+        "{untrusted}"
+    );
+    assert!(
+        untrusted.contains("withheld: user broker `ANTHROPIC_API_KEY`"),
+        "{untrusted}"
+    );
+    assert!(!untrusted.contains("credential-clear-env:"), "{untrusted}");
+    assert!(!untrusted.contains("  broker: "), "{untrusted}");
+    assert!(untrusted.contains("read-only: "), "{untrusted}");
+    assert!(untrusted.contains(".git/hooks"), "{untrusted}");
+    assert!(
+        !proj.join(".git/hooks").exists(),
+        "rendering a policy must not write to the checkout"
+    );
+    assert!(why(&["--env", "MY_TOKEN"]).starts_with("DENIED"));
+    assert!(why(&["--env", "ANTHROPIC_API_KEY"]).starts_with("DENIED"));
+    assert!(why(&["--path", git_config, "--op", "write"]).starts_with("DENIED"));
+    assert!(why(&["--path", git_config, "--op", "read"]).starts_with("ALLOWED"));
+    assert!(why(&["--path", manifest, "--op", "read"]).starts_with("DENIED"));
+
+    h.trust(&proj);
+    let trusted = render();
+    assert!(!trusted.contains("withheld:"), "{trusted}");
+    assert!(
+        trusted.contains("credential-clear-env: MY_TOKEN"),
+        "{trusted}"
+    );
+    assert!(
+        trusted.contains("broker: ANTHROPIC_API_KEY -> "),
+        "{trusted}"
+    );
+    assert!(!trusted.contains("read-only: "), "{trusted}");
+    assert!(why(&["--env", "MY_TOKEN"]).starts_with("ALLOWED"));
+    assert!(why(&["--path", git_config, "--op", "write"]).starts_with("ALLOWED"));
+    assert!(why(&["--path", manifest, "--op", "read"]).starts_with("DENIED"));
+
+    // One changed byte ends the approval.
+    let text = fs::read_to_string(manifest).unwrap();
+    fs::write(manifest, format!("{text}\n")).unwrap();
+    h.grant(&proj);
+    assert!(render().contains("withheld: user credential `MY_TOKEN`"));
+}
+
+/// `add-manifest-approval` D7-D9 and D11 in a real guest: the helper's host
+/// profile keeps the manifest hidden and an untrusted checkout's Git state
+/// read-only, case aliases included, while the rest of the share stays
+/// writable; and an instance that started approved refuses new sessions once
+/// the approval is revoked.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn real_libkrun_vm_protects_manifest_and_untrusted_git_state_e2e() {
+    let mut h = TempHarness::new("protect-e2e");
+    let Some(manifest_path) = local_bundle(&h, "kernel-virtiofs", "stage-b-shares") else {
+        eprintln!(
+            "skipping real_libkrun_vm_protects_manifest_and_untrusted_git_state_e2e: artifacts absent"
+        );
+        return;
+    };
+    let manifest_path = manifest_path.to_str().unwrap().to_owned();
+    h.sandbox_to_cleanup = Some("vmprotproj".into());
+    let proj = h.root.join("vmprotproj");
+    write_project_manifest(&proj, "vmprotproj", "flox");
+    fs::create_dir_all(proj.join(".git/hooks")).unwrap();
+    let git_config = "[core]\n\tbare = false\n";
+    fs::write(proj.join(".git/config"), git_config).unwrap();
+    let manifest_bytes = fs::read(proj.join("devcroft.toml")).unwrap();
+    let user_cfg_dir = h.xdg_config.join("devcroft");
+    fs::create_dir_all(&user_cfg_dir).unwrap();
+    fs::write(
+        user_cfg_dir.join("config.toml"),
+        "[credentials]\nenv = [\"MY_TOKEN\"]\n",
+    )
+    .unwrap();
+    let secret = [("MY_TOKEN", "tok-only-when-trusted")];
+    let up = |extra: &[&str]| {
+        let mut args = vec!["up", "--vm", "--vm-manifest", &manifest_path];
+        args.extend(extra);
+        let out = h.run_in(&proj, &args, &secret);
+        assert_eq!(out.status.code(), Some(0), "{}", stdout_and_stderr(&out));
+        stdout_and_stderr(&out)
+    };
+    let sh = |script: &str| h.run_in(&proj, &["exec", "--", "/bin/sh", "-c", script], &[]);
+    let allowed = |script: &str| {
+        let out = sh(script);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "`{script}` must succeed: {}",
+            stdout_and_stderr(&out)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let denied = |script: &str| {
+        let out = sh(script);
+        assert!(
+            !matches!(out.status.code(), Some(0) | None),
+            "`{script}` must fail: {}",
+            stdout_and_stderr(&out)
+        );
+    };
+
+    let first = up(&[]);
+    assert!(
+        first.contains("withheld user credential `MY_TOKEN`"),
+        "{first}"
+    );
+    assert_eq!(allowed("printf %s \"${MY_TOKEN-unset}\""), "unset");
+
+    for script in [
+        "cat devcroft.toml",
+        "cat DEVCROFT.TOML",
+        "echo x >> devcroft.toml",
+        "echo x >> Devcroft.Toml",
+        "rm devcroft.toml",
+        "echo x > other.toml && mv other.toml devcroft.toml",
+        "ln devcroft.toml alias.toml && cat alias.toml",
+        "echo x >> .git/config",
+        "echo x >> .GIT/CONFIG",
+        "echo x > .git/hooks/pre-commit",
+        "echo x > .git/HOOKS/pre-commit",
+        "mv .git .git-aside",
+        "mv .git/hooks .git/hooks-aside",
+        "ln .git/config cfg-alias && echo x >> cfg-alias",
+    ] {
+        denied(script);
+    }
+    // `rm -f` reports success for a file it can't see, so only the host tells.
+    sh("rm -f devcroft.toml DEVCROFT.TOML; rm -rf .git/hooks .git/config");
+    assert!(proj.join("devcroft.toml").is_file());
+    assert!(proj.join(".git/hooks").is_dir());
+    // The denials are those paths, not the share or the whole `.git`.
+    assert_eq!(allowed("cat .git/config"), git_config);
+    allowed("echo ref > .git/HEAD && echo built > out.txt");
+    assert_eq!(fs::read_to_string(proj.join("out.txt")).unwrap(), "built\n");
+    assert_eq!(
+        fs::read(proj.join("devcroft.toml")).unwrap(),
+        manifest_bytes
+    );
+    assert_eq!(
+        fs::read_to_string(proj.join(".git/config")).unwrap(),
+        git_config
+    );
+    assert_eq!(fs::read_dir(proj.join(".git/hooks")).unwrap().count(), 0);
+
+    // Approved: the credential arrives and Git state is the user's again.
+    h.trust(&proj);
+    let second = up(&[]);
+    assert!(!second.contains("withheld"), "{second}");
+    assert_eq!(
+        allowed("printf %s \"${MY_TOKEN-unset}\""),
+        "tok-only-when-trusted"
+    );
+    allowed("echo '# local' >> .git/config");
+    denied("cat devcroft.toml");
+
+    let revoke = h.run_in(&proj, &["trust", "--revoke"], &[]);
+    assert_eq!(
+        revoke.status.code(),
+        Some(0),
+        "{}",
+        stdout_and_stderr(&revoke)
+    );
+    let refused = sh("true");
+    assert_eq!(
+        refused.status.code(),
+        Some(2),
+        "{}",
+        stdout_and_stderr(&refused)
+    );
+    // `up` again starts without the approval, and without the credential.
+    let third = up(&[]);
+    assert!(third.contains("withheld user credential"), "{third}");
+    assert_eq!(allowed("printf %s \"${MY_TOKEN-unset}\""), "unset");
+    denied("echo x >> .git/config");
 }

@@ -53,11 +53,39 @@ reach into the checkout in the same terms as a native sandbox's.
   directories, through the share, a symlink or a device
 - **THEN** the attempt fails, and a positive control in a shared directory succeeds
 
-#### Scenario: A guest rewrites the project's manifest
+### Requirement: Manifest approval applies in VM mode
 
-- **WHEN** a guest modifies `devcroft.toml` in the shared project
-- **THEN** the change is visible on the host, as it would be from a native sandbox,
-  and the next `up --vm` applies the grant rules to it as to any new request
+`up --vm` SHALL admit the checkout as native `up` does (`add-manifest-approval`).
+The user's `[credentials] env` and `[[credentials.broker]]` SHALL reach a VM only
+when `devcroft trust` approved the checkout's exact manifest, and `up` SHALL name
+each one it withheld. `runtime grant` SHALL NOT count as that approval.
+
+The guest SHALL NOT read or write `devcroft.toml` or the checkout identity, and
+in an untrusted checkout SHALL NOT write the Git state native protects. The host
+SHALL enforce this, outside the guest, for case aliases of those paths too. A
+host that cannot enforce it SHALL refuse to boot the VM.
+
+A session SHALL be refused with exit code 2 when the instance started approved
+and that approval no longer holds.
+
+#### Scenario: An unapproved checkout
+
+- **WHEN** a user with `[credentials] env` runs `up --vm` in a checkout they granted
+  hosts to but did not approve
+- **THEN** the VM starts without the credential and `up` names it as withheld
+
+#### Scenario: A guest writes protected paths
+
+- **WHEN** a guest in an untrusted checkout writes `.git/config`, `.GIT/CONFIG` or
+  `.git/hooks/pre-commit`, renames `.git`, or reads `devcroft.toml`
+- **THEN** each operation fails
+- **AND** writing another file in `.git` and in the project succeeds
+
+#### Scenario: The approval is revoked
+
+- **WHEN** an instance started approved and the user runs `devcroft trust --revoke`
+- **THEN** a new `exec`, `shell` or `ssh` session is refused with exit code 2
+- **AND** the next `up --vm` restarts it without the user's credentials
 
 ### Requirement: Task evidence reflects the reachable path
 

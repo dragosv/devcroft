@@ -19,6 +19,7 @@ pub mod git_protect;
 
 pub use git_protect::{
     ProtectedKind, ProtectedPath, collect_untrusted_git_protections, manifest_protected_paths,
+    preview_untrusted_git_protections,
 };
 
 use std::fmt;
@@ -729,9 +730,46 @@ fn check_attach_in(
     cwd: &Path,
     meta: &crate::lifecycle::Meta,
 ) -> Result<(), String> {
-    let recorded_root = Path::new(&meta.project_root)
+    check_attach_recorded_in(
+        store_dir,
+        sandbox_name,
+        cwd,
+        Path::new(&meta.project_root),
+        meta.trust_state == Some(TrustState::Trusted),
+        meta.manifest_sha256.as_deref(),
+    )
+}
+
+/// Attach admission (D8) for a VM instance, which records its own root and
+/// the approved manifest it started with (`None` when it started untrusted).
+pub fn check_vm_attach(
+    sandbox_name: &str,
+    cwd: &Path,
+    project_root: &Path,
+    trusted_manifest_sha256: Option<&str>,
+) -> Result<(), String> {
+    let store = trust_store_dir().map_err(|e| format!("reading trust store: {e}"))?;
+    check_attach_recorded_in(
+        &store,
+        sandbox_name,
+        cwd,
+        project_root,
+        trusted_manifest_sha256.is_some(),
+        trusted_manifest_sha256,
+    )
+}
+
+fn check_attach_recorded_in(
+    store_dir: &Path,
+    sandbox_name: &str,
+    cwd: &Path,
+    project_root: &Path,
+    started_trusted: bool,
+    manifest_sha256: Option<&str>,
+) -> Result<(), String> {
+    let recorded_root = project_root
         .canonicalize()
-        .unwrap_or_else(|_| PathBuf::from(&meta.project_root));
+        .unwrap_or_else(|_| project_root.to_path_buf());
 
     // If cwd is inside a checkout, it must match the sandbox's recorded root.
     if let Ok(manifest_path) = crate::config::discover(cwd)
@@ -752,11 +790,11 @@ fn check_attach_in(
     }
 
     // Untrusted generations are attachable regardless of current manifest bytes.
-    if meta.trust_state != Some(TrustState::Trusted) {
+    if !started_trusted {
         return Ok(());
     }
 
-    let Some(recorded_hash) = meta.manifest_sha256.as_deref() else {
+    let Some(recorded_hash) = manifest_sha256 else {
         return Err(format!(
             "sandbox `{sandbox_name}` started trusted without a recorded manifest hash; \
              run `devcroft down` followed by `devcroft up` (starts untrusted), or \

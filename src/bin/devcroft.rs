@@ -392,6 +392,9 @@ fn cli_exec(args: &[String]) -> i32 {
                 );
                 return 5;
             }
+            if let Err(code) = check_vm_attach(&vm, "exec") {
+                return code;
+            }
             let req = devcroft::exec::ExecRequest {
                 cmd: cmd.clone(),
                 args: cmd_rest.to_vec(),
@@ -487,6 +490,9 @@ fn cli_shell(args: &[String]) -> i32 {
                     "devcroft shell: VM sandbox '{sandbox_name}' is not running; run `devcroft up --vm` first"
                 );
                 return 5;
+            }
+            if let Err(code) = check_vm_attach(&vm, "shell") {
+                return code;
             }
             let req = devcroft::exec::ShellRequest {
                 cwd: devcroft::vm::map_guest_cwd(&vm.meta, &cwd),
@@ -612,6 +618,9 @@ fn cli_proxy(args: &[String]) -> i32 {
                     "devcroft proxy: VM sandbox '{sandbox_name}' is not running; run `devcroft up --vm` first"
                 );
                 return 5;
+            }
+            if let Err(code) = check_vm_attach(&vm, "proxy") {
+                return code;
             }
             return match devcroft::ssh::proxy_socket(&vm.ssh_socket()) {
                 Ok(()) => 0,
@@ -3630,6 +3639,29 @@ fn cli_up(args: &[String]) -> i32 {
                 agent.name
             );
         }
+        let access = match vm_user_access(&project_root, user_config, true) {
+            Ok(a) => a,
+            Err(e) => {
+                eprintln!("devcroft up: {e}");
+                return 2;
+            }
+        };
+        // The admitted bytes are the ones used, under the chosen name.
+        let manifest = devcroft::config::Manifest {
+            sandbox: manifest.sandbox,
+            ..access.manifest
+        };
+        if access.just_invalidated {
+            eprintln!(
+                "devcroft: approval invalidated because devcroft.toml changed; \
+                 starting untrusted (run `devcroft trust` to approve again)"
+            );
+        }
+        for what in &access.withheld {
+            eprintln!(
+                "devcroft: untrusted checkout: withheld {what}; run `devcroft trust` to approve"
+            );
+        }
         println!(
             "devcroft: bringing up opt-in VM sandbox '{}'...",
             manifest.sandbox.name
@@ -3643,10 +3675,11 @@ fn cli_up(args: &[String]) -> i32 {
             network_default_allow: manifest.network.default
                 == devcroft::config::NetworkDefault::Allow,
             egress_allow: manifest.network.allow.clone(),
-            brokers: user_config.brokers,
+            brokers: access.brokers,
             direct_env_vars: manifest.env.vars.clone(),
             env_forward: manifest.env.forward.clone(),
-            direct_credentials: user_config.credentials,
+            direct_credentials: access.credentials,
+            trusted_manifest_sha256: access.trusted_manifest_sha256,
         };
         return match devcroft::vm::up_vm_instance(
             &manifest.sandbox.name,
@@ -3990,6 +4023,10 @@ fn print_vm_status(st: &devcroft::vm::VmLiveStatus) {
         st.instance.state.selection_source.describe()
     );
     println!("generation: {}", st.instance.state.instance_generation);
+    match &st.instance.meta.trusted_manifest_sha256 {
+        Some(sha) => println!("trust: trusted (manifest {sha})"),
+        None => println!("trust: untrusted (your credentials are withheld; `devcroft trust`)"),
+    }
     match &st.instance.meta.store_disk {
         Some(disk) => println!("environment: nix flake, store {}", disk.display()),
         None => println!("environment: bundle toolchain (not the project's provider)"),
@@ -6017,6 +6054,9 @@ fn cli_ssh(args: &[String]) -> i32 {
                 );
                 return 5;
             }
+            if let Err(code) = check_vm_attach(&vm, "ssh") {
+                return code;
+            }
             let host_alias = format!("{sandbox_name}.devcroft");
             let proxy_cmd = format!("{} proxy --no-up %n", devcroft_bin.display());
             let mut ssh_args = match if tunnel_only && forwards.len() == 1 {
@@ -6803,19 +6843,30 @@ fn cli_policy(args: &[String]) -> i32 {
                 return 2;
             }
         };
+        let access = match vm_user_access(&project_root, user_config, false) {
+            Ok(a) => a,
+            Err(e) => {
+                eprintln!("devcroft policy: {e}");
+                return 2;
+            }
+        };
         return match devcroft::vm::render_vm_policy_plan(
             &manifest.sandbox.name,
             &project_root,
             manifest.network.default == devcroft::config::NetworkDefault::Allow,
             &manifest.network.allow,
             &manifest.env.forward,
-            &user_config.brokers,
-            &user_config.credentials,
+            &access.brokers,
+            &access.credentials,
             devcroft::vm::DEFAULT_VM_VCPUS,
             devcroft::vm::DEFAULT_VM_MEMORY_MIB,
+            access.trusted_manifest_sha256.is_some(),
         ) {
             Ok(plan) => {
                 print!("{plan}");
+                for what in &access.withheld {
+                    println!("  withheld: {what} (untrusted checkout; run `devcroft trust`)");
+                }
                 0
             }
             Err(e) => {
@@ -8562,15 +8613,18 @@ fn cli_why(args: &[String]) -> i32 {
                 return 2;
             }
         };
-        let project_root = devcroft::config::discover(&cwd)
-            .ok()
-            .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
-            .unwrap_or_else(|| cwd.clone());
+        let access = match vm_user_access(&project_root, user_config, false) {
+            Ok(a) => a,
+            Err(e) => {
+                eprintln!("devcroft why: {e}");
+                return 2;
+            }
+        };
         let plan = match devcroft::vm::plan_vm_authority(
             &project_root,
             &manifest.network.allow,
             &manifest.env.forward,
-            &user_config.credentials,
+            &access.credentials,
             devcroft::vm::DEFAULT_VM_VCPUS,
             devcroft::vm::DEFAULT_VM_MEMORY_MIB,
         ) {
@@ -8585,7 +8639,7 @@ fn cli_why(args: &[String]) -> i32 {
                 manifest.network.default == devcroft::config::NetworkDefault::Allow,
                 &plan,
                 &manifest.network.allow,
-                &user_config.brokers,
+                &access.brokers,
                 &host_val,
                 provisioning,
             );
@@ -8594,11 +8648,22 @@ fn cli_why(args: &[String]) -> i32 {
             return 0;
         }
         if let Some(name_val) = env_name {
+            if access
+                .withheld
+                .iter()
+                .any(|w| w.contains(&format!("`{name_val}`")))
+            {
+                println!("DENIED");
+                println!(
+                    "withheld: your `{name_val}` credential is delivered only to a checkout you approved with `devcroft trust`"
+                );
+                return 0;
+            }
             let v = devcroft::vm::explain_vm_why_env(
                 &plan,
                 &manifest.env.vars,
-                &user_config.brokers,
-                &user_config.credentials,
+                &access.brokers,
+                &access.credentials,
                 &name_val,
             );
             println!("{}", if v.allowed { "ALLOWED" } else { "DENIED" });
@@ -8614,7 +8679,18 @@ fn cli_why(args: &[String]) -> i32 {
             return 2;
         }
         let shares = devcroft::vm::expected_share_paths(&manifest.sandbox.name, &project_root);
-        let v = devcroft::vm::explain_vm_why_path(&shares, &path_val, &op_val);
+        let protect = match devcroft::vm::expected_protections(
+            &manifest.sandbox.name,
+            &project_root,
+            access.trusted_manifest_sha256.is_some(),
+        ) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("devcroft why: {e}");
+                return e.exit_code();
+            }
+        };
+        let v = devcroft::vm::explain_vm_why_path(&shares, &protect, &path_val, &op_val);
         println!("{}", if v.allowed { "ALLOWED" } else { "DENIED" });
         println!("{}", v.detail);
         return 0;
@@ -9415,6 +9491,77 @@ fn up_error_code(e: &devcroft::lifecycle::UpError) -> i32 {
 /// `up` (credentials, brokers, tooling layer), and its error carries the
 /// error contract's exit code rather than a fixed one
 /// (`validate-before-recreate`).
+/// The user configuration's credentials as a VM of this checkout may receive
+/// them: all of them when `devcroft trust` approved this manifest, none
+/// otherwise, as native `up` withholds them (`add-manifest-approval` D7).
+struct VmUserAccess {
+    brokers: Vec<devcroft::config::BrokerDecl>,
+    credentials: Vec<String>,
+    /// One line for each credential withheld.
+    withheld: Vec<String>,
+    trusted_manifest_sha256: Option<String>,
+    just_invalidated: bool,
+    /// The manifest whose bytes were admitted.
+    manifest: devcroft::config::Manifest,
+}
+
+/// Admit the checkout for VM mode. `for_up` records an approval that the
+/// current bytes no longer match as invalidated; describing commands don't.
+fn vm_user_access(
+    project_root: &std::path::Path,
+    user_config: devcroft::config::UserConfig,
+    for_up: bool,
+) -> Result<VmUserAccess, String> {
+    let loaded = devcroft::config::load_verified_at(project_root).map_err(|e| e.to_string())?;
+    let netns = devcroft::trust::default_has_own_netns();
+    let admitted = if for_up {
+        devcroft::trust::admit_for_up(&loaded, netns)
+    } else {
+        devcroft::trust::admit_read_only(&loaded, netns)
+    }
+    .map_err(|e| format!("config: trust admission: {e}"))?;
+    let trusted = admitted.trust_state == devcroft::trust::TrustState::Trusted;
+    let (brokers, credentials, withheld) = if trusted {
+        (user_config.brokers, user_config.credentials, Vec::new())
+    } else {
+        let credentials = user_config
+            .credentials
+            .iter()
+            .map(|name| format!("user credential `{name}`"));
+        let brokers = user_config
+            .brokers
+            .iter()
+            .map(|b| format!("user broker `{}` ({})", b.env, b.host));
+        (Vec::new(), Vec::new(), credentials.chain(brokers).collect())
+    };
+    Ok(VmUserAccess {
+        brokers,
+        credentials,
+        withheld,
+        trusted_manifest_sha256: trusted.then(|| loaded.sha256.clone()),
+        just_invalidated: admitted.just_invalidated,
+        manifest: loaded.manifest,
+    })
+}
+
+/// Attach admission (D8) for a running VM instance.
+fn check_vm_attach(vm: &devcroft::vm::VmCliInstance, cmd: &str) -> Result<(), i32> {
+    let cwd = std::env::current_dir().map_err(|e| {
+        eprintln!("devcroft {cmd}: cannot determine current directory: {e}");
+        1
+    })?;
+    devcroft::trust::check_vm_attach(
+        &vm.meta.sandbox_name,
+        &cwd,
+        &vm.meta.project_root,
+        vm.meta.trusted_manifest_sha256.as_deref(),
+    )
+    .map_err(|msg| {
+        eprintln!("devcroft {cmd}: config: {msg}");
+        2
+    })
+}
+
 /// Check attach admission (D8) for an already-healthy sandbox. Refusals go
 /// to `stderr` via the caller only, exit code 2.
 fn check_attach_if_healthy(sandbox_name: &str, cwd: &std::path::Path) -> Result<(), (String, i32)> {

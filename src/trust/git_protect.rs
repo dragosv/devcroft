@@ -45,6 +45,21 @@ pub fn manifest_protected_paths(canonical_root: &Path) -> Vec<PathBuf> {
 pub fn collect_untrusted_git_protections(
     canonical_root: &Path,
 ) -> Result<Vec<ProtectedPath>, String> {
+    git_protections(canonical_root, true)
+}
+
+/// What [`collect_untrusted_git_protections`] protects, without creating a
+/// missing `.git/hooks/`, for commands that only describe the policy.
+pub fn preview_untrusted_git_protections(
+    canonical_root: &Path,
+) -> Result<Vec<ProtectedPath>, String> {
+    git_protections(canonical_root, false)
+}
+
+fn git_protections(
+    canonical_root: &Path,
+    create_hooks: bool,
+) -> Result<Vec<ProtectedPath>, String> {
     let git_entry = canonical_root.join(".git");
     let meta = match std::fs::symlink_metadata(&git_entry) {
         Ok(m) => m,
@@ -89,14 +104,19 @@ pub fn collect_untrusted_git_protections(
                 && canon_target.starts_with(canonical_root)
                 && canon_target.is_dir()
             {
-                collect_git_dir_protections(canonical_root, &canon_target, &mut push)?;
+                collect_git_dir_protections(
+                    canonical_root,
+                    &canon_target,
+                    create_hooks,
+                    &mut push,
+                )?;
             }
         }
         return Ok(out);
     }
 
     if meta.is_dir() {
-        collect_git_dir_protections(canonical_root, &git_entry, &mut push)?;
+        collect_git_dir_protections(canonical_root, &git_entry, create_hooks, &mut push)?;
     }
 
     Ok(out)
@@ -105,6 +125,7 @@ pub fn collect_untrusted_git_protections(
 fn collect_git_dir_protections(
     canonical_root: &Path,
     git_dir: &Path,
+    create_hooks: bool,
     push: &mut impl FnMut(PathBuf, ProtectedKind),
 ) -> Result<(), String> {
     // `.git/hooks/` — create empty if missing (the sole host-checkout creation allowed by D11).
@@ -119,8 +140,10 @@ fn collect_git_dir_protections(
         }
         Ok(_) => push(hooks_dir, ProtectedKind::File),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            std::fs::create_dir(&hooks_dir)
-                .map_err(|e| format!("creating empty {}: {e}", hooks_dir.display()))?;
+            if create_hooks {
+                std::fs::create_dir(&hooks_dir)
+                    .map_err(|e| format!("creating empty {}: {e}", hooks_dir.display()))?;
+            }
             push(hooks_dir, ProtectedKind::Dir);
         }
         Err(e) => return Err(format!("inspecting {}: {e}", hooks_dir.display())),

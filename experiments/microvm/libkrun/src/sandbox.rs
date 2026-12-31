@@ -150,6 +150,28 @@ fn quoted(path: &std::path::Path) -> Result<String, String> {
     ))
 }
 
+/// `path`, and its subtree when `is_dir`, as a case-insensitive Seatbelt regex.
+#[cfg(target_os = "macos")]
+fn case_insensitive_regex(path: &std::path::Path, is_dir: bool) -> Result<String, String> {
+    let path = path.to_str().ok_or("backend: non-UTF-8 confinement path")?;
+    if path.chars().any(char::is_control) {
+        return Err("backend: control character in confinement path".into());
+    }
+    let mut out = String::from("^");
+    for ch in path.chars() {
+        if ch.is_ascii_alphabetic() {
+            out.extend(['[', ch.to_ascii_lowercase(), ch.to_ascii_uppercase(), ']']);
+        } else {
+            if ".^$*+?()[]{}|\\\"".contains(ch) {
+                out.push('\\');
+            }
+            out.push(ch);
+        }
+    }
+    out.push_str(if is_dir { "(/.*)?$" } else { "$" });
+    Ok(out)
+}
+
 #[cfg(target_os = "macos")]
 fn profile(cfg: &Launch) -> Result<String, String> {
     // Unlike hvi's post-resource-open profile this must also allow libkrun to
@@ -181,6 +203,34 @@ fn profile(cfg: &Launch) -> Result<String, String> {
             "(allow file-read* file-write* (subpath {}))\n",
             quoted(&share.host_path)?
         ));
+    }
+    // After the shares: the last matching rule decides. These are the denials a
+    // native sandbox of the project gets (src/policy/capability_set.rs), case
+    // aliases included, enforced here because the guest cannot be trusted to.
+    let mut locked = Vec::new();
+    for protect in &cfg.protect {
+        let rx = case_insensitive_regex(&protect.path, protect.path.is_dir())?;
+        let ops = match protect.access {
+            crate::config::ProtectedAccess::None => {
+                "file-read* file-write* file-link file-clone process-exec*"
+            }
+            crate::config::ProtectedAccess::ReadOnly => "file-write* file-link file-clone",
+        };
+        p.push_str(&format!("(deny {ops} (regex #\"{rx}\"))\n"));
+        // Moving `.git` or `.devcroft` aside would put a fresh, unprotected
+        // directory in its place.
+        if let Some(parent) = protect.path.parent()
+            && parent.file_name().is_some_and(|n| {
+                n.eq_ignore_ascii_case(".git") || n.eq_ignore_ascii_case(".devcroft")
+            })
+            && !locked.contains(&parent)
+        {
+            let rx = case_insensitive_regex(parent, false)?;
+            p.push_str(&format!(
+                "(deny file-write-unlink file-write-create (regex #\"{rx}\"))\n"
+            ));
+            locked.push(parent);
+        }
     }
     if let Some(proxy) = &cfg.proxy_socket {
         p.push_str(&format!(

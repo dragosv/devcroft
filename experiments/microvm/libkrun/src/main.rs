@@ -120,6 +120,14 @@ fn entry() -> Result<(), String> {
         }
         disk_locks.push(lock);
     }
+    // Only the Seatbelt profile can subtract a path from a shared directory;
+    // refuse rather than boot with the manifest and Git state writable.
+    if !cfg!(target_os = "macos") && !cfg.protect.is_empty() {
+        return Err(
+            "backend: protected paths in a share are not enforceable on this OS yet; refusing boot"
+                .into(),
+        );
+    }
     sandbox::apply(&cfg)?;
     eprintln!(
         "{}",

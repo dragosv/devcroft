@@ -73,6 +73,21 @@ impl StoreMode {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct Protection {
+    pub path: PathBuf,
+    pub access: ProtectedAccess,
+}
+
+/// What the guest may still do with a protected path in the project share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProtectedAccess {
+    None,
+    ReadOnly,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Launch {
     pub schema: u32,
     pub kernel: Artifact,
@@ -86,6 +101,8 @@ pub struct Launch {
     pub proxy_socket: Option<PathBuf>,
     #[serde(default)]
     pub shares: Vec<Share>,
+    #[serde(default)]
+    pub protect: Vec<Protection>,
     #[serde(default)]
     pub store: Option<StoreMode>,
     pub vcpus: u8,
@@ -226,6 +243,7 @@ impl Launch {
             cfg.proxy_socket = Some(canon);
         }
         validate_shares(&mut cfg)?;
+        validate_protections(&cfg)?;
         match cfg.store {
             Some(StoreMode::Prep) if cfg.workload.is_none() || cfg.data.is_none() => {
                 return Err(
@@ -309,6 +327,33 @@ fn validate_shares(cfg: &mut Launch) -> Result<(), String> {
             }
         }
         cfg.shares[i].host_path = canon;
+    }
+    Ok(())
+}
+
+/// Every protected path lies inside the project share, spelled through its
+/// canonical root, so the confinement rule names the path the kernel checks.
+fn validate_protections(cfg: &Launch) -> Result<(), String> {
+    if cfg.protect.len() > 256 {
+        return Err("config: too many protected paths".into());
+    }
+    let root = cfg
+        .shares
+        .iter()
+        .find(|s| s.role == ShareRole::Workspace)
+        .map(|s| s.host_path.as_path());
+    for p in &cfg.protect {
+        let inside = root.is_some_and(|r| p.path != r && p.path.starts_with(r));
+        let plain = p
+            .path
+            .components()
+            .all(|c| !matches!(c, std::path::Component::ParentDir));
+        if !inside || !plain {
+            return Err(format!(
+                "config: protected path {} is not inside the project share",
+                p.path.display()
+            ));
+        }
     }
     Ok(())
 }

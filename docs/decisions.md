@@ -1561,6 +1561,10 @@ environment, shell and base userland, with the same provenance record.
   project and definition covers it. `up --vm` refuses an ungranted host and
   names the command that grants it. There is no warning-only period, so what
   `policy --render` shows is what the host proxy enforces.
+- **`runtime grant` is not manifest approval** (2026-12-31). A grant accepts the
+  hosts and names a project asks for. The user's own credentials follow
+  `devcroft trust`, as they do natively, and an untrusted checkout runs in a VM
+  without them. See `align-vm-runtime-with-native` design D9.
 - **nix is the first provider requalified for the Linux guest.** The experiment
   already materialized and verified an ARM64 Nix closure offline. flox, devbox,
   devenv, mise and pixi follow; swift stays native-only.

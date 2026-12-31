@@ -7,6 +7,9 @@ for arg do
     shift
     case "$arg" in
         --target=aarch64-unknown-linux-musl) ;;
+        # rustc asks for the Cortex-A53 erratum workaround on this target and
+        # Zig's linker rejects the flag. The guest runs only on Apple silicon.
+        -Wl,--fix-cortex-a53-843419) ;;
         *) set -- "$@" "$arg" ;;
     esac
 done

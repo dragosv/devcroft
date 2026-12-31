@@ -106,6 +106,24 @@ rewrites `devcroft.toml` or a hook in the checkout has the reach a native
 sandbox has, and the threat model says so in the same words for both runtimes.
 `runtime sync-in`, `sync-out` and `up --sync` are removed.
 
+### D9 — Manifest approval gates credentials; the helper protects the paths
+
+`devcroft trust` and `runtime grant` answer different questions, and VM mode needs
+both. `runtime grant` accepts what the project asks for (hosts, forwarded names).
+`devcroft trust` says that the user's own credentials may enter this checkout. So
+an untrusted checkout still starts in a VM, without credentials or brokers.
+
+Unlike native, an untrusted `nix` project is not refused. Native refuses because
+the flake is evaluated on the host; here it is evaluated in the preparation VM.
+In that VM `devcroft.toml` is read-only rather than hidden, because Nix copies the
+project's files into the store.
+
+The helper's Seatbelt profile enforces the protected paths. Alternative rejected:
+read-only bind mounts made by guest init. The host volume is case-insensitive and
+the guest's path lookup is not, so `.git/CONFIG` would reach the same file past
+the mount. Landlock cannot subtract a path from a granted directory, so a Linux
+helper refuses a launch record that has protected paths.
+
 ### D6 — Workspace, HOME and TEMP are shared through virtio-fs (owner decision)
 
 The owner chose, on 2026-11-28, to share these three host directories into the

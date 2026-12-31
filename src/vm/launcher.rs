@@ -48,6 +48,11 @@ pub struct HelperLaunchFileV1 {
     /// the same path (`align-vm-runtime-with-native` D6).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shares: Vec<HelperShare>,
+    /// Paths inside the project share that the helper refuses to the guest.
+    /// The helper enforces them in its own host profile, because a mount in
+    /// the guest is evaded by a case alias on a case-insensitive volume.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub protect: Vec<HelperProtection>,
     /// How the guest mounts a project's Nix store: filled in a preparation
     /// VM (`prep`), or read-only in the runtime VM (`run`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -78,6 +83,23 @@ pub enum ShareRole {
 pub struct HelperShare {
     pub role: ShareRole,
     pub host_path: PathBuf,
+}
+
+/// What the guest may still do with a protected path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ProtectedAccess {
+    /// Neither read nor written (`add-manifest-approval` D9).
+    None,
+    /// Read, never written (`add-manifest-approval` D11).
+    ReadOnly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HelperProtection {
+    pub path: PathBuf,
+    pub access: ProtectedAccess,
 }
 
 /// Bounded per-instance socket paths directly inside `instance_dir`.
@@ -715,6 +737,7 @@ mod tests {
             instance_dir: inst.clone(),
             proxy_socket: None,
             shares: Vec::new(),
+            protect: Vec::new(),
             store: None,
             vcpus: 2,
             memory_mib: 512,

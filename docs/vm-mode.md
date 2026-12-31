@@ -70,6 +70,13 @@ endpoint_env = "ANTHROPIC_BASE_URL"
 placeholder = "sk-ant-proxy-{}"
 ```
 
+Your `[credentials] env` and brokers reach a VM only in a checkout you approved.
+Without approval, `up --vm` starts and names each credential it withheld:
+
+```sh
+devcroft trust
+```
+
 Inspect effective VM authority before booting (never prints secret values):
 
 ```sh

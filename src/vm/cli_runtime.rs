@@ -37,9 +37,9 @@ use super::grants::{
     resolve_runtime,
 };
 use super::launcher::{
-    HelperArtifactInput, HelperLaunchFileV1, HelperShare, MAX_SOCKET_PATH_BYTES, ShareRole,
-    StoreMode, capture_start_time_ns, prepare_instance_layout, spawn_detached_helper,
-    write_private_launch_record,
+    HelperArtifactInput, HelperLaunchFileV1, HelperProtection, HelperShare, MAX_SOCKET_PATH_BYTES,
+    ProtectedAccess, ShareRole, StoreMode, capture_start_time_ns, prepare_instance_layout,
+    spawn_detached_helper, write_private_launch_record,
 };
 use super::lifecycle::{
     RemovalReport, ShutdownOutcome, VmInstancePaths, VmLifecycleError, VmRollbackPolicy,
@@ -123,6 +123,13 @@ pub struct VmCliMetadata {
     /// The shell sessions and SSH logins use in the guest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shell: Option<String>,
+    /// The approved manifest this instance started with; `None` when it
+    /// started untrusted (`add-manifest-approval`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trusted_manifest_sha256: Option<String>,
+    /// Paths in the project share the helper refuses to the guest.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub protect: Vec<HelperProtection>,
 }
 
 /// One base name, one lookup form, and where it resolved in the guest.
@@ -289,6 +296,52 @@ pub fn native_share_set(
     ])
 }
 
+/// What a native sandbox of this checkout keeps from its workload, for the
+/// project share: `devcroft.toml` and the checkout identity are hidden, and
+/// an untrusted checkout's Git state that the host would execute is read-only
+/// (`add-manifest-approval` D9 and D11). `create` makes a missing
+/// `.git/hooks/`, as native `up` does; commands that only describe pass false.
+pub fn vm_protections(
+    project_root: &Path,
+    trusted: bool,
+    create: bool,
+) -> Result<Vec<HelperProtection>, VmCliError> {
+    let root = fs::canonicalize(project_root).map_err(|e| VmCliError::StateIo(e.to_string()))?;
+    let mut out: Vec<HelperProtection> = crate::trust::manifest_protected_paths(&root)
+        .into_iter()
+        .map(|path| HelperProtection {
+            path,
+            access: ProtectedAccess::None,
+        })
+        .collect();
+    if !trusted {
+        let git = if create {
+            crate::trust::collect_untrusted_git_protections(&root)
+        } else {
+            crate::trust::preview_untrusted_git_protections(&root)
+        }
+        .map_err(|e| VmCliError::layered(ErrorLayer::Config, e))?;
+        out.extend(git.into_iter().map(|p| HelperProtection {
+            path: p.path,
+            access: ProtectedAccess::ReadOnly,
+        }));
+    }
+    Ok(out)
+}
+
+/// The protections of an existing instance as it recorded them, else those
+/// `up --vm` would apply.
+pub fn expected_protections(
+    sandbox_name: &str,
+    project_root: &Path,
+    trusted: bool,
+) -> Result<Vec<HelperProtection>, VmCliError> {
+    match load_vm_instance(sandbox_name)? {
+        Some(inst) => Ok(inst.meta.protect),
+        None => vm_protections(project_root, trusted, false),
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VmCliInstance {
     pub meta: VmCliMetadata,
@@ -361,6 +414,10 @@ pub struct VmUpOptions {
     pub direct_env_vars: BTreeMap<String, String>,
     pub env_forward: Vec<String>,
     pub direct_credentials: Vec<String>,
+    /// SHA-256 of the manifest `devcroft trust` approved for this checkout,
+    /// or `None` for an untrusted one. The caller withholds the user's
+    /// credentials and brokers in that case.
+    pub trusted_manifest_sha256: Option<String>,
 }
 
 impl Default for VmUpOptions {
@@ -377,6 +434,7 @@ impl Default for VmUpOptions {
             direct_env_vars: BTreeMap::new(),
             env_forward: Vec::new(),
             direct_credentials: Vec::new(),
+            trusted_manifest_sha256: None,
         }
     }
 }
@@ -1231,7 +1289,11 @@ pub fn up_vm_instance(
         };
         let same_env = brokers_match_session(&existing.meta.broker_sessions, &opts.brokers)
             && existing.meta.direct_env == resolved_direct_env
-            && existing.meta.disclosed_credentials == disclosed_credentials;
+            && existing.meta.disclosed_credentials == disclosed_credentials
+            // An instance that started approved stops being reusable once
+            // that approval is gone; an untrusted one stays as it is.
+            && (existing.meta.trusted_manifest_sha256.is_none()
+                || existing.meta.trusted_manifest_sha256 == opts.trusted_manifest_sha256);
         if helper_alive && proxy_ok && same_env && !opts.recreate {
             let live_ctrl = probe_live_control(&existing.control_socket(), CONTROL_IO_TIMEOUT);
             let live_keeper =
@@ -1283,6 +1345,16 @@ pub fn up_vm_instance(
         &packaged.runtime_image,
         &artifact_manifest.artifacts.runtime_image.sha256,
     )?;
+    let protect = vm_protections(project_root, opts.trusted_manifest_sha256.is_some(), true)?;
+    // Preparation copies the flake's tracked files into the store, the
+    // manifest among them, so there it is read-only instead of hidden.
+    let prep_protect: Vec<HelperProtection> = protect
+        .iter()
+        .map(|p| HelperProtection {
+            path: p.path.clone(),
+            access: ProtectedAccess::ReadOnly,
+        })
+        .collect();
     // A nix project's environment is prepared from its own flake in a
     // preparation VM; the bundle's workload image is not its toolchain.
     let prepared = if provider == "nix" {
@@ -1328,6 +1400,7 @@ pub fn up_vm_instance(
                 sha256: prep_sha,
             },
             store_seed: &seed,
+            protect: &prep_protect,
         })?;
         println!(
             "devcroft: environment: nix flake, store {} ({} in {:.1}s)",
@@ -1577,6 +1650,7 @@ pub fn up_vm_instance(
         instance_dir: endpoints.instance_dir.clone(),
         proxy_socket: launch_proxy_socket,
         shares: shares.clone(),
+        protect: protect.clone(),
         store: prepared.as_ref().map(|_| StoreMode::Run),
         vcpus: opts.vcpus,
         memory_mib: opts.memory_mib,
@@ -1717,6 +1791,8 @@ pub fn up_vm_instance(
         store_disk: prepared.as_ref().map(|s| s.disk.clone()),
         provenance,
         shell: guest_shell,
+        trusted_manifest_sha256: opts.trusted_manifest_sha256.clone(),
+        protect,
     };
 
     save_vm_state(&vm_state_path(&endpoints.controller_dir), &state)?;
@@ -2332,6 +2408,7 @@ pub fn render_vm_policy_plan(
     direct_credentials: &[String],
     vcpus: u8,
     memory_mib: u32,
+    trusted: bool,
 ) -> Result<String, VmCliError> {
     if network_default_allow {
         return Err(VmCliError::layered(
@@ -2419,6 +2496,13 @@ pub fn render_vm_policy_plan(
         "  definition: devcroft.toml sha256={}",
         plan.definition_sha256
     );
+    for p in expected_protections(sandbox_name, project_root, trusted)? {
+        let what = match p.access {
+            ProtectedAccess::None => "hidden",
+            ProtectedAccess::ReadOnly => "read-only",
+        };
+        let _ = writeln!(out, "  {what}: {} (origin: baseline)", p.path.display());
+    }
     for name in &plan.granted_forward {
         let _ = writeln!(out, "  env-forward: {name} (origin: user:grant)");
     }
@@ -2673,9 +2757,40 @@ pub fn expected_share_paths(sandbox_name: &str, project_root: &Path) -> Vec<Help
     shares
 }
 
-pub fn explain_vm_why_path(shares: &[HelperShare], path: &str, op: &str) -> VmWhyVerdict {
+pub fn explain_vm_why_path(
+    shares: &[HelperShare],
+    protect: &[HelperProtection],
+    path: &str,
+    op: &str,
+) -> VmWhyVerdict {
     let asked = Path::new(path);
-    let resolved = fs::canonicalize(asked).unwrap_or_else(|_| asked.to_path_buf());
+    // A path that doesn't exist yet still has a real parent.
+    let resolved = fs::canonicalize(asked).unwrap_or_else(|_| {
+        match (
+            asked.parent().and_then(|p| fs::canonicalize(p).ok()),
+            asked.file_name(),
+        ) {
+            (Some(parent), Some(name)) => parent.join(name),
+            _ => asked.to_path_buf(),
+        }
+    });
+    if let Some(p) = protect.iter().find(|p| {
+        resolved.starts_with(&p.path) && (p.access == ProtectedAccess::None || op != "read")
+    }) {
+        return VmWhyVerdict {
+            allowed: false,
+            detail: match p.access {
+                ProtectedAccess::None => format!(
+                    "denied ({op}): {} is hidden from the sandbox, as a native sandbox hides it",
+                    p.path.display()
+                ),
+                ProtectedAccess::ReadOnly => format!(
+                    "denied ({op}): {} is read-only in an untrusted checkout, because Git on the host executes what it names; run `devcroft trust` to approve",
+                    p.path.display()
+                ),
+            },
+        };
+    }
     let listed = shares
         .iter()
         .map(|s| s.host_path.display().to_string())
