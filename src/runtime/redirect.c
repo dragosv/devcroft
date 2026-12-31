@@ -451,6 +451,9 @@ __attribute__((used)) static const struct {
     DC_PAIR(link), DC_PAIR(linkat), DC_PAIR(symlink), DC_PAIR(symlinkat),
     DC_PAIR(mkstemp), DC_PAIR(mkstemps), DC_PAIR(mkostemp), DC_PAIR(mkostemps), DC_PAIR(mkdtemp),
     DC_PAIR(bind), DC_PAIR(connect), DC_PAIR(posix_spawn_file_actions_addopen),
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
     DC_PAIR(posix_spawn_file_actions_addchdir_np),
+#pragma clang diagnostic pop
     DC_PAIR(getpwuid), DC_PAIR(getpwnam), DC_PAIR(getpwuid_r), DC_PAIR(getpwnam_r),
 };

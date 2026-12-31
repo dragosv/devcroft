@@ -139,9 +139,13 @@ DC_WRAP_PATH(int, posix_spawn_file_actions_addopen,
              (posix_spawn_file_actions_t *fa, int fd, const char *path, int flags, mode_t mode),
              fa, fd, DC_PATH, flags, mode)
 
-/* addchdir_np is optional at runtime on older macOS versions. */
+/* addchdir_np is optional at runtime on older macOS versions. The macOS 26
+ * SDK deprecates it, but programs still call it, so it stays wrapped. */
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 DC_WRAP_PATH(int, posix_spawn_file_actions_addchdir_np,
              (posix_spawn_file_actions_t *fa, const char *path), fa, DC_PATH)
+#pragma clang diagnostic pop
 
 #define DC_OPEN_MODE                           \
     int mode = 0;                            \

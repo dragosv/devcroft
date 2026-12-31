@@ -134,7 +134,10 @@ int main(int argc, char **argv) {
     assert(posix_spawn_file_actions_init(&actions) == 0);
     assert(posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "/tmp/subprocess",
                                             O_CREAT | O_WRONLY | O_TRUNC, 0600) == 0);
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
     assert(posix_spawn_file_actions_addchdir_np(&actions, "/tmp/probes") == 0);
+#pragma clang diagnostic pop
     char *args[] = {argv[0], "child", NULL};
     pid_t pid;
     assert(posix_spawn(&pid, "/tmp/temp-probe", &actions, NULL, args, environ) == 0);
