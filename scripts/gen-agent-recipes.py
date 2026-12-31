@@ -206,6 +206,7 @@ def render_recipe(recipe: dict[str, object], registry_info: dict[str, object]) -
                 "min_os",
                 "libc",
                 "macos_signature",
+                "omit_files",
             ):
                 if key in artifact:
                     lines.append(f"{key} = {fmt_val(artifact[key])}")

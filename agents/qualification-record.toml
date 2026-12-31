@@ -558,3 +558,141 @@ declared = "OSC 7501 carried unchanged between the agent and the terminal"
 observed = "not measured with this agent"
 status = "skipped"
 note = "Not measured with this agent. devcroft's transport is implemented: T01-T10 and T12 pass through agent run with a fixture agent (tests/agent_osc7501.rs, 2026-12-10)."
+
+[[rows]]
+recipe = "qwen-code"
+recipe_version = "0.29.10"
+artifact_digest = "sha256:4d8f7905dd92c0de1a87e45302de02422dc2c2f8f511f434718ddee8cd30b890"
+devcroft_version = "0.0.1"
+platform = "macos-arm64"
+launch_path = "agent run"
+auth_mode = "api-key"
+
+[rows.backend]
+kind = "seatbelt"
+version = "macos-27.3"
+
+[rows.probes.artifact-integrity]
+mandatory = true
+declared = "vendor-published digests verified"
+observed = "vendor-published digests verified"
+status = "pass"
+note = "2026-12-31: Matched npm SHA-512 integrity for Qwen Code and nodejs.org SHASUMS256.txt for Node 24.24.0."
+
+[rows.probes.header-abi]
+mandatory = true
+declared = "macOS arm64 Mach-O headers accepted"
+observed = "macOS arm64 Mach-O headers accepted"
+status = "pass"
+note = "2026-12-31: Bundled Node declares macOS 13.5 and links CoreFoundation, Security, libc++ and libSystem. OpenTUI arm64 declares 13.0. Three non-target OpenTUI libraries are omitted by path."
+
+[rows.probes.readonly-object]
+mandatory = true
+declared = "object content mode 0555"
+observed = "object content mode 0555"
+status = "pass"
+note = "2026-12-31: Object 5397935848a65be66d1fd1d0b4fb8f7faa3121f1bb27605e8de7f856bb79eacd was outside the workspace. A sandbox write there returned EPERM, and the workspace control write succeeded."
+
+[rows.probes.path-unchanged]
+mandatory = true
+declared = "no agent PATH overlay"
+observed = "no agent PATH overlay"
+status = "pass"
+note = "2026-12-31: The keeper invoked the pinned Node by absolute path. Neither qwen nor node appeared on the sandbox PATH."
+
+[rows.probes.sandbox-exec]
+mandatory = true
+declared = "reached the model endpoint under Seatbelt"
+observed = "reached the model endpoint under Seatbelt"
+status = "pass"
+note = "2026-12-31: The mise sandbox received a vendor 401 with a dummy key. Qwen wrote under .qwen in the sandbox HOME. A project under host /tmp failed earlier at the extension-store lock because JavaScript realpath could not stat the private-temp ancestor."
+
+[rows.probes.broker-route]
+mandatory = true
+declared = "request reached OpenAI through broker0"
+observed = "request reached OpenAI through broker0"
+status = "pass"
+note = "2026-12-31: The proxy logged POST on broker0 and upstream 401, and the sandbox held the placeholder. The proxy also refused models.dev and gb4w8c3ygj-default-sea.rum.aliyuncs.com."
+
+[rows.probes.workspace-edit-test]
+mandatory = true
+declared = "workspace edit and project test"
+observed = "no authenticated model turn"
+status = "skipped"
+note = "2026-12-31: The live endpoint returned 401 for the dummy credential."
+
+[rows.probes.osc7501-transport]
+mandatory = true
+declared = "OSC 7501 carried unchanged"
+observed = "terminal transport unmeasured"
+status = "skipped"
+note = "2026-12-31: Only the headless request was exercised."
+
+[[rows]]
+recipe = "cursor-agent"
+recipe_version = "2026.12.10-bbb5732"
+artifact_digest = "sha256:cf50ffd75dd14682be97ccb03c7482c683afeab02b482fb9cee70cfb5602637f"
+devcroft_version = "0.0.1"
+platform = "macos-arm64"
+launch_path = "agent run"
+auth_mode = "login"
+
+[rows.backend]
+kind = "seatbelt"
+version = "macos-27.3"
+
+[rows.probes.artifact-integrity]
+mandatory = true
+declared = "vendor-published digest verified"
+observed = "vendor-published digest verified"
+status = "pass"
+note = "2026-12-31: Matched the SHA-256 sidecar published alongside the Cursor archive."
+
+[rows.probes.header-abi]
+mandatory = true
+declared = "macOS arm64 Mach-O headers accepted"
+observed = "macOS arm64 Mach-O headers accepted"
+status = "pass"
+note = "2026-12-31: Bundled Node declares macOS 13.5 and links CoreFoundation, Security, libc++ and libSystem. Three non-target tree-sitter-bash prebuilds are omitted by path."
+
+[rows.probes.readonly-object]
+mandatory = true
+declared = "object content mode 0555"
+observed = "object content mode 0555"
+status = "pass"
+note = "2026-12-31: The agent ran from object 9075d43635a2279f1f93c51b7b8ddeb2d399d3446520982aa54e09063d541d3e outside the workspace."
+
+[rows.probes.path-unchanged]
+mandatory = true
+declared = "no agent PATH overlay"
+observed = "no agent PATH overlay"
+status = "pass"
+note = "2026-12-31: The keeper invoked bundled Node by absolute path. cursor-agent did not appear on the sandbox PATH."
+
+[rows.probes.sandbox-exec]
+mandatory = true
+declared = "reached the auth endpoint under Seatbelt"
+observed = "reached the auth endpoint under Seatbelt"
+status = "pass"
+note = "2026-12-31: Version command succeeded in the mise sandbox. The direct auth request reached api2.cursor.sh and the dummy key was rejected. Cursor wrote .cursor/cli-config.json."
+
+[rows.probes.broker-route]
+mandatory = true
+declared = "model request reaches the broker"
+observed = "direct vendor authentication only"
+status = "fail"
+note = "2026-12-31: With proxy configured Cursor ignores NO_PROXY for a loopback endpoint. Without the proxy, a local 401 listener received POST /auth/exchange_user_api_key carrying the dummy Bearer key."
+
+[rows.probes.workspace-edit-test]
+mandatory = true
+declared = "workspace edit and project test"
+observed = "no authenticated model turn"
+status = "skipped"
+note = "2026-12-31: Live browser login and token reuse were unmeasured."
+
+[rows.probes.osc7501-transport]
+mandatory = true
+declared = "OSC 7501 carried unchanged"
+observed = "terminal transport unmeasured"
+status = "skipped"
+note = "2026-12-31: Only version and headless authentication were exercised under Seatbelt."

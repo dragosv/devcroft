@@ -1,0 +1,48 @@
+# Generated from agents/seed.toml by scripts/gen-agent-recipes.py; do not edit by hand.
+# upstream=registry.npmjs.org/@qwen-code/qwen-code tag=0.29.10 revision=86ea6cbe6eae27867350a5a0c10bd837ba559d1e
+schema_version = 1
+name = "qwen-code"
+version = "0.29.10"
+acp = false
+state_paths = [".qwen"]
+reserved_env = []
+hosts = ["api.openai.com"]
+default_auth = "api-key"
+
+[components]
+node = "24.24.0"
+qwen-code = "0.29.10"
+
+[entrypoints]
+interactive = ["node/bin/node", "{object}/package/cli-entry.js"]
+
+[launch]
+args = ["--auth-type", "openai"]
+
+[launch.env]
+OPENAI_MODEL = "gpt-4.1-mini"
+
+[auth.api-key.broker]
+host = "api.openai.com"
+header = "authorization"
+env = "OPENAI_API_KEY"
+endpoint_env = "OPENAI_BASE_URL"
+placeholder = "sk-devcroft-{}"
+endpoint_args = ["--openai-base-url", "{endpoint}/v1"]
+
+[[platforms.macos-arm64.artifacts]]
+url = "https://registry.npmjs.org/@qwen-code/qwen-code/-/qwen-code-0.29.10.tgz"
+sha256 = "sha256:4d8f7905dd92c0de1a87e45302de02422dc2c2f8f511f434718ddee8cd30b890"
+layout = "archive"
+archive_format = "tar.gz"
+arch = "aarch64"
+min_os = "13.0"
+omit_files = ["package/opentui-assets/@opentui/core-darwin-x64/libopentui.dylib", "package/opentui-assets/@opentui/core-linux-arm64/libopentui.so", "package/opentui-assets/@opentui/core-linux-x64/libopentui.so"]
+
+[[platforms.macos-arm64.artifacts]]
+url = "https://nodejs.org/dist/v24.24.0/node-v24.24.0-darwin-arm64.tar.gz"
+sha256 = "sha256:a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14"
+layout = "node-tarball"
+dest = "node"
+arch = "aarch64"
+min_os = "13.5"

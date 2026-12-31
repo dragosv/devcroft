@@ -34,7 +34,7 @@ The owner wants every agent that can be packaged to have a recipe and a row.
   a user copy isn't gated.
 - `artifact-integrity` passes only against a digest the vendor publishes
   (a GitHub release digest or checksum file, npm's `integrity`, nodejs.org's
-  `SHASUMS256.txt`). Cursor publishes none, so its probe is `unknown`.
+  `SHASUMS256.txt`). Cursor publishes a `.sha256` file alongside its pinned archive.
 - **Aider** and **Antigravity** get no recipe. `docs/decisions.md` records
   why: Aider is a Python application with no self-contained artifact, and
   Antigravity needs `network.loopback = "any"`, which is Linux-only, and no

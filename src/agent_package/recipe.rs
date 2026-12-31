@@ -272,6 +272,9 @@ pub struct ArtifactDecl {
     /// and its `sha256` is [`NpmLockDecl::digest`], computed, not declared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub npm: Option<NpmLockDecl>,
+    /// Archive-relative regular files omitted from a tar.gz object.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub omit_files: Vec<String>,
 }
 
 /// The packages of an `npm-lock` artifact (`add-claude-agent-recipe`): the
@@ -703,6 +706,8 @@ struct RawArtifact {
     min_os: String,
     libc: Option<String>,
     macos_signature: Option<String>,
+    #[serde(default)]
+    omit_files: Vec<String>,
 }
 
 /// One `packages` entry of an `npm-lock` artifact, with the lockfile's own
@@ -1791,6 +1796,25 @@ fn parse_artifact(
         (sha256, None)
     };
 
+    let mut omit_files = raw.omit_files;
+    if !omit_files.is_empty() {
+        if layout != Layout::Archive(ArchiveFormat::TarGz)
+            || omit_files.iter().any(|path| {
+                !is_safe_rel_path(path) || path.split('/').any(|part| matches!(part, "" | "."))
+            })
+        {
+            return Err(cfg_err(
+                source,
+                format!(
+                    "artifact `{}`: omit_files requires exact relative paths in a tar.gz archive",
+                    raw.url
+                ),
+            ));
+        }
+        omit_files.sort();
+        omit_files.dedup();
+    }
+
     Ok(ArtifactDecl {
         url: raw.url,
         sha256,
@@ -1801,6 +1825,7 @@ fn parse_artifact(
         libc,
         macos_signature,
         npm,
+        omit_files,
     })
 }
 
@@ -2164,6 +2189,10 @@ fn feed_artifacts(h: &mut Sha256, artifacts: &[ArtifactDecl]) {
         if let Some(sig) = art.macos_signature {
             h.update(b"macos_signature");
             feed_str(h, sig.as_str());
+        }
+        if !art.omit_files.is_empty() {
+            h.update(b"omit_files");
+            feed_str_slice(h, &art.omit_files);
         }
     }
 }

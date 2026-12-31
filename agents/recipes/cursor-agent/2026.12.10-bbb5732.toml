@@ -1,0 +1,32 @@
+# Generated from agents/seed.toml by scripts/gen-agent-recipes.py; do not edit by hand.
+# upstream=downloads.cursor.com/lab tag=2026.12.10-bbb5732 revision=bbb5732
+schema_version = 1
+name = "cursor-agent"
+version = "2026.12.10-bbb5732"
+acp = false
+state_paths = [".cursor"]
+reserved_env = []
+hosts = ["api2.cursor.sh", "cursor.com"]
+default_auth = "login"
+
+[components]
+cursor-agent = "2026.12.10-bbb5732"
+
+[entrypoints]
+interactive = ["dist-package/node", "--disable-sigusr1", "{object}/dist-package/index.js"]
+
+[launch.env]
+AGENT_CLI_CREDENTIAL_STORE = "file"
+CURSOR_INVOKED_AS = "cursor-agent"
+
+[auth.login.state.macos-arm64]
+paths = [".cursor/auth.json"]
+
+[[platforms.macos-arm64.artifacts]]
+url = "https://downloads.cursor.com/lab/2026.12.10-bbb5732/darwin/arm64/agent-cli-package.tar.gz"
+sha256 = "sha256:cf50ffd75dd14682be97ccb03c7482c683afeab02b482fb9cee70cfb5602637f"
+layout = "archive"
+archive_format = "tar.gz"
+arch = "aarch64"
+min_os = "13.5"
+omit_files = ["dist-package/node_modules/tree-sitter-bash/prebuilds/darwin-x64/tree-sitter-bash.node", "dist-package/node_modules/tree-sitter-bash/prebuilds/linux-x64/tree-sitter-bash.node", "dist-package/node_modules/tree-sitter-bash/prebuilds/win32-x64/tree-sitter-bash.node"]

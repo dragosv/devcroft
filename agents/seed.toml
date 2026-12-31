@@ -49,6 +49,16 @@ repository = "earendil-works/pi"
 tag = "v1.11.0"
 revision = "2026-12-release-pin"
 
+[registries.npm_qwen_code]
+repository = "registry.npmjs.org/@qwen-code/qwen-code"
+tag = "0.29.10"
+revision = "86ea6cbe6eae27867350a5a0c10bd837ba559d1e"
+
+[registries.cursor_agent]
+repository = "downloads.cursor.com/lab"
+tag = "2026.12.10-bbb5732"
+revision = "bbb5732"
+
 [[recipes]]
 name = "goose"
 version = "1.63.0"
@@ -445,3 +455,97 @@ layout = "archive"
 archive_format = "tar.gz"
 arch = "aarch64"
 min_os = "13.0"
+
+[[recipes]]
+name = "qwen-code"
+version = "0.29.10"
+registry = "npm_qwen_code"
+acp = false
+state_paths = [".qwen"]
+hosts = ["api.openai.com"]
+default_auth = "api-key"
+
+[recipes.components]
+node = "24.24.0"
+qwen-code = "0.29.10"
+
+[recipes.entrypoints]
+interactive = ["node/bin/node", "{object}/package/cli-entry.js"]
+
+[recipes.launch]
+args = ["--auth-type", "openai"]
+
+[recipes.launch.env]
+OPENAI_MODEL = "gpt-4.1-mini"
+
+[recipes.auth.api-key.broker]
+host = "api.openai.com"
+header = "authorization"
+env = "OPENAI_API_KEY"
+endpoint_env = "OPENAI_BASE_URL"
+endpoint_args = ["--openai-base-url", "{endpoint}/v1"]
+placeholder = "sk-devcroft-{}"
+
+# Verified against npm's SHA-512 integrity before pinning the SHA-256.
+[[recipes.platforms.macos-arm64.artifacts]]
+url = "https://registry.npmjs.org/@qwen-code/qwen-code/-/qwen-code-0.29.10.tgz"
+sha256 = "sha256:4d8f7905dd92c0de1a87e45302de02422dc2c2f8f511f434718ddee8cd30b890"
+layout = "archive"
+archive_format = "tar.gz"
+arch = "aarch64"
+min_os = "13.0"
+omit_files = [
+    "package/opentui-assets/@opentui/core-darwin-x64/libopentui.dylib",
+    "package/opentui-assets/@opentui/core-linux-arm64/libopentui.so",
+    "package/opentui-assets/@opentui/core-linux-x64/libopentui.so",
+]
+
+# Verified against nodejs.org's SHASUMS256.txt. The official build carries
+# the DYLD entitlement and needs no re-signing.
+[[recipes.platforms.macos-arm64.artifacts]]
+url = "https://nodejs.org/dist/v24.24.0/node-v24.24.0-darwin-arm64.tar.gz"
+sha256 = "sha256:a729e07b7a04780eaf657544ab0a6d6c25a64a06f835cbc4caf50d9fe4126e14"
+layout = "node-tarball"
+dest = "node"
+arch = "aarch64"
+min_os = "13.5"
+
+[[recipes]]
+name = "cursor-agent"
+version = "2026.12.10-bbb5732"
+registry = "cursor_agent"
+acp = false
+state_paths = [".cursor"]
+hosts = ["api2.cursor.sh", "cursor.com"]
+default_auth = "login"
+
+[recipes.components]
+cursor-agent = "2026.12.10-bbb5732"
+
+# The vendor's shell launcher ends at this bundled Node and JavaScript.
+# Keep its protection against SIGUSR1 debugger activation.
+[recipes.entrypoints]
+interactive = ["dist-package/node", "--disable-sigusr1", "{object}/dist-package/index.js"]
+
+[recipes.launch.env]
+AGENT_CLI_CREDENTIAL_STORE = "file"
+CURSOR_INVOKED_AS = "cursor-agent"
+
+[recipes.auth.login.state.macos-arm64]
+paths = [".cursor/auth.json"]
+
+# Verified against the .sha256 file published alongside the tarball.
+# The bundled Node has the DYLD entitlement. Keep the vendor's signatures
+# on the native helpers and addons.
+[[recipes.platforms.macos-arm64.artifacts]]
+url = "https://downloads.cursor.com/lab/2026.12.10-bbb5732/darwin/arm64/agent-cli-package.tar.gz"
+sha256 = "sha256:cf50ffd75dd14682be97ccb03c7482c683afeab02b482fb9cee70cfb5602637f"
+layout = "archive"
+archive_format = "tar.gz"
+arch = "aarch64"
+min_os = "13.5"
+omit_files = [
+    "dist-package/node_modules/tree-sitter-bash/prebuilds/darwin-x64/tree-sitter-bash.node",
+    "dist-package/node_modules/tree-sitter-bash/prebuilds/linux-x64/tree-sitter-bash.node",
+    "dist-package/node_modules/tree-sitter-bash/prebuilds/win32-x64/tree-sitter-bash.node",
+]

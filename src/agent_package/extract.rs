@@ -81,7 +81,7 @@ pub fn extract_artifact(
                 &canon_root,
                 &target_root,
                 limits,
-                TarSelection::Everything,
+                TarSelection::Archive(&artifact.omit_files),
             )?;
         }
         Layout::NodeTarball => {
@@ -305,9 +305,9 @@ fn extract_node_tarball(
 
 /// Which entries of a tarball are unpacked, and under what name.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum TarSelection {
-    /// Every entry, by its own path.
-    Everything,
+enum TarSelection<'a> {
+    /// Entries by their own paths, except explicitly omitted regular files.
+    Archive(&'a [String]),
     /// Every entry, without its first path component.
     BelowTop,
     /// Only these files, named without the first path component.
@@ -330,9 +330,9 @@ fn extract_tar_gz(
     canon_root: &Path,
     target_root: &Path,
     limits: ExtractLimits,
-    select: TarSelection,
+    select: TarSelection<'_>,
 ) -> Result<(), AgentPackageError> {
-    let strip_first = select != TarSelection::Everything;
+    let strip_first = !matches!(select, TarSelection::Archive(_));
     let file = File::open(payload)
         .map_err(|e| AgentPackageError::Provider(format!("{}: {e}", payload.display())))?;
     let counter = Arc::new(AtomicU64::new(0));
@@ -349,6 +349,7 @@ fn extract_tar_gz(
     let mut gnu_long_link: Option<String> = None;
     let mut deferred_dirs: Vec<(PathBuf, u32)> = Vec::new();
     let mut zero_blocks = 0usize;
+    let mut omitted = BTreeSet::new();
 
     loop {
         let mut header = [0u8; 512];
@@ -470,9 +471,25 @@ fn extract_tar_gz(
 
         tracker.count_entry(clean_name)?;
         let comps = validate_rel_components(clean_name, typeflag == b'5')?;
-        if let TarSelection::FilesBelowTop(files) = select
-            && !files.contains(&clean_name)
-        {
+        let skip = match select {
+            TarSelection::Archive(paths) if !paths.is_empty() => {
+                let path = comps.join("/");
+                if paths.contains(&path) {
+                    if !matches!(typeflag, b'0' | b'\0') {
+                        return Err(AgentPackageError::Provider(format!(
+                            "omit_files entry `{path}` is not a regular file"
+                        )));
+                    }
+                    omitted.insert(path);
+                    true
+                } else {
+                    false
+                }
+            }
+            TarSelection::FilesBelowTop(files) => !files.contains(&clean_name),
+            _ => false,
+        };
+        if skip {
             // Left out, but still read to reach the next header, and still
             // counted against the expansion limits.
             let baseline = tracker.compressed_counter.load(Ordering::Relaxed);
@@ -583,6 +600,14 @@ fn extract_tar_gz(
             }
             _ => unreachable!(),
         }
+    }
+
+    if let TarSelection::Archive(paths) = select
+        && let Some(path) = paths.iter().find(|path| !omitted.contains(*path))
+    {
+        return Err(AgentPackageError::Provider(format!(
+            "omit_files entry `{path}` is missing from the archive"
+        )));
     }
 
     for (dir_path, mode) in deferred_dirs.into_iter().rev() {

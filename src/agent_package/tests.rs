@@ -446,6 +446,7 @@ fn extract_single_binary_tar_gz_and_zip_safely_and_refuse_escapes_and_bombs() {
         libc: None,
         macos_signature: None,
         npm: None,
+        omit_files: Vec::new(),
     };
     let out = dir.join("out-single");
     extract_artifact(&art, &payload, &out, ExtractLimits::default()).unwrap();
@@ -1017,6 +1018,72 @@ fn shell_env_is_macos_only_and_changes_the_digest_only_when_declared() {
         assert_eq!(err.layer(), "config", "{err}");
         assert!(err.to_string().contains("macOS-only"), "{err}");
     }
+}
+
+#[test]
+fn tar_omissions_are_exact_regular_files_and_change_the_object_id() {
+    let source = RecipeSource::Embedded;
+    let plain = minimal_valid_recipe_toml();
+    let base = plain.replace(
+        "min_os = \"13.0\"",
+        "min_os = \"13.0\"\nomit_files = [\"native/other.dylib\"]",
+    );
+    let platform = "macos-arm64";
+    let resolved = |text| {
+        parse_recipe(text, source.clone())
+            .unwrap()
+            .resolve(platform, None)
+            .unwrap()
+    };
+    let original = resolved(&base);
+    let unchanged = resolved(plain);
+    assert_ne!(original.object_id(), unchanged.object_id());
+    assert_ne!(original.recipe_digest(), unchanged.recipe_digest());
+
+    let artifact = original
+        .artifacts
+        .into_iter()
+        .find(|art| !art.omit_files.is_empty())
+        .unwrap();
+    let dir = scratch_dir("tar-omit");
+    let archive = dir.join("bundle.tar.gz");
+    write_gzip(
+        &archive,
+        &build_tar_bytes(&[
+            (b"native/other.dylib", b'0', 0o644, b"skip", b""),
+            (b"native/other.dylib.txt", b'0', 0o644, b"keep", b""),
+            (b"native/link", b'2', 0o777, b"", b"other.dylib.txt"),
+        ]),
+    );
+    let out = dir.join("out");
+    extract_artifact(&artifact, &archive, &out, ExtractLimits::default()).unwrap();
+    assert!(!out.join("native/other.dylib").exists());
+    assert_eq!(
+        std::fs::read(out.join("native/other.dylib.txt")).unwrap(),
+        b"keep"
+    );
+
+    for path in ["native/link", "native/missing"] {
+        let artifact = ArtifactDecl {
+            omit_files: vec![path.into()],
+            ..artifact.clone()
+        };
+        let err = extract_artifact(
+            &artifact,
+            &archive,
+            &dir.join(path),
+            ExtractLimits::default(),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("omit_files"), "{err}");
+    }
+    let invalid = plain.replace(
+        "archive_format = \"tar.gz\"",
+        "archive_format = \"tar.gz\"\nomit_files = [\"../outside\"]",
+    );
+    let err = parse_recipe(&invalid, source).unwrap_err();
+    assert!(err.to_string().contains("omit_files"), "{err}");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 /// `add-agent-adhoc-resign` 3.1: `macos_signature = "adhoc"` on a macOS
@@ -1956,6 +2023,7 @@ fn node_tarball_installs_only_the_runtime() {
         libc: None,
         macos_signature: None,
         npm: None,
+        omit_files: Vec::new(),
     };
     // A left-out file that isn't a multiple of 512 bytes comes first: the
     // entries after it still line up.

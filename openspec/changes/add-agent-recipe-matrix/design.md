@@ -24,7 +24,7 @@ sandbox refuses harmlessly. Those were measured on older versions
 | Crush | `v1.0.0` | `crush_1.0.0_Darwin_arm64.tar.gz` (GitHub) | GitHub asset digest, `checksums.txt` |
 | Copilot CLI | `v1.0.125` | `copilot-darwin-arm64.tar.gz` (GitHub) | GitHub asset digest, `SHA256SUMS.txt` |
 | Amp | `0.0.1797177637-gd129ff` | `@ampcode/cli-darwin-arm64` npm tarball | npm `integrity` (SHA-512) |
-| Cursor agent | `2026.12.10-bbb5732` | `downloads.cursor.com/lab/<v>/darwin/arm64/agent-cli-package.tar.gz` | none |
+| Cursor agent | `2026.12.10-bbb5732` | `downloads.cursor.com/lab/<v>/darwin/arm64/agent-cli-package.tar.gz` | Vendor `.sha256` file (verified 2026-12-31) |
 | Qwen Code | `0.29.10` | `@qwen-code/qwen-code` npm tarball, plus Node ≥ 22 | npm `integrity`; nodejs.org `SHASUMS256.txt` |
 
 ## Goals / Non-Goals
@@ -61,8 +61,9 @@ passes when the recipe's SHA-256 equals a digest the vendor publishes for that
 file: GitHub's asset digest or the release's checksum file, or, for npm, the
 SHA-512 `integrity` the registry publishes, checked on the downloaded tarball
 before its SHA-256 is pinned; for Node, nodejs.org's `SHASUMS256.txt`. Cursor
-publishes no digest for `agent-cli-package.tar.gz`, so its SHA-256 is pinned
-at first download and the probe is `unknown`, with a note. Alternative: treat
+publishes a `.sha256` file alongside the pinned archive, discovered and
+verified on 2026-12-31. When a vendor provides no published digest the
+probe stays `unknown`, with a note. Alternative: treat
 a pin at first download as `pass`. Rejected: it proves only that two
 downloads agree, which isn't what the probe claims.
 
@@ -109,6 +110,12 @@ reason. Alternative: a mode that delivers `CURSOR_API_KEY` into the sandbox.
 Rejected here: recipes have no delivered-key mode, and adding one is a
 custody decision for `add-agent-packages`, not a packaging detail.
 
+The pinned Cursor package's shell launcher invokes its bundled, signed Node
+with `--disable-sigusr1` and `index.js`. The recipe uses that entrypoint;
+Node carries the DYLD entitlement. The tree-sitter-bash prebuilds for macOS x86_64, Linux and Windows
+are omitted by path. With `AGENT_CLI_CREDENTIAL_STORE=file` the
+macOS credential store is `.cursor/auth.json` in the sandbox HOME.
+
 **D5. Qwen Code carries its own Node.** The npm bundle (`cli-entry.js`, no
 required dependencies) declares `node >= 22`. The recipe pins Node's current
 LTS `darwin-arm64` tarball from nodejs.org as a second artifact, and the
@@ -116,6 +123,15 @@ entrypoint is `[<node>/bin/node, package/cli-entry.js, …]`. Its optional
 native modules (`node-pty`, `sharp`, clipboard, Bun) aren't pinned: the
 measurement records what the agent does without them. Node's official build
 is hardened and carries the DYLD entitlement, so it needs no re-signing.
+
+Measured on macOS 27.3 (2026-12-31): the pinned npm tarball also includes
+four OpenTUI libraries directly. The macOS arm64 dylib is linker-signed
+ad-hoc and declares macOS 13.0. The unsigned macOS x86_64 dylib and two Linux
+ELF libraries fail the platform's header check. The recipe uses exact
+`omit_files` paths for those three files. The archive digest covers the
+entire download, skipped bytes count against extraction limits, and ABI
+checks still apply to every installed file. Node 24.24.0 is a thin arm64
+Mach-O with minimum macOS 13.5 and the DYLD entitlement.
 
 **D6. Re-sign where the vendor's signing drops the redirect.** For each
 pinned Mach-O, `codesign -d --entitlements` (measurement only) records the

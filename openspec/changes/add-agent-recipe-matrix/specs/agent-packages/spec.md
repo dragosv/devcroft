@@ -19,8 +19,9 @@ the embedded recipe while `agent run` from a user copy still starts it.
 #### Scenario: A user copy runs
 - **WHEN** a copy of one of these recipes is in the user's recipe directory
   and the user runs `agent run <recipe>` with a dummy key
-- **THEN** the agent starts from its read-only object and its first model
-  request reaches the broker, or, for Cursor, its vendor's host
+- **THEN** the agent starts from its read-only object and sends the model
+  request through the broker, or, for Cursor, sends its authentication
+  request to its vendor's host
 
 ### Requirement: Artifact integrity passes only against a published digest
 A row's `artifact-integrity` probe SHALL be `pass` only when the recipe's
@@ -30,10 +31,11 @@ same tarball, or nodejs.org's `SHASUMS256.txt`. When the vendor publishes no
 digest, the probe SHALL be `unknown`, with a note saying the SHA-256 was
 pinned at first download.
 
-#### Scenario: No published digest
-- **WHEN** the Cursor agent's `agent-cli-package.tar.gz` is pinned
-- **THEN** its row's `artifact-integrity` is `unknown`, naming the missing
-  published digest, and the row is unqualified
+#### Scenario: Cursor publishes a checksum next to its tarball
+- **WHEN** the pinned Cursor agent tarball matches its vendor-published
+  `agent-cli-package.tar.gz.sha256`
+- **THEN** its row may record `artifact-integrity` as `pass`
+- **AND** the recipe remains unqualified while other mandatory probes do not pass
 
 ### Requirement: A recipe can pass its broker endpoint as an argument
 A recipe's `[auth.<mode>.broker]` MAY declare `endpoint_args`, a list of
@@ -132,3 +134,20 @@ entries SHALL feed `recipe_digest` only when declared.
 #### Scenario: A recipe without it
 - **WHEN** a recipe's broker declares no `endpoint_json`
 - **THEN** its `recipe_digest` is the one it had before the field existed
+
+### Requirement: A tar.gz recipe can omit named regular files before ABI validation
+A pinned `archive` artifact with `archive_format = "tar.gz"` MAY list
+`omit_files` as exact, relative archive paths. The verified archive SHALL
+be read under the existing extraction limits, including the omitted bytes.
+Each named entry SHALL be a regular file present in the archive and SHALL
+be left out of the object. Missing paths, non-regular entries and unsafe
+paths SHALL be refused. All remaining files SHALL undergo the existing
+header and link checks. The sorted, deduplicated list SHALL feed the recipe
+digest and object ID only when nonempty.
+
+#### Scenario: An npm bundle contains binaries for multiple platforms
+- **WHEN** the macOS arm64 Qwen Code recipe omits the three OpenTUI files
+  for macOS x86_64 and Linux by their exact archive paths
+- **THEN** the object contains the macOS arm64 library and the JavaScript
+  entrypoint
+- **AND** the existing ABI check still validates every native file in the object
