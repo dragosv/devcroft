@@ -158,10 +158,16 @@ fn built_environments(derived: &Path) -> Result<Vec<(String, String)>, ProviderE
 /// break the day those grants are tightened. See add-flox-services'
 /// design.md decision 1 for the full comparison.
 fn read_service_declarations(project_root: &Path) -> Result<ServiceSupport, ProviderError> {
+    read_service_declarations_for(project_root, flox_system())
+}
+
+fn read_service_declarations_for(
+    project_root: &Path,
+    system: Option<&'static str>,
+) -> Result<ServiceSupport, ProviderError> {
     // The manifest flox activates, which for a composed environment is
     // not `manifest.toml` — see `effective_manifest`.
     let parsed = effective_manifest(project_root)?;
-    let system = flox_system();
 
     let Some(table) = parsed.get("services") else {
         // flox supports services; this environment declares none.
@@ -616,37 +622,52 @@ fn derive_hook_free_env(
     Ok(derived)
 }
 
-/// Where this project's hook-free copies live: devcroft's state directory,
-/// keyed by the project root. The leading underscore keeps it from ever
-/// being a sandbox's own directory, as with `_fleet`. It outlives `up`
-/// because flox's `run/` links in it are what keeps the closure from being
-/// garbage-collected under a running sandbox; `rm` removes it.
-fn private_env_dir(project_root: &Path) -> Result<std::path::PathBuf, ProviderError> {
-    use sha2::{Digest, Sha256};
-    let fail = |e: std::io::Error| {
-        ProviderError::ResolutionFailed(format!("locating devcroft's flox environments: {e}"))
-    };
-    let root = std::fs::canonicalize(project_root).map_err(fail)?;
-    let key: String = Sha256::digest(root.as_os_str().as_encoded_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
-    Ok(crate::lifecycle::data_dir()
-        .map_err(fail)?
-        .join("_flox-env")
-        .join(key))
+/// What a VM-mode preparation VM activates for its Linux guest: the project's
+/// environment without its hook, as `derive_hook_free_env` writes it. Kept in
+/// memory, so nothing a workload can edit sits between the two.
+pub(crate) struct GuestInstall {
+    pub manifest: String,
+    pub lock: String,
+    /// `env.json`, naming the environment as one in a directory. The lock
+    /// already pins what a FloxHub one would be pulled for.
+    pub pointer: String,
+    pub services: Vec<String>,
+    pub has_hook: bool,
 }
 
-/// Remove this project's hook-free copies. Best-effort: called once no
-/// sandbox of the project remains, and a leftover copy is litter.
-pub(crate) fn remove_private_envs(project_root: &Path) {
-    if let Ok(dir) = private_env_dir(project_root) {
-        let _ = std::fs::remove_dir_all(&dir);
-        // Only while empty: other projects' copies keep the parent.
-        if let Some(parent) = dir.parent() {
-            let _ = std::fs::remove_dir(parent);
-        }
+pub(crate) fn guest_install(
+    root: &Path,
+    system: &'static str,
+) -> Result<GuestInstall, ProviderError> {
+    let read = |file: &str| {
+        std::fs::read_to_string(root.join(".flox").join(file))
+            .map_err(|e| ProviderError::ResolutionFailed(format!("reading .flox/{file}: {e}")))
+    };
+    if let Some(why) = stale_project_lock(root)? {
+        return Err(ProviderError::ResolutionFailed(format!(
+            "flox: this project's lock is out of date with its manifest ({why}), and VM mode \
+             runs only what the lock pins; run `flox list` in the project and commit the result"
+        )));
     }
+    let pointer: serde_json::Value = serde_json::from_str(&read("env.json")?)
+        .map_err(|e| ProviderError::ResolutionFailed(format!("parsing .flox/env.json: {e}")))?;
+    let name = pointer
+        .get("name")
+        .and_then(|n| n.as_str())
+        .ok_or_else(|| ProviderError::ResolutionFailed(".flox/env.json has no name".into()))?;
+    let ServiceSupport::Declared(services) = read_service_declarations_for(root, Some(system))?
+    else {
+        return Err(ProviderError::ResolutionFailed(
+            "flox services could not be read".into(),
+        ));
+    };
+    Ok(GuestInstall {
+        manifest: strip_hook(&read("env/manifest.toml")?)?,
+        lock: lock_without_hook(&read("env/manifest.lock")?)?,
+        pointer: serde_json::json!({"name": name, "version": 1}).to_string(),
+        services: services.into_iter().map(|s| s.name).collect(),
+        has_hook: activation_hook_script(root)?.is_some(),
+    })
 }
 
 /// The project's lock, with `hook` removed from the manifest flox embeds in

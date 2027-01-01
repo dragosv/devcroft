@@ -1198,17 +1198,18 @@ impl Drop for StartedProcesses {
     }
 }
 
-/// Whether a test that is about the VM itself runs an unprepared provider on
-/// the bundle's toolchain. A default build has no such path.
-fn uses_bundle_toolchain(provider: &str) -> bool {
+/// Whether a test that is about the VM itself runs a `flox` project that has no
+/// Flox environment on the bundle's toolchain. A default build has no such path.
+fn uses_bundle_toolchain(provider: &str, project_root: &Path) -> bool {
     #[cfg(feature = "test-support")]
     {
-        super::prepare_vm::PreparedProvider::from_name(provider).is_none()
+        provider == "flox"
+            && !project_root.join(".flox").exists()
             && std::env::var_os("DEVCROFT_TEST_VM_BUNDLE_TOOLCHAIN").is_some_and(|v| v == "1")
     }
     #[cfg(not(feature = "test-support"))]
     {
-        let _ = provider;
+        let _ = (provider, project_root);
         false
     }
 }
@@ -1323,7 +1324,8 @@ pub fn up_vm_instance(
         }
     };
 
-    if !uses_bundle_toolchain(provider) {
+    let bundle_toolchain = uses_bundle_toolchain(provider, project_root);
+    if !bundle_toolchain {
         super::prepare_vm::check_provider(provider, project_root, guest_target)?;
     }
 
@@ -1418,7 +1420,7 @@ pub fn up_vm_instance(
     // The project's environment is prepared from its own definition in a
     // preparation VM; the bundle's workload image is not its toolchain.
     let prepared = if let Some(prepared_provider) =
-        super::prepare_vm::PreparedProvider::from_name(provider)
+        super::prepare_vm::PreparedProvider::from_name(provider).filter(|_| !bundle_toolchain)
     {
         let (Some(seed_entry), Some(seed_path)) = (
             &artifact_manifest.artifacts.store_seed,
@@ -1477,6 +1479,11 @@ pub fn up_vm_instance(
             if store.reused { "reused" } else { "prepared" },
             prep_started.elapsed().as_secs_f64()
         );
+        if provider == "flox"
+            && let Some(warning) = crate::provider::flox::profile_warning(project_root)
+        {
+            eprintln!("devcroft: warning: {warning}");
+        }
         // One warning for what the native tier would also have run.
         let hook = super::prepare_vm::skipped_scripts(prepared_provider, project_root)?;
         let services = (!store.services.is_empty())
@@ -1879,6 +1886,7 @@ pub fn up_vm_instance(
             .unwrap_or_default(),
         store_disk: prepared.as_ref().map(|s| s.disk.clone()),
         environment: super::prepare_vm::PreparedProvider::from_name(provider)
+            .filter(|_| !bundle_toolchain)
             .map(|p| p.definition().to_owned()),
         provenance,
         shell: guest_shell,

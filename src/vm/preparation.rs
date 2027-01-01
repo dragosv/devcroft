@@ -117,7 +117,7 @@ impl fmt::Display for PreparationError {
             PreparationError::UnsupportedProvider(p) => {
                 write!(
                     f,
-                    "provider `{p}` is not yet supported in VM mode (`nix`, `devbox`, `devenv`, `mise` and `pixi` are); `devcroft up` without `--vm` runs it natively"
+                    "provider `{p}` is not yet supported in VM mode (`nix`, `flox`, `devbox`, `devenv`, `mise` and `pixi` are); `devcroft up` without `--vm` runs it natively"
                 )
             }
             PreparationError::UnlockedDefinition {
@@ -204,8 +204,15 @@ pub fn requalify_provider_for_linux(
                     provider: provider.into(),
                     reason: e.to_string(),
                 })?;
-            let rendered = parsed.to_string();
-            if !rendered.contains(target_sys) {
+            // The manifest's own `systems` list is not evidence: what counts is
+            // a package locked for the guest, unless nothing is installed.
+            let packages = parsed.get("packages").and_then(|p| p.as_array());
+            if packages.is_none_or(|p| {
+                !p.is_empty()
+                    && !p
+                        .iter()
+                        .any(|p| p.get("system").and_then(|s| s.as_str()) == Some(target_sys))
+            }) {
                 return Err(PreparationError::LockMissingTarget {
                     provider: provider.into(),
                     target_system: target_sys,

@@ -1,0 +1,418 @@
+{
+  "schema": 1,
+  "system": "aarch64-linux",
+  "version": "1.14.1",
+  "flake": "github:flox/flox/v1.14.1",
+  "root": "/nix/store/yp5k2wcvqq2vwxysms8rdm508nhnsjv7-flox-1.14.1-gaad7ad2",
+  "signing_key": "flox-cache-public-1:7F4OyH7ZCnFhcze3fJdfyXYLQw/aV7GEed86nQ7IsOs=",
+  "scope": "the part of the Flox CLI closure cache.nixos.org does not serve, put in the preparation image; no VM contacts cache.flox.dev or trusts its key",
+  "paths": [
+    {
+      "store_path": "/nix/store/1lb9d53r9ym3hvi4inpg9bjsiw5gjvc0-nix-main-2.31.5",
+      "url": "https://cache.flox.dev/nar/0f3hlj3kr1ad8g7sr8nm3w3511wcxg2ng3hc7zb4wkal6jq4d2ii.nar.xz",
+      "file_sha256": "318a46b034544d4ed63f0c8e67c5eb8c8750061fd5a2accf434d853c87a47038",
+      "file_size": 93616,
+      "nar_hash": "sha256:030zwxnn3k9w0mqnbrli8mypvgmfdp960r5rk8aisck97knhmmny",
+      "nar_size": 404536,
+      "references": [
+        "9wmv479qwnx3g737h4plnnyhmwmb74vv-nix-util-2.31.5",
+        "fh5kkgxw6vby5c8747qificcbbalwcpf-gcc-15.2.0-lib",
+        "nmq81hidzwij3c7vyiazwg2l74vnxkar-glibc-2.42-51",
+        "w0mxs5glf8hna6diczcvax4y7ld7q4ms-nix-store-2.31.5"
+      ]
+    },
+    {
+      "store_path": "/nix/store/1pb2v8409jpakb7zz63f16v9s1hjvih9-nix-fetchers-2.31.5",
+      "url": "https://cache.flox.dev/nar/1060izbr5z367kpvfa80frhn6c89xr6632i81dv9csjz02lprvba.nar.xz",
+      "file_sha256": "6aed7ca9005f6a96760b288a614cee09316361760029b7ef3c66fc92d78fc080",
+      "file_size": 337116,
+      "nar_hash": "sha256:1ajwqaca2fz2qqwfxzb082f7v9g6fz2m6wl9zv442pw7yj4dn88a",
+      "nar_size": 1280896,
+      "references": [
+        "9wmv479qwnx3g737h4plnnyhmwmb74vv-nix-util-2.31.5",
+        "fh5kkgxw6vby5c8747qificcbbalwcpf-gcc-15.2.0-lib",
+        "nmq81hidzwij3c7vyiazwg2l74vnxkar-glibc-2.42-51",
+        "r655flyk1dmvi136byaq76981p504rbj-libgit2-1.9.2-lib",
+        "w0mxs5glf8hna6diczcvax4y7ld7q4ms-nix-store-2.31.5"
+      ]
+    },
+    {
+      "store_path": "/nix/store/1r81mly49bl6505398xznz6a4aj06hhi-nix-expr-2.31.5",
+      "url": "https://cache.flox.dev/nar/0n1p3s67nyyby2749lmfhshlj9wljglrn45x1i74wr59vgi1h231.nar.xz",
+      "file_sha256": "610818e2dba9644e4e0cbd109be993942749a186aed2448ef0cb7b7b8c1e3758",
+      "file_size": 671504,
+      "nar_hash": "sha256:1b5cvw8136693gcfzibs8qix01zzn379f8p5cskvq9lcsccsadqy",
+      "nar_size": 2625752,
+      "references": [
+        "1pb2v8409jpakb7zz63f16v9s1hjvih9-nix-fetchers-2.31.5",
+        "9wmv479qwnx3g737h4plnnyhmwmb74vv-nix-util-2.31.5",
+        "fh5kkgxw6vby5c8747qificcbbalwcpf-gcc-15.2.0-lib",
+        "nmq81hidzwij3c7vyiazwg2l74vnxkar-glibc-2.42-51",
+        "vcc53y787s55kfgi14szvvmgxnw9my8x-boehm-gc-8.2.12",
+        "w0mxs5glf8hna6diczcvax4y7ld7q4ms-nix-store-2.31.5"
+      ]
+    },
+    {
+      "store_path": "/nix/store/58z5bbs4fffhfgjavcwb2cbkl2s2i3a8-flox-1.14.1",
+      "url": "https://cache.flox.dev/nar/1rhfw1w01asd0cx2knl0cgqjkg4b1yknaq7z3cy65pckc1wqqipa.nar.xz",
+      "file_sha256": "ea468c796093dd623c1bff6065a70f8bbc29f16380da293a034dab0078e00ee6",
+      "file_size": 8810328,
+      "nar_hash": "sha256:191nhy5fl11jsppd3i33g447ffqlc15njd970pcnjxazhi2dfwi9",
+      "nar_size": 40238032,
+      "references": [
+        "58z5bbs4fffhfgjavcwb2cbkl2s2i3a8-flox-1.14.1",
+        "6jicmrdf574c4g25j1xpffa54m80z4bv-nss-cacert-3.121",
+        "6zik624qzxnlmn7xd3dkmi5cpzh0cyj6-krb5-1.22.1-lib",
+        "9319qh45p7vly7spimb1pvjzkwzlwhyl-mkContainer",
+        "amwd33l6yg5yzjzavhas9vyq333cn102-flox-nix-plugins-1.14.1",
+        "bp15hpvcgdr0s87r8w94ad3n7rnasa91-glibc-locales-2.42-51",
+        "f03gf7yy36rlr9n1wkblvikq12a3hg6c-coreutils-9.10",
+        "f6lsdzsgbh5mxaaa91gykyi8mqmlzpr2-bash-interactive-5.3p9",
+        "fb75d0qzpy826qpfz4y2bvzln1kl5ifv-flox-activations-1.14.1",
+        "fh5kkgxw6vby5c8747qificcbbalwcpf-gcc-15.2.0-lib",
+        "hkmlf3zy6brfn3xr3magif6c54ln3z4c-bash-interactive-5.3p9-dev",
+        "iij899r6xhh2m6kl1g13iqfbydmidp09-git-minimal-2.53.0",
+        "j8hf0sbds6y5il4vb2bz3rx0xivmnsl1-gnumake-4.4.1",
+        "jc2ljl5cz7i06wn1j0daz1np553ya1jj-process-compose-1.94.0",
+        "l3dy1g1p023wc7szbhfnjkv3ngpjkk4b-nix-2.31.5",
+        "ndsr2yqwlvrfyfj42cqxd2vs5yr71y97-package-builder-1.0.0",
+        "nmq81hidzwij3c7vyiazwg2l74vnxkar-glibc-2.42-51",
+        "pbxql0vjz7s4h5vk8gv80qkvvfpin8d4-flox-interpreter",
+        "qwaqznfsbfv27xabmfgd58w6shqnnbnr-flox-buildenv-0.0.1",
+        "v7kiykvis3nb7swg26v78m31vs63z8n1-openssl-3.6.1"
+      ]
+    },
+    {
+      "store_path": "/nix/store/5afbxm7spyhh963lly9699n9mf0mnppv-flox-manpages",
+      "url": "https://cache.flox.dev/nar/0babxxrha5nnik0wrzcmvparp19mp4a22mrmlnm4xin8wbmhjiqz.nar.xz",
+      "file_sha256": "1f4709ebe2c8c64eaaa535572114b935859bd5dd95fdccc18cd6160573ef4b2d",
+      "file_size": 33280,
+      "nar_hash": "sha256:1iv2ssc5nlrz2gg5wp43vig5nmrrccvd595rp51k0pzaarqvz7ar",
+      "nar_size": 176392,
+      "references": []
+    },
+    {
+      "store_path": "/nix/store/8537l2pm59452362v8r3qfv9ywqv2svd-flox-interpreter-build_executable_wrapper",
+      "url": "https://cache.flox.dev/nar/13yl3jcld22lmd70mk1mlh46nginl8xvahbvzdbw913qs1g3s2ci.nar.xz",
+      "file_sha256": "91093d5ed07884c457fb7b41b53ba2363e6b08a435cc0a4eab548846991cd48f",
+      "file_size": 6064,
+      "nar_hash": "sha256:17pc3scs6f9pxk4k8idlxxpr339anjv05mclxr77rvn020kclbly",
+      "nar_size": 20496,
+      "references": [
+        "8537l2pm59452362v8r3qfv9ywqv2svd-flox-interpreter-build_executable_wrapper",
+        "8kib0ssf5j41bn5qhni2fxvak9fnhr95-ld-floxlib-1.0.0",
+        "9cb4m7qa0bva6g0lix7qipcm38qylc7w-nawk-20251225",
+        "aykwmpgd6gkncw8vkxx9m2sl43kw7fgc-glibc-2.42-51-bin",
+        "f03gf7yy36rlr9n1wkblvikq12a3hg6c-coreutils-9.10",
+        "fb75d0qzpy826qpfz4y2bvzln1kl5ifv-flox-activations-1.14.1",
+        "h68aklwk28xbrg7pqaw078w1hvvvf419-jq-1.8.1-bin",
+        "j927vicadxxmqjhkfkc2zcx7bhdyc7iw-bash-5.3p9",
+        "wh8cm49whl5w9q822jjawq6avnr3yz85-getopt-1.1.6",
+        "y9vr3s3grrbzsqx5p17ykls2hpx941yx-findutils-4.10.0"
+      ]
+    },
+    {
+      "store_path": "/nix/store/8kib0ssf5j41bn5qhni2fxvak9fnhr95-ld-floxlib-1.0.0",
+      "url": "https://cache.flox.dev/nar/0a3g9pik7gvagwrpiavs108lvzzh0fgpa29aihif46lf6jcrnzlp.nar.xz",
+      "file_sha256": "977e9b99348e1ae2228c2a09759f03f0ff4d11087aab78337f6abf33e34d6f28",
+      "file_size": 4092,
+      "nar_hash": "sha256:0vpavijal6463fl09drf4ccbl0r2ilbdvvvdgv58y5080hvmk0wn",
+      "nar_size": 70968,
+      "references": [
+        "8kib0ssf5j41bn5qhni2fxvak9fnhr95-ld-floxlib-1.0.0",
+        "fh5kkgxw6vby5c8747qificcbbalwcpf-gcc-15.2.0-lib",
+        "nmq81hidzwij3c7vyiazwg2l74vnxkar-glibc-2.42-51"
+      ]
+    },
+    {
+      "store_path": "/nix/store/9319qh45p7vly7spimb1pvjzkwzlwhyl-mkContainer",
+      "url": "https://cache.flox.dev/nar/0g5nrxq91ihhn50qxbh6bkb9xlcs5266251rk3c8m7i5pwvz8yq1.nar.xz",
+      "file_sha256": "017bf437bf259e8ad8983914618c289ad19ed65c06ae8e41b110c69070cfb63c",
+      "file_size": 3036,
+      "nar_hash": "sha256:08x0h9z09snayzqr2g1afcva60c2g56nshvakbqyqqq59q2hv7h1",
+      "nar_size": 9960,
+      "references": []
+    },
+    {
+      "store_path": "/nix/store/9wmv479qwnx3g737h4plnnyhmwmb74vv-nix-util-2.31.5",
+      "url": "https://cache.flox.dev/nar/08haf452p882xhf73pr1mjp736pyypv516p53hvwiwac7p4a8lav.nar.xz",
+      "file_sha256": "5b51a4c83d4cf1c8371ce59a50f6f5fe9a71aeac21df711cec02a12b0a710a22",
+      "file_size": 463124,
+      "nar_hash": "sha256:0l1mcz1xdmd7grl0ivlhkxsi3lh1zmnfqsdl32q7qalw3zkxpszm",
+      "nar_size": 1890000,
+      "references": [
+        "0paxfhddc586rizpqqlaflx52fqalzk4-libsodium-1.0.21-unstable-2026-02-11",
+        "fh5kkgxw6vby5c8747qificcbbalwcpf-gcc-15.2.0-lib",
+        "fkassyj14khxrpxj768ycsjwxcq53qc1-boost-1.89.0",
+        "fnwggs6qf67w98f69fw1i1bx9f43b1dq-brotli-1.2.0-lib",
+        "nmq81hidzwij3c7vyiazwg2l74vnxkar-glibc-2.42-51",
+        "v7kiykvis3nb7swg26v78m31vs63z8n1-openssl-3.6.1",
+        "wqbc4pqwmf0wa537l6finxfnsza5d7lr-libarchive-3.8.4-lib",
+        "yvxk8wq7c682fndkv20p9ws8n8f75fsb-libblake3-1.8.3"
+      ]
+    },
+    {
+      "store_path": "/nix/store/amwd33l6yg5yzjzavhas9vyq333cn102-flox-nix-plugins-1.14.1",
+      "url": "https://cache.flox.dev/nar/0shkzyafwgrszg7cpdhbjq4v9zr0ir64x9sxiganr041r0ylb3lj.nar.xz",
+      "file_sha256": "928e453dc881806cd58b5da74e4c8e20ffb409960bb6cbcefb3a3fee94ff136a",
+      "file_size": 134140,
+      "nar_hash": "sha256:1k9vigwqh9rcmk5zgxr0rgvyznxh119p4f6lza2n82bhwqdzaac7",
+      "nar_size": 728992,
+      "references": [
+        "1pb2v8409jpakb7zz63f16v9s1hjvih9-nix-fetchers-2.31.5",
+        "1r81mly49bl6505398xznz6a4aj06hhi-nix-expr-2.31.5",
+        "9wmv479qwnx3g737h4plnnyhmwmb74vv-nix-util-2.31.5",
+        "fh5kkgxw6vby5c8747qificcbbalwcpf-gcc-15.2.0-lib",
+        "iy2mmp6vdh2alfxr4g9hxfw4z431iw1h-nix-flake-2.31.5",
+        "nmq81hidzwij3c7vyiazwg2l74vnxkar-glibc-2.42-51",
+        "nv6ai7qjn8j98ws8a4587nwl834jm21z-nix-cmd-2.31.5",
+        "w0mxs5glf8hna6diczcvax4y7ld7q4ms-nix-store-2.31.5"
+      ]
+    },
+    {
+      "store_path": "/nix/store/fb75d0qzpy826qpfz4y2bvzln1kl5ifv-flox-activations-1.14.1",
+      "url": "https://cache.flox.dev/nar/16a5vjxjqwgsjik6350hk4iisj0r560l4pdwrdd2zashkpa7yqxx.nar.xz",
+      "file_sha256": "bd637fd49d50ab2f5acbbc5d42812919481d23991094616694fa712cbbdc4599",
+      "file_size": 1359092,
+      "nar_hash": "sha256:1rny070nbzydijn1sjhc4j66nvpj5ln3ypxgw8918hskn27v559q",
+      "nar_size": 4074360,
+      "references": [
+        "6jicmrdf574c4g25j1xpffa54m80z4bv-nss-cacert-3.121",
+        "bp15hpvcgdr0s87r8w94ad3n7rnasa91-glibc-locales-2.42-51",
+        "f03gf7yy36rlr9n1wkblvikq12a3hg6c-coreutils-9.10",
+        "f6lsdzsgbh5mxaaa91gykyi8mqmlzpr2-bash-interactive-5.3p9",
+        "fb75d0qzpy826qpfz4y2bvzln1kl5ifv-flox-activations-1.14.1",
+        "fh5kkgxw6vby5c8747qificcbbalwcpf-gcc-15.2.0-lib",
+        "nmq81hidzwij3c7vyiazwg2l74vnxkar-glibc-2.42-51",
+        "v7kiykvis3nb7swg26v78m31vs63z8n1-openssl-3.6.1"
+      ]
+    },
+    {
+      "store_path": "/nix/store/iy2mmp6vdh2alfxr4g9hxfw4z431iw1h-nix-flake-2.31.5",
+      "url": "https://cache.flox.dev/nar/1mv9p7lm85k94kswl4yci18ccxzmh683a8m06rl54hyzgmdzf18r.nar.xz",
+      "file_sha256": "1905f75b7ddf43526836a022359081f577c65088cc13caf524691654e9b969d7",
+      "file_size": 228628,
+      "nar_hash": "sha256:0ajh8j9s68yxcnlr2djc178r9zwyc3a4d2c6bcf4lhf05hsx93zs",
+      "nar_size": 880912,
+      "references": [
+        "1pb2v8409jpakb7zz63f16v9s1hjvih9-nix-fetchers-2.31.5",
+        "1r81mly49bl6505398xznz6a4aj06hhi-nix-expr-2.31.5",
+        "9wmv479qwnx3g737h4plnnyhmwmb74vv-nix-util-2.31.5",
+        "fh5kkgxw6vby5c8747qificcbbalwcpf-gcc-15.2.0-lib",
+        "nmq81hidzwij3c7vyiazwg2l74vnxkar-glibc-2.42-51",
+        "vcc53y787s55kfgi14szvvmgxnw9my8x-boehm-gc-8.2.12",
+        "w0mxs5glf8hna6diczcvax4y7ld7q4ms-nix-store-2.31.5"
+      ]
+    },
+    {
+      "store_path": "/nix/store/jc2ljl5cz7i06wn1j0daz1np553ya1jj-process-compose-1.94.0",
+      "url": "https://cache.flox.dev/nar/0fcs3mv6dzzvvv2sr4lz18a9y1f05bid7dffsd1jr7l29l1pz523.nar.xz",
+      "file_sha256": "43947f034d829e2c43d3ceb5d3e22ac0059f140a9f92acc5defbff66761d9a39",
+      "file_size": 8360496,
+      "nar_hash": "sha256:06vip70imsqpapfglda36skn8npjc9w1lgjm09q0slw7w39w1pa0",
+      "nar_size": 39268800,
+      "references": [
+        "nmq81hidzwij3c7vyiazwg2l74vnxkar-glibc-2.42-51",
+        "q88x4d2i4y7cxp7qhvp4fpp4c4lv1nkf-tzdata-2026a",
+        "rydp030snpp97cpmg98g8k00bdlqrryb-iana-etc-20251215",
+        "s32ijyd5dmfwq4rpiz3wsda4pwnq5q6h-mailcap-2.1.54"
+      ]
+    },
+    {
+      "store_path": "/nix/store/l3dy1g1p023wc7szbhfnjkv3ngpjkk4b-nix-2.31.5",
+      "url": "https://cache.flox.dev/nar/1vi8rf2snj3ga19h1blrnwicrv9ymg48hrqqwsdmhx42kw1k5gxp.nar.xz",
+      "file_sha256": "b7bf32039f8274589be6186788c8ab3eedcc22b799ae0053506f48ab85cb28ee",
+      "file_size": 724,
+      "nar_hash": "sha256:0gvbaldpsmkycsapvsr7ak0yl2nlr8zgaifddr4ajswpq93nk8wj",
+      "nar_size": 8568,
+      "references": [
+        "z12pn5v2qs59sxkb4p3s6h1fzkb20r26-nix-2.31.5"
+      ]
+    },
+    {
+      "store_path": "/nix/store/ndsr2yqwlvrfyfj42cqxd2vs5yr71y97-package-builder-1.0.0",
+      "url": "https://cache.flox.dev/nar/1qld1m1k0vsnimkykizhydg6pisknwi7fyg7fvf6vgvlc062nllq.nar.xz",
+      "file_sha256": "98522b0c6074bf6ddc76e7797722b753c76b5ef3f0c7e9678d566f30430d8de2",
+      "file_size": 35724,
+      "nar_hash": "sha256:028xnl2xszfwjpavcnfhds3scrliiyqfn1fk24b6fccpx9x6c20d",
+      "nar_size": 174352,
+      "references": [
+        "072g6ndpgw2zv40r5ix4jcli2ypa9js4-t3-1.0.9",
+        "492i29l9ipq710r3ngwmwgmgbsvj4l47-gnutar-1.35",
+        "cl5dx515i81xljb5197g2lswr74i07jn-gnugrep-3.12",
+        "f03gf7yy36rlr9n1wkblvikq12a3hg6c-coreutils-9.10",
+        "f6lsdzsgbh5mxaaa91gykyi8mqmlzpr2-bash-interactive-5.3p9",
+        "fh5kkgxw6vby5c8747qificcbbalwcpf-gcc-15.2.0-lib",
+        "h68aklwk28xbrg7pqaw078w1hvvvf419-jq-1.8.1-bin",
+        "h6b6hd5zrd460779nvb6vphjw9x6lpdw-gnused-4.9",
+        "iij899r6xhh2m6kl1g13iqfbydmidp09-git-minimal-2.53.0",
+        "j927vicadxxmqjhkfkc2zcx7bhdyc7iw-bash-5.3p9",
+        "l3dy1g1p023wc7szbhfnjkv3ngpjkk4b-nix-2.31.5",
+        "ndsr2yqwlvrfyfj42cqxd2vs5yr71y97-package-builder-1.0.0",
+        "nmq81hidzwij3c7vyiazwg2l74vnxkar-glibc-2.42-51",
+        "pki34kni405ynbgh3s84krhk0r4hqqcn-nef-lock-catalog-1.14.1",
+        "rf2pvwaf2gn4i8z64glldx2zd2pqi2sj-cpio-2.15",
+        "wh8cm49whl5w9q822jjawq6avnr3yz85-getopt-1.1.6",
+        "y9vr3s3grrbzsqx5p17ykls2hpx941yx-findutils-4.10.0",
+        "zylnidm0i3d657bcaak4prp25k57iqgp-daemonize-1.7.8"
+      ]
+    },
+    {
+      "store_path": "/nix/store/nv6ai7qjn8j98ws8a4587nwl834jm21z-nix-cmd-2.31.5",
+      "url": "https://cache.flox.dev/nar/168vh20i3qx1jl9s78m2cd8hyb76r6d6sdf76prj73dvgxvlkld6.nar.xz",
+      "file_sha256": "a6d149777fbb8d23f335c7356d9ac9e62c0f5163a2a2a31395a1e31181801b99",
+      "file_size": 227640,
+      "nar_hash": "sha256:0c3mxdiqd5d0mflas9immkc8a6sj3jgzk8ix8jlws8wfc81hx6if",
+      "nar_size": 910616,
+      "references": [
+        "1lb9d53r9ym3hvi4inpg9bjsiw5gjvc0-nix-main-2.31.5",
+        "1pb2v8409jpakb7zz63f16v9s1hjvih9-nix-fetchers-2.31.5",
+        "1r81mly49bl6505398xznz6a4aj06hhi-nix-expr-2.31.5",
+        "9wmv479qwnx3g737h4plnnyhmwmb74vv-nix-util-2.31.5",
+        "fh5kkgxw6vby5c8747qificcbbalwcpf-gcc-15.2.0-lib",
+        "hkbx05yhmh91dvp526gyb5fdr4dcs453-lowdown-2.0.4-lib",
+        "iy2mmp6vdh2alfxr4g9hxfw4z431iw1h-nix-flake-2.31.5",
+        "nmq81hidzwij3c7vyiazwg2l74vnxkar-glibc-2.42-51",
+        "nxlc3kb6szafrab9pqjhgcc3jjz4dgab-editline-1.17.1-unstable-2025-05-24",
+        "vcc53y787s55kfgi14szvvmgxnw9my8x-boehm-gc-8.2.12",
+        "w0mxs5glf8hna6diczcvax4y7ld7q4ms-nix-store-2.31.5"
+      ]
+    },
+    {
+      "store_path": "/nix/store/pbxql0vjz7s4h5vk8gv80qkvvfpin8d4-flox-interpreter",
+      "url": "https://cache.flox.dev/nar/1vq00fqjwa8qcfdmgh0jgxigavrwwxpk0afqqkdi0kxbxri2vh0j.nar.xz",
+      "file_sha256": "12c02d62eeab4f10dbc4d829306fe73c6ff5627f12c0579b6318292eb10300ef",
+      "file_size": 13616,
+      "nar_hash": "sha256:0q0syydivr8nfad8c8m14n667x666ik867v1xcm4x8vfp21k5kf5",
+      "nar_size": 55232,
+      "references": [
+        "8kib0ssf5j41bn5qhni2fxvak9fnhr95-ld-floxlib-1.0.0",
+        "9cb4m7qa0bva6g0lix7qipcm38qylc7w-nawk-20251225",
+        "aykwmpgd6gkncw8vkxx9m2sl43kw7fgc-glibc-2.42-51-bin",
+        "f03gf7yy36rlr9n1wkblvikq12a3hg6c-coreutils-9.10",
+        "fb75d0qzpy826qpfz4y2bvzln1kl5ifv-flox-activations-1.14.1",
+        "h68aklwk28xbrg7pqaw078w1hvvvf419-jq-1.8.1-bin",
+        "j927vicadxxmqjhkfkc2zcx7bhdyc7iw-bash-5.3p9",
+        "pbxql0vjz7s4h5vk8gv80qkvvfpin8d4-flox-interpreter",
+        "wh8cm49whl5w9q822jjawq6avnr3yz85-getopt-1.1.6",
+        "y9vr3s3grrbzsqx5p17ykls2hpx941yx-findutils-4.10.0"
+      ]
+    },
+    {
+      "store_path": "/nix/store/pki34kni405ynbgh3s84krhk0r4hqqcn-nef-lock-catalog-1.14.1",
+      "url": "https://cache.flox.dev/nar/1rf5002pmb4dhvgf7fyd0dr3828pajpk8afs74syj96rj82ys45a.nar.xz",
+      "file_sha256": "aa10ed0592d924e93539da2934af541709347203cdbbe3de868dac7a0500c5e5",
+      "file_size": 2156196,
+      "nar_hash": "sha256:0ah7fs3l1vf5v0qgi4qv31qjizl7vrcnlpvfwd58cn0gpil9cadx",
+      "nar_size": 6045696,
+      "references": [
+        "6zik624qzxnlmn7xd3dkmi5cpzh0cyj6-krb5-1.22.1-lib",
+        "fh5kkgxw6vby5c8747qificcbbalwcpf-gcc-15.2.0-lib",
+        "nmq81hidzwij3c7vyiazwg2l74vnxkar-glibc-2.42-51",
+        "v7kiykvis3nb7swg26v78m31vs63z8n1-openssl-3.6.1"
+      ]
+    },
+    {
+      "store_path": "/nix/store/qwaqznfsbfv27xabmfgd58w6shqnnbnr-flox-buildenv-0.0.1",
+      "url": "https://cache.flox.dev/nar/1mmdj7inr1rygfx7c8k9gqwf4rbr6926g7hs9l7868s76qpy4rry.nar.xz",
+      "file_sha256": "3e67e22f364723830e4d1a9e6744327965e2387e692276ba7b3e876ce391add6",
+      "file_size": 14992,
+      "nar_hash": "sha256:1y6dxrvmjd17ahqf4cwq4zs6adq4wra9fz7z8cd5ckrznzyj85x8",
+      "nar_size": 63976,
+      "references": [
+        "8537l2pm59452362v8r3qfv9ywqv2svd-flox-interpreter-build_executable_wrapper",
+        "f03gf7yy36rlr9n1wkblvikq12a3hg6c-coreutils-9.10",
+        "fb75d0qzpy826qpfz4y2bvzln1kl5ifv-flox-activations-1.14.1",
+        "pbxql0vjz7s4h5vk8gv80qkvvfpin8d4-flox-interpreter",
+        "qwaqznfsbfv27xabmfgd58w6shqnnbnr-flox-buildenv-0.0.1",
+        "r5h2xwbbm63b65p38sh31k73mbvqcv5k-flox-perl-5.42.0",
+        "zvxk38sgp6f3zsks13hjv6cb1irfi47g-default.envrc"
+      ]
+    },
+    {
+      "store_path": "/nix/store/r5h2xwbbm63b65p38sh31k73mbvqcv5k-flox-perl-5.42.0",
+      "url": "https://cache.flox.dev/nar/1sspc79jz5iaacf1yr05h554rgqcw1f9qi1bz5ai7fcl6wbns1wg.nar.xz",
+      "file_sha256": "8f076d173794b91355f92b449c5ce00cbf4c4a8105641f1c532a962fd36157eb",
+      "file_size": 1041432,
+      "nar_hash": "sha256:00vkc8wgv1kba47clx7zgpxj3za2023cs83ill3spmr8jzi1d156",
+      "nar_size": 4953208,
+      "references": [
+        "gn0ky161qh0v3zc4g04i7jjvp61n9rnm-libxcrypt-4.5.2",
+        "nmq81hidzwij3c7vyiazwg2l74vnxkar-glibc-2.42-51",
+        "r5h2xwbbm63b65p38sh31k73mbvqcv5k-flox-perl-5.42.0"
+      ]
+    },
+    {
+      "store_path": "/nix/store/w0mxs5glf8hna6diczcvax4y7ld7q4ms-nix-store-2.31.5",
+      "url": "https://cache.flox.dev/nar/05fgljfyj5mxprlq0ldh77q2rx9348gr8fgpy1pqfkfn6xh37f6k.nar.xz",
+      "file_sha256": "d3b8336037d64d876ff0f739941f2223f52cf039b0518069bebd16e99da4cf15",
+      "file_size": 1137444,
+      "nar_hash": "sha256:1rb2kydd5yv0p709cpqfgf7wryvh6haas5zzlw9cb59krjsjlwrx",
+      "nar_size": 4604136,
+      "references": [
+        "9wmv479qwnx3g737h4plnnyhmwmb74vv-nix-util-2.31.5",
+        "fh5kkgxw6vby5c8747qificcbbalwcpf-gcc-15.2.0-lib",
+        "fkassyj14khxrpxj768ycsjwxcq53qc1-boost-1.89.0",
+        "k28cjg28wh2lw4zwazlhipilp885ngwa-aws-sdk-cpp-1.11.647",
+        "nmq81hidzwij3c7vyiazwg2l74vnxkar-glibc-2.42-51",
+        "qxkiwf9mg5x9jijpmk0hmz9nkd4xlzph-curl-8.18.0",
+        "r1yvq03pp23glx5g6qcmyqw7m34rynmv-sqlite-3.51.2",
+        "v0agxcfab5jm5smq1cvcbnj6acqycy52-libseccomp-2.6.0-lib",
+        "w0mxs5glf8hna6diczcvax4y7ld7q4ms-nix-store-2.31.5",
+        "wf4xf8c4y29whmk5gynpi499gp1jl2fj-busybox-1.37.0"
+      ]
+    },
+    {
+      "store_path": "/nix/store/yp5k2wcvqq2vwxysms8rdm508nhnsjv7-flox-1.14.1-gaad7ad2",
+      "url": "https://cache.flox.dev/nar/0mw2nvkqj78mrmwvrbi0j47a8bc6l3sb03drva3i9w4cvd0kpd1r.nar.xz",
+      "file_sha256": "39b43b41db8cf01487dab90db0f4a0862da40e9120aebc79cd151d89e7b68257",
+      "file_size": 3892,
+      "nar_hash": "sha256:0wmnjcppbm5gjy8i6667hasd3404lbr0anjiq9izc3b82g7k10gd",
+      "nar_size": 86752,
+      "references": [
+        "58z5bbs4fffhfgjavcwb2cbkl2s2i3a8-flox-1.14.1",
+        "5afbxm7spyhh963lly9699n9mf0mnppv-flox-manpages",
+        "amwd33l6yg5yzjzavhas9vyq333cn102-flox-nix-plugins-1.14.1",
+        "fh5kkgxw6vby5c8747qificcbbalwcpf-gcc-15.2.0-lib",
+        "jc2ljl5cz7i06wn1j0daz1np553ya1jj-process-compose-1.94.0",
+        "l3dy1g1p023wc7szbhfnjkv3ngpjkk4b-nix-2.31.5",
+        "nmq81hidzwij3c7vyiazwg2l74vnxkar-glibc-2.42-51",
+        "qwaqznfsbfv27xabmfgd58w6shqnnbnr-flox-buildenv-0.0.1",
+        "yp5k2wcvqq2vwxysms8rdm508nhnsjv7-flox-1.14.1-gaad7ad2"
+      ]
+    },
+    {
+      "store_path": "/nix/store/z12pn5v2qs59sxkb4p3s6h1fzkb20r26-nix-2.31.5",
+      "url": "https://cache.flox.dev/nar/1yawvkmqwm0yz7dcsz1mpn7bc9cp1fyr8nz4i5wivx6vs21qp16g.nar.xz",
+      "file_sha256": "cf848b83d0dbf41d7989e45b94bd0b9725b68ebd357ccddaf91e548eebdc5cf9",
+      "file_size": 760712,
+      "nar_hash": "sha256:1sg7khjm784078mm106zr8r84k13s4wv63s57733yksr1hk2ap7p",
+      "nar_size": 3374552,
+      "references": [
+        "1lb9d53r9ym3hvi4inpg9bjsiw5gjvc0-nix-main-2.31.5",
+        "1pb2v8409jpakb7zz63f16v9s1hjvih9-nix-fetchers-2.31.5",
+        "1r81mly49bl6505398xznz6a4aj06hhi-nix-expr-2.31.5",
+        "9wmv479qwnx3g737h4plnnyhmwmb74vv-nix-util-2.31.5",
+        "fh5kkgxw6vby5c8747qificcbbalwcpf-gcc-15.2.0-lib",
+        "iy2mmp6vdh2alfxr4g9hxfw4z431iw1h-nix-flake-2.31.5",
+        "nmq81hidzwij3c7vyiazwg2l74vnxkar-glibc-2.42-51",
+        "nv6ai7qjn8j98ws8a4587nwl834jm21z-nix-cmd-2.31.5",
+        "vcc53y787s55kfgi14szvvmgxnw9my8x-boehm-gc-8.2.12",
+        "w0mxs5glf8hna6diczcvax4y7ld7q4ms-nix-store-2.31.5",
+        "z12pn5v2qs59sxkb4p3s6h1fzkb20r26-nix-2.31.5"
+      ]
+    },
+    {
+      "store_path": "/nix/store/zvxk38sgp6f3zsks13hjv6cb1irfi47g-default.envrc",
+      "url": "https://cache.flox.dev/nar/1q0vpvs7srl2dzy9hv24yirrwfcj78d373dy4cpwmis1xsrvklwr.nar.xz",
+      "file_sha256": "99d3b9b3ee41c7ca2f23be8d331a3a92399e73f4446c98fc6f82667df4be1be0",
+      "file_size": 364,
+      "nar_hash": "sha256:1qx81mwig33cdjld2s2hzikc15zbmjhxfgzgrgbmvg7wj92v7sr7",
+      "nar_size": 512,
+      "references": [
+        "6jicmrdf574c4g25j1xpffa54m80z4bv-nss-cacert-3.121",
+        "bp15hpvcgdr0s87r8w94ad3n7rnasa91-glibc-locales-2.42-51"
+      ]
+    }
+  ]
+}

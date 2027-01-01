@@ -246,11 +246,25 @@ fn up_vm_refuses_unprepared_providers_and_darwin_only_locks_by_name() {
         assert!(text.contains(&format!("provider `{provider}`")), "{text}");
         text
     };
-    {
-        let text = refused("floxvm", "flox", &[]);
-        assert!(text.contains("not yet supported in VM mode"), "{text}");
-        assert!(!text.contains("out of scope"), "{text}");
-    }
+    let text = refused("floxvm", "flox", &[]);
+    assert!(text.contains(".flox/env/manifest.lock"), "{text}");
+    fs::create_dir_all(h.root.join("floxmac/.flox/env")).unwrap();
+    let text = refused(
+        "floxmac",
+        "flox",
+        &[
+            (
+                ".flox/env/manifest.toml",
+                "version = 1\n[install]\njq.pkg-path = \"jq\"\n[options]\nsystems = [\"aarch64-linux\"]\n",
+            ),
+            (
+                ".flox/env/manifest.lock",
+                r#"{"manifest": {"options": {"systems": ["aarch64-linux"]}},
+                    "packages": [{"install_id": "jq", "system": "aarch64-darwin"}]}"#,
+            ),
+        ],
+    );
+    assert!(text.contains("aarch64-linux"), "{text}");
     let text = refused(
         "darwinlock",
         "devbox",
@@ -2887,6 +2901,131 @@ fn real_libkrun_vm_devbox_refuses_a_lock_it_would_rewrite_e2e() {
     assert!(text.contains("devbox.lock does not pin"), "{text}");
     let lock = fs::read_to_string(proj.join("devbox.lock")).unwrap();
     assert!(!lock.contains("github:NixOS/nixpkgs/nixpkgs-unstable"));
+}
+
+/// `align-vm-runtime-with-native` 4.6, flox: the sample's locked Rust is
+/// activated for the guest without the project's hook and builds the project.
+#[test]
+fn real_libkrun_vm_flox_sample_builds_and_runs_e2e() {
+    let name = "real_libkrun_vm_flox_sample_builds_and_runs_e2e";
+    let Some((h, proj, up)) = vm_sample_attempt(
+        name,
+        "flox-clap-sample",
+        &[
+            "Cargo.lock",
+            "Cargo.toml",
+            "src/main.rs",
+            ".flox/env.json",
+            ".flox/env/manifest.toml",
+            ".flox/env/manifest.lock",
+        ],
+        "\n[network]\ndefault = \"deny\"\nallow = [\"index.crates.io\", \"static.crates.io\"]\n",
+        |_| {},
+    ) else {
+        return;
+    };
+    let text = stdout_and_stderr(&up);
+    assert_eq!(up.status.code(), Some(0), "{text}");
+    assert!(text.contains("environment: flox, store "), "{text}");
+    assert!(text.contains("does not run `[hook] on-activate`"), "{text}");
+    // Flox wrote nothing into the project, and its hook did not run.
+    for absent in [".flox/run", ".flox/cache", ".flox/log", ".cargo"] {
+        assert!(!proj.join(absent).exists(), "{absent}");
+    }
+    let env = h.run_in(&proj, &["exec", "--", "env"], &[]);
+    let env = String::from_utf8_lossy(&env.stdout).into_owned();
+    let root = fs::canonicalize(&proj).unwrap();
+    assert!(
+        env.contains(&format!("FLOX_ENV_PROJECT={}\n", root.display())),
+        "{env}"
+    );
+    assert!(env.contains("\nFLOX_ENV=/nix/store/"), "{env}");
+    for absent in [
+        "/tmp/devcroft-project",
+        "/tmp/flox-home",
+        "/tmp/prep-home",
+        "/bin/.",
+        "/prep/",
+        "NIX_CONFIG",
+        "_FLOX_HOOK_DIFF",
+    ] {
+        assert!(!env.contains(absent), "{absent}: {env}");
+    }
+    let help = vm_build_and_run_citytime(&h, &proj, "--help");
+    assert!(help.contains("Usage: citytime"), "{help}");
+}
+
+/// 4.6, flox: `[vars]` and python arrive, a declared service is named, and a
+/// package cache.nixos.org does not serve is refused by name.
+#[test]
+fn real_libkrun_vm_flox_names_services_and_unserved_packages_e2e() {
+    let name = "real_libkrun_vm_flox_names_services_and_unserved_packages_e2e";
+    let files = [
+        ".flox/env.json",
+        ".flox/env/manifest.toml",
+        ".flox/env/manifest.lock",
+    ];
+    let edit_env = |proj: &Path, from: &str, to: &str| {
+        for file in &files[1..] {
+            let path = proj.join(file);
+            let text = fs::read_to_string(&path).unwrap();
+            fs::write(path, text.replace(from, to)).unwrap();
+        }
+    };
+    let Some((h, proj, up)) = vm_sample_attempt(name, "flox-services-sample", &files, "", |proj| {
+        edit_env(proj, "[vars]", "[vars]\nGREETING = \"it's here\"");
+        let lock = proj.join(files[2]);
+        let mut doc: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&lock).unwrap()).unwrap();
+        doc["manifest"]["vars"] = serde_json::json!({"GREETING": "it's here"});
+        fs::write(lock, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+    }) else {
+        return;
+    };
+    let text = stdout_and_stderr(&up);
+    assert_eq!(up.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains("VM mode does not run the flox services (api) yet"),
+        "{text}"
+    );
+    let out = h.run_in(
+        &proj,
+        &[
+            "exec",
+            "--",
+            "sh",
+            "-c",
+            "echo \"$GREETING\" && python3 -c 'import ssl; print(6 * 7)'",
+        ],
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stdout_and_stderr(&out));
+    let out = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(out, "it's here\n42\n");
+
+    let Some((_h, _proj, up)) =
+        vm_sample_attempt(name, "flox-services-sample", &files, "", |proj| {
+            let lock = proj.join(files[2]);
+            let mut doc: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(&lock).unwrap()).unwrap();
+            for p in doc["packages"].as_array_mut().unwrap() {
+                if p["install_id"] == "process-compose" && p["system"] == "aarch64-linux" {
+                    p["outputs"]["out"] =
+                        "/nix/store/00000000000000000000000000000000-mine-1.0".into();
+                }
+            }
+            fs::write(lock, serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+        })
+    else {
+        return;
+    };
+    let text = stdout_and_stderr(&up);
+    assert_eq!(up.status.code(), Some(3), "{text}");
+    assert!(
+        text.contains("flox package `process-compose` could not be fetched"),
+        "{text}"
+    );
+    assert!(!text.contains("flox package `python3`"), "{text}");
 }
 
 /// `align-vm-runtime-with-native` 4.7, mise: the Linux sample's locked Go is

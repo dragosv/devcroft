@@ -51,13 +51,18 @@ const DEVBOX_LINUX_ARM64: &str = "/nix/store/s7wm5m22a393yax3sfsb5zpx5i0fgyhn-de
 /// The Linux devenv, from the same revision and cache.
 const DEVENV_LINUX_ARM64: &str = "/nix/store/m2baalxr0lijdljn4rigjv9mdsr240m1-devenv-2.2.1";
 
+/// The Linux Flox. cache.nixos.org does not serve its own 24 paths, so the
+/// preparation image holds them, pinned by hash (`fixtures/flox-aarch64.json`).
+const FLOX_LINUX_ARM64: &str = "/nix/store/yp5k2wcvqq2vwxysms8rdm508nhnsjv7-flox-1.14.1-gaad7ad2";
+const FLOX_SYSTEM: &str = "aarch64-linux";
+
 /// What lets an ordinary Linux binary run in a guest that has no glibc of its
 /// own, from the same revision and cache: glibc, libstdc++ and libgcc, and
 /// nix-ld, which stands at `/lib/ld-linux-aarch64.so.1` and finds them.
 const GLIBC_LINUX_ARM64: &str = "/nix/store/f8q4w2hbjvwy7qqwpnvbf5f4qwyww6cp-glibc-2.42-67";
 const GCC_LIB_LINUX_ARM64: &str = "/nix/store/ylzalvsf8nxhidm1p72k6ckxckpj1wd3-gcc-15.3.0-lib";
 const NIX_LD_LINUX_ARM64: &str = "/nix/store/rl0qlsr17kai5mk1qq1kfgjnml2x7q28-nix-ld-2.0.6";
-/// Evaluates pixi's hook, which is bash.
+/// Evaluates pixi's hook, which is bash, and prints Flox's environment.
 const BASH_LINUX_ARM64: &str = "/nix/store/3kaakrwd1jia637aa3cpj3lkgfxwg3k3-bash-5.3p15";
 
 /// The guest's platform, as mise and as conda name it.
@@ -68,6 +73,7 @@ const CONDA_TARGET: &str = "linux-aarch64";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreparedProvider {
     Nix,
+    Flox,
     Devbox,
     Devenv,
     Mise,
@@ -78,6 +84,7 @@ impl PreparedProvider {
     pub fn from_name(provider: &str) -> Option<Self> {
         match provider {
             "nix" => Some(Self::Nix),
+            "flox" => Some(Self::Flox),
             "devbox" => Some(Self::Devbox),
             "devenv" => Some(Self::Devenv),
             "mise" => Some(Self::Mise),
@@ -89,6 +96,7 @@ impl PreparedProvider {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Nix => "nix",
+            Self::Flox => "flox",
             Self::Devbox => "devbox",
             Self::Devenv => "devenv",
             Self::Mise => "mise",
@@ -100,6 +108,7 @@ impl PreparedProvider {
     pub const fn definition(self) -> &'static str {
         match self {
             Self::Nix => "nix flake",
+            Self::Flox => "flox",
             Self::Devbox => "devbox",
             Self::Devenv => "devenv",
             // Pinned by URL and checksum, not by closure: the weaker label
@@ -192,12 +201,17 @@ fn nix_sources_digest(project_root: &Path) -> Result<String, VmCliError> {
 
 fn recipe(p: &NixPreparation<'_>) -> Result<String, VmCliError> {
     let sources = match p.provider {
-        PreparedProvider::Devbox | PreparedProvider::Mise | PreparedProvider::Pixi => String::new(),
+        PreparedProvider::Flox
+        | PreparedProvider::Devbox
+        | PreparedProvider::Mise
+        | PreparedProvider::Pixi => String::new(),
         PreparedProvider::Nix | PreparedProvider::Devenv => nix_sources_digest(p.project_root)?,
     };
     let recipe = match p.provider {
         PreparedProvider::Nix => crate::provider::nix::flake_fingerprint(p.project_root)
             .map(|f| format!("nix:aarch64-linux:{sources}:{f}")),
+        PreparedProvider::Flox => crate::provider::flox::manifest_fingerprint(p.project_root)
+            .map(|f| format!("flox:1:{FLOX_SYSTEM}:{FLOX_LINUX_ARM64}:{f}")),
         // The number is this script's own version, for a store whose captured
         // document an older one wrote.
         PreparedProvider::Devbox => crate::provider::devbox::locked_fingerprint(p.project_root)
@@ -313,6 +327,11 @@ fn preparation_script(
   --no-update-lock-file --no-write-lock-file --json > /nix/.devcroft-env.json
 "#
         ),
+        PreparedProvider::Flox => flox_resolution(
+            &project,
+            &crate::provider::flox::guest_install(project_root, FLOX_SYSTEM)
+                .map_err(provider_error)?,
+        ),
         PreparedProvider::Devbox => devbox_resolution(&project),
         PreparedProvider::Devenv => devenv_resolution(&project, home, temp),
         PreparedProvider::Mise => mise_resolution(
@@ -346,6 +365,124 @@ substituters = https://cache.nixos.org'
 /bin/busybox cat /nix/.devcroft-env.json
 "#
     ))
+}
+
+/// What the preparation reads on its stdin: for Flox, the manifest and then the
+/// lock, which can be longer than one argument may be.
+fn preparation_input(
+    provider: PreparedProvider,
+    project_root: &Path,
+) -> Result<Vec<u8>, VmCliError> {
+    if provider != PreparedProvider::Flox {
+        return Ok(Vec::new());
+    }
+    crate::provider::flox::guest_install(project_root, FLOX_SYSTEM)
+        .map(|i| (i.manifest + &i.lock).into_bytes())
+        .map_err(|e| layered(ErrorLayer::Provider, e.to_string()))
+}
+
+/// `flox activate`, as native `up` captures it, on a copy of the environment
+/// without its hook. Every locked output is fetched first, so a package that
+/// cache.nixos.org does not serve is named instead of built from source. Flox's
+/// links to the built environment become its store path.
+fn flox_resolution(project: &str, install: &crate::provider::flox::GuestInstall) -> String {
+    let encode = encode_environment(r#"[ ":/bin/." ]"#, r#"[ "" ]"#, &[]);
+    let quote = |text: &str| single_quoted(Path::new(text));
+    let pointer = quote(&install.pointer);
+    let services: String = install
+        .services
+        .iter()
+        .map(|s| format!("printf '%s\\n' {} >> /tmp/devcroft.services\n", quote(s)))
+        .collect();
+    let split = install.manifest.len();
+    let rest = split + 1;
+    format!(
+        r#"SRC={project}
+PROFILE=
+WORK=/tmp/devcroft-project
+mkdir -p "$WORK/.flox/env" /tmp/flox-home
+/bin/busybox cat > /tmp/devcroft.input
+/bin/busybox head -c {split} /tmp/devcroft.input > "$WORK/.flox/env/manifest.toml"
+/bin/busybox tail -c +{rest} /tmp/devcroft.input > /tmp/devcroft.lock
+/bin/busybox cp /tmp/devcroft.lock "$WORK/.flox/env/manifest.lock"
+printf '%s' {pointer} > "$WORK/.flox/env.json"
+: > /tmp/devcroft.services
+{services}# Nix creates directories in a cache it opens, and the image is read-only.
+mkdir -p /tmp/flox-cache
+/bin/busybox ln -s /prep/flox/* /tmp/flox-cache/
+"$NIXDIR/bin/nix-store" --realise {BASH_LINUX_ARM64} {FLOX_LINUX_ARM64} \
+  --option extra-substituters 'file:///tmp/flox-cache?trusted=true' > /dev/null
+"$NIXDIR/bin/nix" eval --impure --raw --expr '
+  let
+    lock = builtins.fromJSON (builtins.readFile /tmp/devcroft.lock);
+    here = builtins.filter (p: (p.system or "") == "{FLOX_SYSTEM}") lock.packages;
+    # The outputs Flox installs (getSpecifiedOutputs in its buildenv.nix).
+    chosen = p:
+      let
+        all = builtins.attrNames (p.outputs or {{ }});
+        wanted = lock.manifest.install.${{p.install_id}}.outputs or null;
+        default = p.outputs_to_install or p.outputs-to-install or all;
+      in
+        if !(lock.manifest ? schema-version) then builtins.filter (o: o != "stubs") all
+        else if wanted == "all" then all
+        else if wanted != null then wanted
+        else if default != null then default else all;
+    paths = p: map (o: p.outputs.${{o}}) (chosen p)
+      ++ (if p ? store-path then [ p.store-path ] else [ ]);
+    lines = of: builtins.concatStringsSep "" (builtins.concatMap
+      (p: map (path: "${{p.install_id}} ${{path}}\n") (of p)) here);
+  in lines paths + "--\n" + lines (p: builtins.attrValues (p.outputs or {{ }}))' > /tmp/devcroft.outputs
+/bin/busybox sed '/^--$/,$d' /tmp/devcroft.outputs > /tmp/devcroft.packages
+if ! /bin/busybox cut -d' ' -f2 /tmp/devcroft.packages \
+  | /bin/busybox xargs -r "$NIXDIR/bin/nix-store" --realise > /dev/null; then
+  while read -r id path; do
+    "$NIXDIR/bin/nix-store" --realise "$path" > /dev/null 2>&1 < /dev/null ||
+      echo "flox package \`$id\` could not be fetched from cache.nixos.org ($path)" >&2
+  done < /tmp/devcroft.packages
+  echo 'VM mode does not build Flox packages or fetch them from FloxHub' >&2
+  exit 1
+fi
+# This Flox checks that every output exists, and builds from source when one
+# does not, though it installs only those above. An empty directory stands in
+# for the others (debug symbols, mostly) until it has finished.
+/bin/busybox sed '1,/^--$/d' /tmp/devcroft.outputs | while read -r id path; do
+  if [ ! -e "$path" ]; then
+    mkdir "$path"
+    echo "$path"
+  fi
+done > /tmp/devcroft.stand-ins
+cd "$WORK"
+# Given no certificates, Flox uses and exports its own, which the runtime VM has.
+/bin/busybox env -i HOME=/tmp/flox-home PATH=/bin/. USER=root NIX_CONFIG="$NIX_CONFIG" \
+  HTTPS_PROXY="$HTTPS_PROXY" HTTP_PROXY="$HTTP_PROXY" FLOX_DISABLE_METRICS=true \
+  {FLOX_LINUX_ARM64}/bin/flox activate -- {BASH_LINUX_ARM64}/bin/bash -c '
+    unset HOME USER NIX_CONFIG HTTPS_PROXY HTTP_PROXY \
+      FLOX_DISABLE_METRICS FLOX_CONFIG_DIR _FLOX_HOOK_DIFF PWD OLDPWD SHLVL
+    export -p' > /tmp/devcroft.exports < /dev/null
+/bin/busybox xargs -r /bin/busybox rmdir < /tmp/devcroft.stand-ins
+SAME=$("$NIXDIR/bin/nix" eval --impure --raw --expr '
+  let
+    pins = file: map (p: {{
+      id = p.install_id or null; system = p.system or null; outputs = p.outputs or null;
+      derivation = p.derivation or null; url = p.locked_url or null;
+    }}) (builtins.fromJSON (builtins.readFile file)).packages;
+  in if pins /tmp/devcroft.lock == pins /tmp/devcroft-project/.flox/env/manifest.lock
+    then "yes" else "no"')
+if [ "$SAME" != yes ]; then
+  echo 'flox resolved packages that manifest.lock does not pin; run `flox list` and commit the result' >&2
+  exit 1
+fi
+for link in "$WORK"/.flox/run/*; do
+  target=$(/bin/busybox readlink -f "$link")
+  case "$target" in
+    /nix/store/*) /bin/busybox sed -i "s|$link|$target|g" /tmp/devcroft.exports ;;
+    *) echo "flox built no environment: $target" >&2; exit 1 ;;
+  esac
+done
+CAPTURED=$(/bin/busybox cat /tmp/devcroft.exports)
+CAPTURE_SHELL={BASH_LINUX_ARM64}/bin/bash
+{encode}"#
+    )
 }
 
 /// `devbox shellenv --pure`, as native `up` captures it: its status is checked
@@ -631,6 +768,8 @@ pub(super) fn skipped_scripts(
 ) -> Result<Option<&'static str>, VmCliError> {
     let skipped = match provider {
         PreparedProvider::Nix => Ok(None),
+        PreparedProvider::Flox => crate::provider::flox::guest_install(project_root, FLOX_SYSTEM)
+            .map(|i| i.has_hook.then_some("`[hook] on-activate`")),
         PreparedProvider::Devbox => crate::provider::devbox::declares_init_hook(project_root)
             .map(|declared| declared.then_some("`shell.init_hook`")),
         PreparedProvider::Devenv => Ok(Some("`enterShell`")),
@@ -701,7 +840,12 @@ pub(super) fn check_provider(
     } else {
         super::preparation::requalify_provider_for_linux(provider, project_root, target).map(|_| ())
     };
-    checked.map_err(|e| layered(e.layer(), e.to_string()))
+    checked.map_err(|e| layered(e.layer(), e.to_string()))?;
+    if provider == "flox" {
+        crate::provider::flox::guest_install(project_root, FLOX_SYSTEM)
+            .map_err(|e| layered(ErrorLayer::Provider, e.to_string()))?;
+    }
+    Ok(())
 }
 
 /// Prepare (or reuse) the project's store for the current recipe.
@@ -920,6 +1064,11 @@ fn drive(
             pty: None,
         })
         .map_err(|e| layered(e.layer(), e.to_string()))?;
+    for chunk in preparation_input(p.provider, p.project_root)?.chunks(32 * 1024) {
+        session
+            .write_stdin(chunk)
+            .map_err(|e| layered(e.layer(), e.to_string()))?;
+    }
     session
         .close_stdin()
         .map_err(|e| layered(e.layer(), e.to_string()))?;
@@ -1111,6 +1260,56 @@ mod tests {
         fs::write(root.join("nix/extra.nix"), "{ a = 1; }").unwrap();
         assert_ne!(nix_sources_digest(&root).unwrap(), first);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn the_flox_script_parses_and_reads_its_input() {
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/flox-clap-sample");
+        let (home, temp) = (Path::new("/h"), Path::new("/t"));
+        let script = preparation_script(PreparedProvider::Flox, &sample, home, temp).unwrap();
+        let parsed = std::process::Command::new("/bin/sh")
+            .args(["-n", "-c", &script])
+            .output()
+            .unwrap();
+        assert!(
+            parsed.status.success(),
+            "{}",
+            String::from_utf8_lossy(&parsed.stderr)
+        );
+        // The hook never enters the preparation, in the manifest or the lock.
+        let input =
+            String::from_utf8(preparation_input(PreparedProvider::Flox, &sample).unwrap()).unwrap();
+        assert!(!input.contains("on-activate") && !script.contains("cargo fetch"));
+        assert!(
+            skipped_scripts(PreparedProvider::Flox, &sample)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn a_flox_lock_that_lags_its_manifest_is_refused() {
+        let root = project("flox-stale", &[]);
+        fs::create_dir_all(root.join(".flox/env")).unwrap();
+        for (file, text) in [
+            (".flox/env.json", r#"{"name": "x", "version": 1}"#),
+            (
+                ".flox/env/manifest.toml",
+                "schema-version = \"1.14.0\"\n[install]\njq.pkg-path = \"jq\"\nnew.pkg-path = \"new\"\n",
+            ),
+            (
+                ".flox/env/manifest.lock",
+                r#"{"manifest": {}, "packages": [{"install_id": "jq", "system": "aarch64-linux"}]}"#,
+            ),
+        ] {
+            fs::write(root.join(file), text).unwrap();
+        }
+        let target = crate::vm::contract::GuestTarget::LinuxArm64;
+        let refused = check_provider("flox", &root, target)
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("declared but not locked"), "{refused}");
+        let _ = fs::remove_dir_all(root);
     }
 
     /// A project of `files` under a directory named `name`.

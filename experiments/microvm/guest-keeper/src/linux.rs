@@ -303,6 +303,7 @@ const NATIVE_OWNED: [&str; 13] = [
 /// any thread or restriction.
 fn adopt_provider_environment() -> io::Result<()> {
     link_foreign_loader()?;
+    name_preparation_user()?;
     let runtime_dir = std::path::Path::new("/runtime");
     let mut path = String::new();
     if let Ok(raw) = std::fs::read("/nix/.devcroft-env.json") {
@@ -365,6 +366,20 @@ fn adopt_provider_environment() -> io::Result<()> {
         unsafe { std::env::set_var("PATH", &path) };
     }
     Ok(())
+}
+
+/// Flox looks its user up and stops when there is no user database, which this
+/// image lacks. Written in a preparation VM only.
+fn name_preparation_user() -> io::Result<()> {
+    use std::path::Path;
+    if !Path::new("/prep").is_dir() || Path::new("/etc/passwd").exists() {
+        return Ok(());
+    }
+    std::fs::create_dir_all("/etc")?;
+    std::fs::write(
+        "/etc/passwd",
+        "root:x:0:0:preparation:/tmp/prep-home:/bin/sh\n",
+    )
 }
 
 /// Where an ordinary Linux binary, which mise and pixi install, looks for its
@@ -511,6 +526,9 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
     if std::path::Path::new("/usr/bin").is_dir() && !std::path::Path::new("/usr").is_symlink() {
         // Rule B's `/usr/bin` entries, read and executed like `/bin`'s.
         caps = caps.allow_path("/usr/bin", AccessMode::Read)?;
+    }
+    if std::path::Path::new("/prep").is_dir() && std::path::Path::new("/etc/passwd").is_file() {
+        caps = caps.allow_file("/etc/passwd", AccessMode::Read)?;
     }
     for (store, mode) in store_mounts()? {
         caps = caps.allow_path(&store, mode)?;

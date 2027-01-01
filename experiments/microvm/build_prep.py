@@ -2,7 +2,9 @@
 """Build the VM-mode preparation image and blank store seed in the pinned Linux builder.
 
 `prep.img` holds only the pinned Nix bootstrap archive, the pinned static mise
-and pixi (`fixtures/prep-tools-aarch64.json`) and the builder's CA bundle; it never holds a project's tools. `store.seed.img` is an empty ext4
+and pixi (`fixtures/prep-tools-aarch64.json`), the part of the Flox CLI that
+cache.nixos.org does not serve (`fixtures/flox-aarch64.json`, as a local binary
+cache) and the builder's CA bundle; it never holds a project's tools. `store.seed.img` is an empty ext4
 filesystem that `devcroft up --vm` copies per project, mounts at `/nix` in a
 preparation VM, fills by resolving the project's own flake, and then attaches
 read-only to that project's runtime VM (`align-vm-runtime-with-native` 4.2-4.3).
@@ -11,17 +13,20 @@ kernel. The builder is stopped on success and on failure.
 """
 import argparse
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import platform
 import subprocess
+import tarfile
 import tempfile
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent
 PIN = json.loads((ROOT / "fixtures/nix-bootstrap-aarch64.json").read_text())
 TOOLS = json.loads((ROOT / "fixtures/prep-tools-aarch64.json").read_text())["tools"]
+FLOX = json.loads((ROOT / "fixtures/flox-aarch64.json").read_text())
 REMOTE = "/tmp/devcroft-prep"
 SEED_BYTES = 6 * 1024**3
 
@@ -31,18 +36,45 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def fetch_tool(tool):
-    """The pinned release binary, downloaded once and checked on every build."""
-    path = ROOT / "artifacts/minimal-inputs" / f"{tool['name']}-{tool['version']}"
+def fetch(url, sha256, path):
+    """A pinned file, downloaded once and checked on every build."""
     if not path.is_file():
+        path.parent.mkdir(parents=True, exist_ok=True)
         partial = path.with_suffix(".partial")
-        with urllib.request.urlopen(tool["url"]) as src, open(partial, "wb") as dst:
+        request = urllib.request.Request(url, headers={"User-Agent": "curl/8"})
+        with urllib.request.urlopen(request) as src, open(partial, "wb") as dst:
             while chunk := src.read(1 << 20):
                 dst.write(chunk)
         partial.rename(path)
-    if digest(path) != tool["sha256"]:
-        raise RuntimeError(f"{path} does not match fixtures/prep-tools-aarch64.json")
+    if digest(path) != sha256:
+        raise RuntimeError(f"{path} does not match its pin")
     return path
+
+
+def fetch_tool(tool):
+    return fetch(tool["url"], tool["sha256"],
+                 ROOT / "artifacts/minimal-inputs" / f"{tool['name']}-{tool['version']}")
+
+
+def flox_cache(out):
+    """The pinned Flox paths as a file binary cache, whose metadata comes from
+    the fixture and not from the server."""
+    nars = ROOT / "artifacts/minimal-inputs/flox"
+    with tarfile.open(out, "w") as tar:
+        def text(name, body):
+            info = tarfile.TarInfo(name)
+            info.size = len(body)
+            tar.addfile(info, io.BytesIO(body))
+        text("nix-cache-info", b"StoreDir: /nix/store\n")
+        for p in FLOX["paths"]:
+            nar = f"{p['file_sha256']}.nar.xz"
+            tar.add(fetch(p["url"], p["file_sha256"], nars / nar), arcname=f"nar/{nar}")
+            key = Path(p["store_path"]).name.split("-")[0]
+            text(f"{key}.narinfo", "\n".join([
+                f"StorePath: {p['store_path']}", f"URL: nar/{nar}", "Compression: xz",
+                f"FileHash: sha256:{p['file_sha256']}", f"FileSize: {p['file_size']}",
+                f"NarHash: {p['nar_hash']}", f"NarSize: {p['nar_size']}",
+                f"References: {' '.join(p['references'])}", ""]).encode())
 
 
 def main():
@@ -65,6 +97,8 @@ def main():
                 else subprocess.run(call, env=env, check=True))
 
     args.out.mkdir(parents=True, exist_ok=True)
+    flox_tar = ROOT / "artifacts/minimal-inputs/flox.tar"
+    flox_cache(flox_tar)
     script = tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False)
     script.write(f"""set -eu
 rm -rf {REMOTE}/root {REMOTE}/out && mkdir -p {REMOTE}/root/bootstrap {REMOTE}/root/etc/ssl/certs {REMOTE}/out
@@ -74,6 +108,9 @@ tar -xJf {REMOTE}/nix.tar.xz --strip-components=1 -C {REMOTE}/root/bootstrap/nix
 cp /etc/ssl/certs/ca-certificates.crt {REMOTE}/root/etc/ssl/certs/ca-bundle.crt
 mkdir -p {REMOTE}/root/bin
 for tool in {" ".join(tools)}; do install -m 0755 {REMOTE}/$tool {REMOTE}/root/bin/$tool; done
+mkdir -p {REMOTE}/root/flox
+tar -xf {REMOTE}/flox.tar -C {REMOTE}/root/flox
+chmod -R a+rX {REMOTE}/root/flox
 truncate -s 1G {REMOTE}/out/prep.img
 mkfs.ext4 -F -q -m 0 -O ^orphan_file -U d31c0005-0000-4000-8000-000000000005 -d {REMOTE}/root {REMOTE}/out/prep.img
 truncate -s {SEED_BYTES} {REMOTE}/out/store.seed.img
@@ -95,6 +132,7 @@ apk info -v ca-certificates-bundle e2fsprogs > packages.txt 2>/dev/null || true
         lima("copy", args.bootstrap, f"{args.name}:{REMOTE}/nix.tar.xz")
         for name, path in tools.items():
             lima("copy", path, f"{args.name}:{REMOTE}/{name}")
+        lima("copy", flox_tar, f"{args.name}:{REMOTE}/flox.tar")
         lima("copy", script.name, f"{args.name}:{REMOTE}/build.sh")
         lima("shell", args.name, "sh", f"{REMOTE}/build.sh")
         for name in ("images.tar", "ca.sha256", "packages.txt"):
@@ -105,10 +143,11 @@ apk info -v ca-certificates-bundle e2fsprogs > packages.txt 2>/dev/null || true
                    "builder_image": "alpine-3.23.3-aarch64-uefi-cloudinit-r0",
                    "bootstrap": {**PIN, "archive_sha256": digest(args.bootstrap)},
                    "tools": TOOLS,
+                   "flox": {"root": FLOX["root"], "paths": len(FLOX["paths"])},
                    "ca_bundle_sha256": (args.out / "ca.sha256").read_text().strip(),
                    "builder_packages": (args.out / "packages.txt").read_text().splitlines(),
                    "store_seed_bytes": SEED_BYTES,
-                   "contents": "prep.img: bootstrap/nix.tar.xz, the same archive unpacked at bootstrap/nix (the guest busybox has no xz), bin/mise, bin/pixi, and etc/ssl/certs/ca-bundle.crt; store.seed.img: empty ext4",
+                   "contents": "prep.img: bootstrap/nix.tar.xz, the same archive unpacked at bootstrap/nix (the guest busybox has no xz), bin/mise, bin/pixi, flox (a file binary cache), and etc/ssl/certs/ca-bundle.crt; store.seed.img: empty ext4",
                    "build_script_sha256": digest(Path(__file__))}
         for name in ("prep.img", "store.seed.img"):
             f = args.out / name
