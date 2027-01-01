@@ -1384,11 +1384,14 @@ pub fn up_vm_instance(
             "devcroft: preparing the {provider} environment for aarch64-linux in a preparation VM..."
         );
         let prep_started = Instant::now();
+        let workspace =
+            fs::canonicalize(project_root).map_err(|e| VmCliError::StateIo(e.to_string()))?;
         let store = super::prepare_vm::prepare_nix_store(&super::prepare_vm::NixPreparation {
             provider: prepared_provider,
             sandbox_name,
-            project_root: &fs::canonicalize(project_root)
-                .map_err(|e| VmCliError::StateIo(e.to_string()))?,
+            project_root: &workspace,
+            home: &crate::services::artifact_dir(&workspace, sandbox_name).join("home"),
+            temp: &crate::runtime::local_temp::path(&state_paths.root),
             controller_dir: &ctrl_dir,
             helper: &helper_path,
             kernel: HelperArtifactInput {
@@ -1417,12 +1420,27 @@ pub fn up_vm_instance(
             if store.reused { "reused" } else { "prepared" },
             prep_started.elapsed().as_secs_f64()
         );
-        if prepared_provider == super::prepare_vm::PreparedProvider::Devbox
-            && crate::provider::devbox::declares_init_hook(project_root)
-                .map_err(|e| VmCliError::layered(ErrorLayer::Provider, e.to_string()))?
-        {
+        // One warning for what the native tier would also have run.
+        let hook = match prepared_provider {
+            super::prepare_vm::PreparedProvider::Nix => None,
+            super::prepare_vm::PreparedProvider::Devbox => {
+                crate::provider::devbox::declares_init_hook(project_root)
+                    .map_err(|e| VmCliError::layered(ErrorLayer::Provider, e.to_string()))?
+                    .then_some("`shell.init_hook`")
+            }
+            super::prepare_vm::PreparedProvider::Devenv => Some("`enterShell`"),
+        };
+        let services = (!store.services.is_empty())
+            .then(|| format!("the {provider} services ({})", store.services.join(", ")));
+        let missing: Vec<String> = hook
+            .map(str::to_owned)
+            .into_iter()
+            .chain(services)
+            .collect();
+        if !missing.is_empty() {
             eprintln!(
-                "devcroft: warning: devbox.json declares `shell.init_hook`, which VM mode does not run yet; run its commands with `devcroft exec`"
+                "devcroft: warning: VM mode does not run {} yet; start what you need with `devcroft exec`",
+                missing.join(" or ")
             );
         }
         Some(store)

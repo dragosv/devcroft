@@ -2667,10 +2667,16 @@ fn real_libkrun_vm_protects_manifest_and_untrusted_git_state_e2e() {
 #[test]
 fn real_libkrun_vm_nix_flake_sample_builds_and_runs_e2e() {
     let name = "real_libkrun_vm_nix_flake_sample_builds_and_runs_e2e";
-    let Some((h, proj)) = vm_rust_sample_up(
+    let Some((h, proj)) = vm_sample_up(
         name,
         "nix-flake-sample",
-        &["Cargo.lock", "flake.lock", "flake.nix"],
+        &[
+            "Cargo.lock",
+            "Cargo.toml",
+            "src/main.rs",
+            "flake.lock",
+            "flake.nix",
+        ],
         "\n[network]\nallow = [\"index.crates.io\", \"static.crates.io\"]\n",
     ) else {
         return;
@@ -2685,10 +2691,16 @@ fn real_libkrun_vm_nix_flake_sample_builds_and_runs_e2e() {
 #[test]
 fn real_libkrun_vm_devbox_sample_builds_and_runs_e2e() {
     let name = "real_libkrun_vm_devbox_sample_builds_and_runs_e2e";
-    let Some((h, proj)) = vm_rust_sample_up(
+    let Some((h, proj)) = vm_sample_up(
         name,
         "devbox-citytime-sample",
-        &["Cargo.lock", "devbox.json", "devbox.lock"],
+        &[
+            "Cargo.lock",
+            "Cargo.toml",
+            "src/main.rs",
+            "devbox.json",
+            "devbox.lock",
+        ],
         "",
     ) else {
         return;
@@ -2715,14 +2727,144 @@ fn real_libkrun_vm_devbox_sample_builds_and_runs_e2e() {
     assert!(!out.trim().is_empty());
 }
 
-/// Brings up a copy of a Rust sample's committed files in a VM, or says why it
-/// was skipped.
-fn vm_rust_sample_up(
+/// `align-vm-runtime-with-native` 4.6, devenv: `samples/devenv-sample` comes up
+/// in a VM with its packages and `env`, the project keeps no `.devenv/`, and
+/// `up` says that `enterShell` did not run.
+#[test]
+fn real_libkrun_vm_devenv_sample_provides_its_environment_e2e() {
+    let name = "real_libkrun_vm_devenv_sample_provides_its_environment_e2e";
+    let Some((h, proj)) = vm_sample_up(
+        name,
+        "devenv-sample",
+        &["devenv.lock", "devenv.nix", "devenv.yaml"],
+        "",
+    ) else {
+        return;
+    };
+    assert!(!proj.join(".devenv").exists());
+    // `enterShell` leaves this marker where it runs.
+    assert!(!proj.join(".devcroft-sample").exists());
+    let out = h.run_in(
+        &proj,
+        &[
+            "exec",
+            "--",
+            "sh",
+            "-c",
+            "command -v rg jq && rg --version && echo '{\"a\":41}' | jq '.a + 1' && env",
+        ],
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stdout_and_stderr(&out));
+    let out = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(
+        out.lines()
+            .take(2)
+            .filter(|l| l.starts_with("/nix/store/"))
+            .count(),
+        2,
+        "{out}"
+    );
+    assert!(out.lines().any(|l| l == "42"), "{out}");
+    assert!(out.lines().any(|l| l == "DEVCROFT_SAMPLE=devenv"), "{out}");
+    let root = fs::canonicalize(&proj).unwrap();
+    assert!(
+        out.contains(&format!("DEVENV_ROOT={}\n", root.display())),
+        "{out}"
+    );
+    for absent in ["/tmp/devcroft-project", "buildPhase=", "no-cert-file"] {
+        assert!(!out.contains(absent), "{absent}: {out}");
+    }
+}
+
+/// The services a devenv project declares are named, not dropped in silence,
+/// and `devenv.nix` can import another file of the project.
+#[test]
+fn real_libkrun_vm_devenv_names_services_and_reads_imports_e2e() {
+    let name = "real_libkrun_vm_devenv_names_services_and_reads_imports_e2e";
+    let Some((h, proj, up)) = vm_sample_attempt(
+        name,
+        "devenv-sample",
+        &["devenv.lock", "devenv.nix", "devenv.yaml"],
+        "",
+        |proj| {
+            fs::create_dir(proj.join("nix")).unwrap();
+            fs::write(
+                proj.join("nix/extra.nix"),
+                "{ ... }: { env.DEVCROFT_IMPORTED = \"yes\"; processes.ticker.exec = \"sleep 60\"; }\n",
+            )
+            .unwrap();
+            let nix = fs::read_to_string(proj.join("devenv.nix")).unwrap();
+            fs::write(
+                proj.join("devenv.nix"),
+                nix.replacen("{\n  #", "{\n  imports = [ ./nix/extra.nix ];\n  #", 1),
+            )
+            .unwrap();
+        },
+    ) else {
+        return;
+    };
+    let text = stdout_and_stderr(&up);
+    assert_eq!(up.status.code(), Some(0), "{text}");
+    assert_eq!(text.matches("warning: VM mode does not run").count(), 1);
+    assert!(text.contains("the devenv services (ticker)"), "{text}");
+    let out = h.run_in(
+        &proj,
+        &["exec", "--", "sh", "-c", "echo \"$DEVCROFT_IMPORTED\""],
+        &[],
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "yes");
+}
+
+/// A `devbox.lock` that lacks an entry devbox needs is refused, and stays as
+/// the project had it (the case native `up` restores and refuses).
+#[test]
+fn real_libkrun_vm_devbox_refuses_a_lock_it_would_rewrite_e2e() {
+    let name = "real_libkrun_vm_devbox_refuses_a_lock_it_would_rewrite_e2e";
+    let Some((_h, proj, up)) = vm_sample_attempt(
+        name,
+        "devbox-citytime-sample",
+        &["devbox.json", "devbox.lock"],
+        "",
+        |proj| {
+            let path = proj.join("devbox.lock");
+            let mut lock: serde_json::Value =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            let packages = lock["packages"].as_object_mut().unwrap();
+            packages.retain(|key, _| !key.starts_with("github:"));
+            fs::write(&path, serde_json::to_vec_pretty(&lock).unwrap()).unwrap();
+        },
+    ) else {
+        return;
+    };
+    let text = stdout_and_stderr(&up);
+    assert_eq!(up.status.code(), Some(3), "{text}");
+    assert!(text.contains("devbox.lock does not pin"), "{text}");
+    let lock = fs::read_to_string(proj.join("devbox.lock")).unwrap();
+    assert!(!lock.contains("github:NixOS/nixpkgs/nixpkgs-unstable"));
+}
+
+/// Brings up a sample that must start.
+fn vm_sample_up(
     name: &str,
     sample_name: &str,
-    provider_files: &[&str],
+    files: &[&str],
     manifest_suffix: &str,
 ) -> Option<(TempHarness, PathBuf)> {
+    let (h, proj, up) = vm_sample_attempt(name, sample_name, files, manifest_suffix, |_| {})?;
+    assert_eq!(up.status.code(), Some(0), "{}", stdout_and_stderr(&up));
+    Some((h, proj))
+}
+
+/// Runs `up --vm` on a copy of a sample's committed files, changed by `edit`,
+/// or says why it was skipped.
+fn vm_sample_attempt(
+    name: &str,
+    sample_name: &str,
+    files: &[&str],
+    manifest_suffix: &str,
+    edit: impl Fn(&Path),
+) -> Option<(TempHarness, PathBuf, std::process::Output)> {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let m = repo_root.join("experiments/microvm");
     let artifacts = [
@@ -2745,22 +2887,24 @@ fn vm_rust_sample_up(
         return None;
     }
     let mut h = TempHarness::new(sample_name);
-    h.sandbox_to_cleanup = Some(sample_name.into());
     let proj = h.root.join(sample_name);
-    fs::create_dir_all(proj.join("src")).unwrap();
     let sample = repo_root.join("samples").join(sample_name);
-    for file in ["Cargo.toml", "devcroft.toml", "src/main.rs"]
-        .iter()
-        .chain(provider_files)
-    {
+    for file in ["devcroft.toml"].iter().chain(files) {
+        fs::create_dir_all(proj.join(file).parent().unwrap()).unwrap();
         fs::copy(sample.join(file), proj.join(file)).unwrap();
     }
     let manifest = fs::read_to_string(proj.join("devcroft.toml")).unwrap();
+    // The sandbox's own name, which the directory's need not match.
+    h.sandbox_to_cleanup = manifest
+        .lines()
+        .find_map(|l| l.strip_prefix("name = \"")?.strip_suffix('"'))
+        .map(Into::into);
     fs::write(
         proj.join("devcroft.toml"),
         format!("{manifest}{manifest_suffix}"),
     )
     .unwrap();
+    edit(&proj);
     h.grant(&proj);
 
     let mut install = vec!["runtime", "install-local", "--version", "sample-e2e-1"];
@@ -2770,9 +2914,8 @@ fn vm_rust_sample_up(
     let inst = h.run_in(&proj, &install, &[]);
     assert_eq!(inst.status.code(), Some(0), "{}", stdout_and_stderr(&inst));
     let up = h.run_in(&proj, &["up", "--vm"], &[]);
-    assert_eq!(up.status.code(), Some(0), "{}", stdout_and_stderr(&up));
     eprintln!("{}", stdout_and_stderr(&up));
-    Some((h, proj))
+    Some((h, proj, up))
 }
 
 /// Builds the crate with the environment's own toolchain and runs the result.

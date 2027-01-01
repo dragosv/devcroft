@@ -383,7 +383,7 @@ fn unquote(value: &str) -> String {
 /// reads `DEVENV_STATE` and `DEVENV_PROFILE`), and `SHELL`, which points
 /// at a store bash and is a better answer than the host login shell the
 /// hook-running route reports.
-const BUILDER_VARIABLES: &[&str] = &[
+pub(crate) const BUILDER_VARIABLES: &[&str] = &[
     // stdenv's derivation attributes.
     "__structuredAttrs",
     "buildInputs",

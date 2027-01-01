@@ -12,7 +12,7 @@
 pub(crate) mod artifacts;
 pub(crate) mod capture;
 pub(crate) mod devbox;
-mod devenv;
+pub(crate) mod devenv;
 pub(crate) mod flox;
 pub(crate) mod mise;
 pub(crate) mod nix;
