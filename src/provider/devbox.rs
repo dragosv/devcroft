@@ -991,6 +991,28 @@ fn capture_activated_env(
     Ok(capture::parse_env_dump(&output.stdout))
 }
 
+/// [`devbox_fingerprint`], after the check native `up` makes first: every
+/// declared package is locked. For a resolution that runs elsewhere, such as in
+/// a VM-mode preparation VM.
+pub fn locked_fingerprint(project_root: &Path) -> Result<String, ProviderError> {
+    ensure_project_present(project_root)?;
+    ensure_everything_locked(project_root)?;
+    devbox_fingerprint(project_root)
+}
+
+/// Whether `devbox.json` declares a `shell.init_hook` that holds commands.
+pub fn declares_init_hook(project_root: &Path) -> Result<bool, ProviderError> {
+    let parsed = parse_devbox_json(&project_root.join("devbox.json"))?;
+    Ok(match parsed.pointer("/shell/init_hook") {
+        None | Some(serde_json::Value::Null) => false,
+        Some(serde_json::Value::String(line)) => !line.trim().is_empty(),
+        Some(serde_json::Value::Array(lines)) => lines
+            .iter()
+            .any(|l| l.as_str().is_none_or(|l| !l.trim().is_empty())),
+        Some(_) => true,
+    })
+}
+
 /// Content fingerprint of a devbox project's `devbox.json` + `devbox.lock`,
 /// for staleness detection (spec: "Stale environment after devbox file
 /// change"). `provider::is_stale` (dispatched by provider name) compares
@@ -1668,6 +1690,21 @@ processes:
         let root = tempdir("locked-nothing-declared");
         write_devbox_project(&root, "{}", None);
         assert!(ensure_everything_locked(&root).is_ok());
+    }
+
+    #[test]
+    fn an_init_hook_is_declared_only_when_it_holds_a_command() {
+        let root = tempdir("declares-init-hook");
+        for (json, declared) in [
+            ("{}", false),
+            (r#"{"shell": {"init_hook": []}}"#, false),
+            (r#"{"shell": {"init_hook": ["", " "]}}"#, false),
+            (r#"{"shell": {"init_hook": "export A=1"}}"#, true),
+            (r#"{"shell": {"init_hook": ["", "export A=1"]}}"#, true),
+        ] {
+            write_devbox_project(&root, json, None);
+            assert_eq!(declares_init_hook(&root).unwrap(), declared, "{json}");
+        }
     }
 
     #[test]

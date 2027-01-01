@@ -392,6 +392,7 @@ fn vm_ssh_config_gates_on_trusted_editor_grant_and_preserves_native_default() {
         shares: Vec::new(),
         provider_env: BTreeMap::new(),
         store_disk: None,
+        environment: None,
         provenance: Vec::new(),
         shell: None,
         trusted_manifest_sha256: None,
@@ -2666,6 +2667,62 @@ fn real_libkrun_vm_protects_manifest_and_untrusted_git_state_e2e() {
 #[test]
 fn real_libkrun_vm_nix_flake_sample_builds_and_runs_e2e() {
     let name = "real_libkrun_vm_nix_flake_sample_builds_and_runs_e2e";
+    let Some((h, proj)) = vm_rust_sample_up(
+        name,
+        "nix-flake-sample",
+        &["Cargo.lock", "flake.lock", "flake.nix"],
+        "\n[network]\nallow = [\"index.crates.io\", \"static.crates.io\"]\n",
+    ) else {
+        return;
+    };
+    let help = vm_build_and_run_citytime(&h, &proj, "--help");
+    assert!(help.contains("Usage: citytime"), "{help}");
+}
+
+/// `align-vm-runtime-with-native` 4.6, devbox: the committed files of
+/// `samples/devbox-citytime-sample` come up in a VM and build there, and the
+/// project keeps no `.devbox/`, which on the host holds the native profile.
+#[test]
+fn real_libkrun_vm_devbox_sample_builds_and_runs_e2e() {
+    let name = "real_libkrun_vm_devbox_sample_builds_and_runs_e2e";
+    let Some((h, proj)) = vm_rust_sample_up(
+        name,
+        "devbox-citytime-sample",
+        &["Cargo.lock", "devbox.json", "devbox.lock"],
+        "",
+    ) else {
+        return;
+    };
+    assert!(!proj.join(".devbox").exists());
+    let status = h.run_in(&proj, &["status"], &[]);
+    let status = String::from_utf8_lossy(&status.stdout).into_owned();
+    assert!(status.contains("environment: devbox, store "), "{status}");
+    let env = h.run_in(&proj, &["exec", "--", "env"], &[]);
+    let env = String::from_utf8_lossy(&env.stdout).into_owned();
+    assert!(
+        env.contains(&format!(
+            "DEVBOX_PROJECT_ROOT={}\n",
+            fs::canonicalize(&proj).unwrap().display()
+        )),
+        "{env}"
+    );
+    assert!(!env.contains("/tmp/devbox-project"), "{env}");
+    assert!(!env.contains("DEVCROFT_PROFILE"), "{env}");
+    // devbox fixes the toolchain; the preparation's own Nix is not part of it.
+    let nix = h.run_in(&proj, &["exec", "--", "sh", "-c", "command -v nix"], &[]);
+    assert_ne!(nix.status.code(), Some(0), "{}", stdout_and_stderr(&nix));
+    let out = vm_build_and_run_citytime(&h, &proj, "version");
+    assert!(!out.trim().is_empty());
+}
+
+/// Brings up a copy of a Rust sample's committed files in a VM, or says why it
+/// was skipped.
+fn vm_rust_sample_up(
+    name: &str,
+    sample_name: &str,
+    provider_files: &[&str],
+    manifest_suffix: &str,
+) -> Option<(TempHarness, PathBuf)> {
     let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let m = repo_root.join("experiments/microvm");
     let artifacts = [
@@ -2679,33 +2736,29 @@ fn real_libkrun_vm_nix_flake_sample_builds_and_runs_e2e() {
     .map(|(flag, rel)| (flag, m.join(rel).to_str().unwrap().to_owned()));
     if !artifacts.iter().all(|(_, p)| Path::new(p).is_file()) {
         eprintln!("skipping {name}: artifacts absent");
-        return;
+        return None;
     }
     if std::env::var_os("DEVCROFT_E2E_NETWORK").is_none() {
         eprintln!(
             "skipping {name}: set DEVCROFT_E2E_NETWORK=1 (downloads from cache.nixos.org and crates.io)"
         );
-        return;
+        return None;
     }
-    let mut h = TempHarness::new("nix-sample");
-    h.sandbox_to_cleanup = Some("nix-flake-sample".into());
-    let proj = h.root.join("nix-flake-sample");
+    let mut h = TempHarness::new(sample_name);
+    h.sandbox_to_cleanup = Some(sample_name.into());
+    let proj = h.root.join(sample_name);
     fs::create_dir_all(proj.join("src")).unwrap();
-    let sample = repo_root.join("samples/nix-flake-sample");
-    for file in [
-        "Cargo.lock",
-        "Cargo.toml",
-        "devcroft.toml",
-        "flake.lock",
-        "flake.nix",
-        "src/main.rs",
-    ] {
+    let sample = repo_root.join("samples").join(sample_name);
+    for file in ["Cargo.toml", "devcroft.toml", "src/main.rs"]
+        .iter()
+        .chain(provider_files)
+    {
         fs::copy(sample.join(file), proj.join(file)).unwrap();
     }
     let manifest = fs::read_to_string(proj.join("devcroft.toml")).unwrap();
     fs::write(
         proj.join("devcroft.toml"),
-        format!("{manifest}\n[network]\nallow = [\"index.crates.io\", \"static.crates.io\"]\n"),
+        format!("{manifest}{manifest_suffix}"),
     )
     .unwrap();
     h.grant(&proj);
@@ -2718,10 +2771,14 @@ fn real_libkrun_vm_nix_flake_sample_builds_and_runs_e2e() {
     assert_eq!(inst.status.code(), Some(0), "{}", stdout_and_stderr(&inst));
     let up = h.run_in(&proj, &["up", "--vm"], &[]);
     assert_eq!(up.status.code(), Some(0), "{}", stdout_and_stderr(&up));
-    eprintln!("{}", String::from_utf8_lossy(&up.stdout));
+    eprintln!("{}", stdout_and_stderr(&up));
+    Some((h, proj))
+}
 
+/// Builds the crate with the environment's own toolchain and runs the result.
+fn vm_build_and_run_citytime(h: &TempHarness, proj: &Path, arg: &str) -> String {
     let sh = |script: &str| {
-        let out = h.run_in(&proj, &["exec", "--", "sh", "-c", script], &[]);
+        let out = h.run_in(proj, &["exec", "--", "sh", "-c", script], &[]);
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -2737,9 +2794,9 @@ fn real_libkrun_vm_nix_flake_sample_builds_and_runs_e2e() {
     let started = std::time::Instant::now();
     sh("cargo build --locked");
     eprintln!("cargo build: {:.1}s", started.elapsed().as_secs_f64());
-    let help = sh("./target/debug/citytime --help");
-    assert!(help.contains("Usage: citytime"), "{help}");
+    let out = sh(&format!("./target/debug/citytime {arg}"));
     // The binary is a Linux one, on the host through the share.
     let elf = fs::read(proj.join("target/debug/citytime")).unwrap();
     assert_eq!(&elf[..4], b"\x7fELF");
+    out
 }

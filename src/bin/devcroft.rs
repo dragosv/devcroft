@@ -4028,7 +4028,15 @@ fn print_vm_status(st: &devcroft::vm::VmLiveStatus) {
         None => println!("trust: untrusted (your credentials are withheld; `devcroft trust`)"),
     }
     match &st.instance.meta.store_disk {
-        Some(disk) => println!("environment: nix flake, store {}", disk.display()),
+        Some(disk) => println!(
+            "environment: {}, store {}",
+            st.instance
+                .meta
+                .environment
+                .as_deref()
+                .unwrap_or("nix flake"),
+            disk.display()
+        ),
         None => println!("environment: bundle toolchain (not the project's provider)"),
     }
     if let Some(shell) = &st.instance.meta.shell {

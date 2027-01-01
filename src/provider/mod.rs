@@ -11,7 +11,7 @@
 
 pub(crate) mod artifacts;
 pub(crate) mod capture;
-mod devbox;
+pub(crate) mod devbox;
 mod devenv;
 pub(crate) mod flox;
 pub(crate) mod mise;

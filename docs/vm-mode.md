@@ -123,5 +123,6 @@ devcroft rm --yes
 
 - **Opt-in only**: `devcroft up` continues to use the native `process` tier by default; VM mode requires `--vm` (or `--runtime vm`).
 - **Platform qualification**: only `macos-arm64` (`macOS 14+` with `libkrun` 2.0) is currently qualified; Linux ARM64/x86_64 and macOS x86_64 fail closed until native qualification completes.
+- **Prepared providers**: `nix` and `devbox` environments are resolved for `aarch64-linux` in a preparation VM. For devbox, `shell.init_hook` doesn't run (`up --vm` warns) and plugin services don't start (no warning yet).
 - **Darwin-only providers**: `provider = "swift"` refuses VM execution rather than silently falling back to native.
 - **Open items before default migration (`add-vm-project-runtime` Task 4.5)**: in-VM preparation execution, host sleep/suspend qualification, native Linux qualification, and cross-spec reconciliation remain open.

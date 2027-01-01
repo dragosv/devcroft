@@ -116,6 +116,9 @@ pub struct VmCliMetadata {
     /// The project's prepared Nix store, mounted read-only at `/nix`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store_disk: Option<PathBuf>,
+    /// What the prepared environment was resolved from: "nix flake", "devbox".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub environment: Option<String>,
     /// Where each base name resolves in the guest, recorded at `up` as native
     /// records it (`docs/base-runtime.md`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1355,16 +1358,20 @@ pub fn up_vm_instance(
             access: ProtectedAccess::ReadOnly,
         })
         .collect();
-    // A nix project's environment is prepared from its own flake in a
+    // The project's environment is prepared from its own definition in a
     // preparation VM; the bundle's workload image is not its toolchain.
-    let prepared = if provider == "nix" {
+    let prepared = if let Some(prepared_provider) =
+        super::prepare_vm::PreparedProvider::from_name(provider)
+    {
         let (Some(seed_entry), Some(seed_path)) = (
             &artifact_manifest.artifacts.store_seed,
             &packaged.store_seed,
         ) else {
             return Err(VmCliError::layered(
                 ErrorLayer::Provider,
-                "this VM bundle has no store seed, so a nix environment cannot be prepared; install one with `devcroft runtime install-local --prep-image <path> --store-seed <path>`",
+                format!(
+                    "this VM bundle has no store seed, so a {provider} environment cannot be prepared; install one with `devcroft runtime install-local --prep-image <path> --store-seed <path>`"
+                ),
             ));
         };
         let (seed, _) = verify_artifact_file("store_seed", seed_path, &seed_entry.sha256)?;
@@ -1374,10 +1381,11 @@ pub fn up_vm_instance(
             &artifact_manifest.artifacts.preparation_image.sha256,
         )?;
         println!(
-            "devcroft: preparing the nix environment for aarch64-linux in a preparation VM..."
+            "devcroft: preparing the {provider} environment for aarch64-linux in a preparation VM..."
         );
         let prep_started = Instant::now();
         let store = super::prepare_vm::prepare_nix_store(&super::prepare_vm::NixPreparation {
+            provider: prepared_provider,
             sandbox_name,
             project_root: &fs::canonicalize(project_root)
                 .map_err(|e| VmCliError::StateIo(e.to_string()))?,
@@ -1403,11 +1411,20 @@ pub fn up_vm_instance(
             protect: &prep_protect,
         })?;
         println!(
-            "devcroft: environment: nix flake, store {} ({} in {:.1}s)",
+            "devcroft: environment: {}, store {} ({} in {:.1}s)",
+            prepared_provider.definition(),
             &store.recipe[..16],
             if store.reused { "reused" } else { "prepared" },
             prep_started.elapsed().as_secs_f64()
         );
+        if prepared_provider == super::prepare_vm::PreparedProvider::Devbox
+            && crate::provider::devbox::declares_init_hook(project_root)
+                .map_err(|e| VmCliError::layered(ErrorLayer::Provider, e.to_string()))?
+        {
+            eprintln!(
+                "devcroft: warning: devbox.json declares `shell.init_hook`, which VM mode does not run yet; run its commands with `devcroft exec`"
+            );
+        }
         Some(store)
     } else {
         None
@@ -1789,6 +1806,8 @@ pub fn up_vm_instance(
             .map(|s| super::prepare_vm::session_provider_env(&s.env))
             .unwrap_or_default(),
         store_disk: prepared.as_ref().map(|s| s.disk.clone()),
+        environment: super::prepare_vm::PreparedProvider::from_name(provider)
+            .map(|p| p.definition().to_owned()),
         provenance,
         shell: guest_shell,
         trusted_manifest_sha256: opts.trusted_manifest_sha256.clone(),
