@@ -10,7 +10,8 @@ mod server;
 mod sftp;
 
 pub use config::{
-    is_installed as ssh_config_is_installed, render as render_ssh_config,
+    SshConfigError, SshConfigPlan, is_installed as ssh_config_is_installed,
+    plan_managed_section as plan_ssh_config, render as render_ssh_config,
     write_managed_section as write_ssh_config,
 };
 pub use keys::{KeyError, ensure_client_keypair, generate_host_key};

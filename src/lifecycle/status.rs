@@ -140,6 +140,18 @@ impl fmt::Display for StatusError {
 
 impl std::error::Error for StatusError {}
 
+/// One actionable next-step recommendation derived solely from [`StatusView`]
+/// (`add-ux-diagnostics-phase2` D2).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NextStep {
+    /// An existing `devcroft` command valid for the selected sandbox/generation.
+    pub command: String,
+    /// Why this step applies to the current view.
+    pub reason: String,
+    /// `"read_only"`, `"non_destructive"`, or `"destructive_validate_first"`.
+    pub safety: &'static str,
+}
+
 /// Versioned public status view shared by `devcroft status` (text) and
 /// `devcroft status --json` (`add-ux-diagnostics` D5).
 ///
@@ -153,6 +165,8 @@ pub struct StatusView {
     pub desired: DesiredStatus,
     pub recorded: RecordedStatus,
     pub observed: ObservedStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_steps: Option<Vec<NextStep>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -857,7 +871,322 @@ pub(crate) fn status_view_in(
             agent_drift,
             pins,
         },
+        next_steps: None,
     })
+}
+
+/// Computes ordered, target-valid next-step recommendations strictly from
+/// `view` (`add-ux-diagnostics-phase2` D2).
+///
+/// Every emitted command is an existing `devcroft` command valid for
+/// `view.sandbox`. Whenever a recreate applies, a read-only `up --plan
+/// --recreate` preflight precedes `up --recreate`, which is labeled
+/// `destructive_validate_first` rather than safe.
+pub fn recommend_next_steps(view: &StatusView) -> Vec<NextStep> {
+    let mut steps = Vec::new();
+    let name = &view.sandbox;
+
+    let push_unique = |steps: &mut Vec<NextStep>, step: NextStep| {
+        if !steps.iter().any(|s| s.command == step.command) {
+            steps.push(step);
+        }
+    };
+
+    // 1. Missing or invalid manifest: never suggest `up` or `up --recreate`.
+    if view.desired.state != "present" {
+        if view.observed.keeper.state == "healthy" {
+            push_unique(
+                &mut steps,
+                NextStep {
+                    command: format!("devcroft down {name}"),
+                    reason: format!(
+                        "manifest is {} while the keeper is still running; stop the sandbox before fixing or removing it",
+                        view.desired.state
+                    ),
+                    safety: "destructive_validate_first",
+                },
+            );
+        } else if view.recorded.state != "absent" {
+            push_unique(
+                &mut steps,
+                NextStep {
+                    command: format!("devcroft rm {name}"),
+                    reason: format!(
+                        "manifest is {} and the sandbox is not running; remove abandoned state if no longer needed",
+                        view.desired.state
+                    ),
+                    safety: "destructive_validate_first",
+                },
+            );
+        }
+        push_unique(
+            &mut steps,
+            NextStep {
+                command: format!("devcroft status {name} --json"),
+                reason: "inspect full recorded and observed state while fixing the manifest"
+                    .to_string(),
+                safety: "read_only",
+            },
+        );
+        return steps;
+    }
+
+    // 2. Unreadable recorded meta.json: inspect via static plan first.
+    if view.recorded.state == "unreadable" {
+        push_unique(
+            &mut steps,
+            NextStep {
+                command: format!("devcroft up --plan {name}"),
+                reason: "recorded meta.json is unreadable; preview static startup plan before taking action".to_string(),
+                safety: "read_only",
+            },
+        );
+        push_unique(
+            &mut steps,
+            NextStep {
+                command: format!("devcroft logs {name}"),
+                reason: "inspect keeper logs for recent errors".to_string(),
+                safety: "read_only",
+            },
+        );
+        return steps;
+    }
+
+    // 3. Keeper observation state.
+    match view.observed.keeper.state {
+        "unknown" => {
+            push_unique(
+                &mut steps,
+                NextStep {
+                    command: format!("devcroft logs {name}"),
+                    reason: "keeper status probe timed out or failed; inspect keeper logs"
+                        .to_string(),
+                    safety: "read_only",
+                },
+            );
+            push_unique(
+                &mut steps,
+                NextStep {
+                    command: format!("devcroft down {name}"),
+                    reason: "stop an unresponsive keeper cleanly before restarting".to_string(),
+                    safety: "destructive_validate_first",
+                },
+            );
+            return steps;
+        }
+        "not_running" => {
+            push_unique(
+                &mut steps,
+                NextStep {
+                    command: format!("devcroft up --plan {name}"),
+                    reason: "preview static grants, trust state, and prerequisites before starting"
+                        .to_string(),
+                    safety: "read_only",
+                },
+            );
+            if view.recorded.trust_state != Some("trusted") {
+                push_unique(
+                    &mut steps,
+                    NextStep {
+                        command: format!("devcroft trust --sandbox {name}"),
+                        reason:
+                            "approve the current devcroft.toml SHA-256 if this checkout is trusted"
+                                .to_string(),
+                        safety: "non_destructive",
+                    },
+                );
+            }
+            push_unique(
+                &mut steps,
+                NextStep {
+                    command: format!("devcroft up {name}"),
+                    reason: "start the sandbox".to_string(),
+                    safety: "non_destructive",
+                },
+            );
+            return steps;
+        }
+        "stale" => {
+            push_unique(
+                &mut steps,
+                NextStep {
+                    command: format!("devcroft up --plan {name}"),
+                    reason: "preview recovery plan for stale keeper state".to_string(),
+                    safety: "read_only",
+                },
+            );
+            push_unique(
+                &mut steps,
+                NextStep {
+                    command: format!("devcroft up {name}"),
+                    reason: "clear stale pid/socket state and start a fresh keeper".to_string(),
+                    safety: "non_destructive",
+                },
+            );
+            return steps;
+        }
+        _ => {}
+    }
+
+    // 4. Healthy keeper: surface service failures, drift, and attention first.
+    if view.observed.services.state == "unreachable" {
+        push_unique(
+            &mut steps,
+            NextStep {
+                command: format!("devcroft logs {name}"),
+                reason: "service supervisor is unreachable; inspect keeper and service logs"
+                    .to_string(),
+                safety: "read_only",
+            },
+        );
+    }
+    for svc in &view.observed.services.entries {
+        if matches!(svc.health, "failed" | "skipped" | "not_started") {
+            push_unique(
+                &mut steps,
+                NextStep {
+                    command: format!("devcroft logs {name} --service {}", svc.name),
+                    reason: format!(
+                        "service `{}` is {} — inspect its attributed logs",
+                        svc.name, svc.health_label
+                    ),
+                    safety: "read_only",
+                },
+            );
+        }
+    }
+
+    let manifest_changed = view.observed.manifest_drift.state == "changed";
+    let env_stale = view.observed.env_drift.state == "stale";
+    let tools_stale = view
+        .observed
+        .tools_drift
+        .as_ref()
+        .is_some_and(|d| d.state == "stale");
+    let provider_changed = view
+        .recorded
+        .provider
+        .as_deref()
+        .zip(view.desired.provider.as_deref())
+        .is_some_and(|(rec, des)| rec != des);
+
+    if manifest_changed {
+        push_unique(
+            &mut steps,
+            NextStep {
+                command: format!("devcroft policy --diff {name}"),
+                reason:
+                    "manifest changed on disk; inspect policy diff between recorded and desired"
+                        .to_string(),
+                safety: "read_only",
+            },
+        );
+        if view.recorded.trust_state == Some("trusted") {
+            push_unique(
+                &mut steps,
+                NextStep {
+                    command: format!("devcroft trust --sandbox {name}"),
+                    reason: "re-approve the edited devcroft.toml before recreating".to_string(),
+                    safety: "non_destructive",
+                },
+            );
+        }
+    }
+
+    if manifest_changed || env_stale || tools_stale || provider_changed {
+        let mut causes = Vec::new();
+        if manifest_changed {
+            causes.push("manifest changed");
+        }
+        if provider_changed {
+            causes.push("provider changed");
+        }
+        if env_stale {
+            causes.push("environment stale");
+        }
+        if tools_stale {
+            causes.push("tools layer stale");
+        }
+        let cause_list = causes.join(", ");
+        push_unique(
+            &mut steps,
+            NextStep {
+                command: format!("devcroft up --plan {name} --recreate"),
+                reason: format!(
+                    "{cause_list}; validate recreate prerequisites statically before stopping active sessions"
+                ),
+                safety: "read_only",
+            },
+        );
+        push_unique(
+            &mut steps,
+            NextStep {
+                command: format!("devcroft up {name} --recreate"),
+                reason: format!(
+                    "apply updates ({cause_list}); stops active sessions (run `--plan` first)"
+                ),
+                safety: "destructive_validate_first",
+            },
+        );
+    }
+
+    if let Some(st) = &view.observed.agent_drift {
+        if st.stale {
+            push_unique(
+                &mut steps,
+                NextStep {
+                    command: format!("devcroft up --plan {name} --recreate --agent-upgrade"),
+                    reason: "recorded agent recipe changed; preview upgrade plan before recreating"
+                        .to_string(),
+                    safety: "read_only",
+                },
+            );
+            push_unique(
+                &mut steps,
+                NextStep {
+                    command: st.upgrade_command.clone(),
+                    reason: "upgrade the sandbox's recorded agent recipe (stops active sessions)"
+                        .to_string(),
+                    safety: "destructive_validate_first",
+                },
+            );
+        }
+        if st.default_differs {
+            push_unique(
+                &mut steps,
+                NextStep {
+                    command: st.adopt_default_command.clone(),
+                    reason: "adopt the updated global [agent] default (stops active sessions)"
+                        .to_string(),
+                    safety: "destructive_validate_first",
+                },
+            );
+        }
+    }
+
+    if view.observed.attention.state == "raised" {
+        push_unique(
+            &mut steps,
+            NextStep {
+                command: format!("devcroft shell {name}"),
+                reason: "agent requested human attention; attach to inspect or respond".to_string(),
+                safety: "non_destructive",
+            },
+        );
+    }
+
+    if steps.is_empty() {
+        push_unique(
+            &mut steps,
+            NextStep {
+                command: format!("devcroft shell {name}"),
+                reason: "sandbox is healthy and up to date; open an interactive shell".to_string(),
+                safety: "non_destructive",
+            },
+        );
+    }
+
+    steps
 }
 
 fn provider_stale_noun(provider: &str) -> &'static str {

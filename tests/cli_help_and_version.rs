@@ -147,7 +147,12 @@ fn help_distinguishes_host_and_in_sandbox_agent_commands_and_flags() {
         "init [--force] [--print]",
         "[--plan]",
         "status [name] [--json]",
+        "[--next]",
         "[--service <service>]",
+        "policy --diff [name]",
+        "why --exec <CMD>",
+        "[--recorded]",
+        "ssh-config [--write|--diff]",
     ] {
         assert!(
             stdout.contains(required),

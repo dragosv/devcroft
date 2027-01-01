@@ -528,6 +528,228 @@ fn render_section(out: &mut String, title: &str, values: &[AnnotatedValue]) {
     }
 }
 
+fn is_manifest_compile_origin(origin: &super::Origin) -> bool {
+    matches!(
+        origin,
+        super::Origin::Workspace | super::Origin::Manifest(_) | super::Origin::Baseline
+    )
+}
+
+/// Compares a verified recorded generation's runtime policy against the
+/// current manifest's desired runtime policy (`add-ux-diagnostics-phase2` D4).
+///
+/// Explicitly labels both views, separates `up`-resolved provider/runtime
+/// grants from manifest-owned differences, and compares provisioning
+/// allowlists in their own labeled section rather than mixing runtime and
+/// provisioning policies.
+pub fn diff_labeled(recorded: &CompiledPolicy, desired: &CompiledPolicy) -> String {
+    let mut out = String::new();
+    writeln!(out, "--- recorded (generation runtime policy)").unwrap();
+    writeln!(
+        out,
+        "+++ desired (current manifest runtime policy after read-only admission)"
+    )
+    .unwrap();
+    writeln!(out).unwrap();
+    writeln!(out, "runtime (manifest and baseline rules):").unwrap();
+
+    let mut any_runtime_diff = false;
+
+    if recorded.network_block != desired.network_block {
+        any_runtime_diff = true;
+        writeln!(out, "- network.block: {}", recorded.network_block).unwrap();
+        writeln!(out, "+ network.block: {}", desired.network_block).unwrap();
+    }
+    if recorded.network_loopback_any != desired.network_loopback_any {
+        any_runtime_diff = true;
+        writeln!(
+            out,
+            "- network.loopback: {}",
+            if recorded.network_loopback_any {
+                "any"
+            } else {
+                "declared"
+            }
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "+ network.loopback: {}",
+            if desired.network_loopback_any {
+                "any"
+            } else {
+                "declared"
+            }
+        )
+        .unwrap();
+    }
+
+    let mut diff_str_section = |label: &str, rec: &[AnnotatedValue], des: &[AnnotatedValue]| {
+        let rec_m: Vec<(String, String)> = rec
+            .iter()
+            .filter(|a| is_manifest_compile_origin(&a.origin))
+            .map(|a| (a.value.clone(), a.origin.to_string()))
+            .collect();
+        let des_m: Vec<(String, String)> = des
+            .iter()
+            .filter(|a| is_manifest_compile_origin(&a.origin))
+            .map(|a| (a.value.clone(), a.origin.to_string()))
+            .collect();
+        for item in &rec_m {
+            if !des_m.contains(item) {
+                any_runtime_diff = true;
+                writeln!(out, "- {label}: {} ({})", item.0, item.1).unwrap();
+            }
+        }
+        for item in &des_m {
+            if !rec_m.contains(item) {
+                any_runtime_diff = true;
+                writeln!(out, "+ {label}: {} ({})", item.0, item.1).unwrap();
+            }
+        }
+    };
+
+    diff_str_section(
+        "filesystem.allow",
+        &recorded.filesystem_allow,
+        &desired.filesystem_allow,
+    );
+    diff_str_section(
+        "filesystem.read",
+        &recorded.filesystem_read,
+        &desired.filesystem_read,
+    );
+    diff_str_section(
+        "filesystem.deny",
+        &recorded.filesystem_deny,
+        &desired.filesystem_deny,
+    );
+    diff_str_section(
+        "filesystem.metadata",
+        &recorded.filesystem_metadata,
+        &desired.filesystem_metadata,
+    );
+    diff_str_section(
+        "network.allow_domain",
+        &recorded.network_allow_domain,
+        &desired.network_allow_domain,
+    );
+
+    let rec_ports: Vec<(u16, String)> = recorded
+        .network_ports
+        .iter()
+        .filter(|a| is_manifest_compile_origin(&a.origin))
+        .map(|a| (a.value, a.origin.to_string()))
+        .collect();
+    let des_ports: Vec<(u16, String)> = desired
+        .network_ports
+        .iter()
+        .filter(|a| is_manifest_compile_origin(&a.origin))
+        .map(|a| (a.value, a.origin.to_string()))
+        .collect();
+    for item in &rec_ports {
+        if !des_ports.contains(item) {
+            any_runtime_diff = true;
+            writeln!(out, "- network.ports: {} ({})", item.0, item.1).unwrap();
+        }
+    }
+    for item in &des_ports {
+        if !rec_ports.contains(item) {
+            any_runtime_diff = true;
+            writeln!(out, "+ network.ports: {} ({})", item.0, item.1).unwrap();
+        }
+    }
+
+    let rec_na: Vec<(String, String)> = recorded
+        .not_applied
+        .iter()
+        .map(|na| (na.key.clone(), na.summary.clone()))
+        .collect();
+    let des_na: Vec<(String, String)> = desired
+        .not_applied
+        .iter()
+        .map(|na| (na.key.clone(), na.summary.clone()))
+        .collect();
+    for item in &rec_na {
+        if !des_na.contains(item) {
+            any_runtime_diff = true;
+            writeln!(out, "- not_applied: {} ({})", item.0, item.1).unwrap();
+        }
+    }
+    for item in &des_na {
+        if !rec_na.contains(item) {
+            any_runtime_diff = true;
+            writeln!(out, "+ not_applied: {} ({})", item.0, item.1).unwrap();
+        }
+    }
+
+    if !any_runtime_diff {
+        writeln!(out, "  (no runtime manifest policy differences)").unwrap();
+    }
+
+    // Separate section for `up`-resolved grants present in `recorded` that
+    // cannot be derived from the manifest alone.
+    let mut up_grants: Vec<String> = Vec::new();
+    for (label, list) in [
+        ("filesystem.allow", &recorded.filesystem_allow),
+        ("filesystem.read", &recorded.filesystem_read),
+        ("filesystem.deny", &recorded.filesystem_deny),
+        ("network.allow_domain", &recorded.network_allow_domain),
+        ("credentials.broker", &recorded.credentials_broker),
+    ] {
+        for item in list {
+            if !is_manifest_compile_origin(&item.origin) {
+                up_grants.push(format!("{label}: {} ({})", item.value, item.origin));
+            }
+        }
+    }
+    for p in &recorded.network_ports {
+        if !is_manifest_compile_origin(&p.origin) {
+            up_grants.push(format!("network.ports: {} ({})", p.value, p.origin));
+        }
+    }
+    writeln!(out).unwrap();
+    writeln!(
+        out,
+        "recorded_only_up_grants (resolved at `up`, not computed from manifest alone):"
+    )
+    .unwrap();
+    if up_grants.is_empty() {
+        writeln!(out, "  (none)").unwrap();
+    } else {
+        for g in up_grants {
+            writeln!(out, "  {g}").unwrap();
+        }
+    }
+
+    // Provisioning allowlist compared in its own labeled section, never mixed
+    // into runtime rules.
+    writeln!(out).unwrap();
+    writeln!(
+        out,
+        "provisioning (separate from runtime; [provisioning.network] allow):"
+    )
+    .unwrap();
+    let mut any_prov_diff = false;
+    for host in &recorded.provisioning_network_allow {
+        if !desired.provisioning_network_allow.contains(host) {
+            any_prov_diff = true;
+            writeln!(out, "- {host}").unwrap();
+        }
+    }
+    for host in &desired.provisioning_network_allow {
+        if !recorded.provisioning_network_allow.contains(host) {
+            any_prov_diff = true;
+            writeln!(out, "+ {host}").unwrap();
+        }
+    }
+    if !any_prov_diff {
+        writeln!(out, "  (no provisioning allowlist differences)").unwrap();
+    }
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::{Origin, compile};

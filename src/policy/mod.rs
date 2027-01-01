@@ -19,7 +19,7 @@ pub use capability_set::{
 pub use degraded::{
     DegradedCapability, backend_support, backend_supported, detect as detect_degraded,
 };
-pub use render::{render, render_materialization, render_provisioning};
+pub use render::{diff_labeled, render, render_materialization, render_provisioning};
 pub use why::{Explanation, Op, why_host, why_host_in_contexts, why_path, why_resolved};
 
 use crate::config::{Manifest, NetworkDefault};

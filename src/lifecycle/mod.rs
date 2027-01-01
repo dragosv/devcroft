@@ -47,12 +47,13 @@ pub use state::{
 pub use status::{
     AllocationDto, BaseRuntimeDto, BrewKegDto, BrokerRefDto, DegradedCapabilityDto,
     DesiredManifestInput, DesiredStatus, HostRuntimeEntryDto, KEEPER_QUERY_TIMEOUT, KeeperStatus,
-    LogSnapshot, LogsError, MAX_LOG_READ_BYTES, NotAppliedDto, ObservedAgentDrift,
+    LogSnapshot, LogsError, MAX_LOG_READ_BYTES, NextStep, NotAppliedDto, ObservedAgentDrift,
     ObservedAttention, ObservedDrift, ObservedKeeper, ObservedManifestDrift, ObservedPins,
     ObservedServiceDto, ObservedServices, ObservedStatus, PinEntryDto, RecordedAgentDto,
     RecordedBrewDto, RecordedStatus, RecordedToolsDto, STATUS_SCHEMA_VERSION, SandboxStatus,
     SandboxSummary, StatusError, StatusView, escape_terminal_controls, line_attributed_to_service,
-    logs, logs_bytes, logs_service_snapshot, logs_snapshot, ps, status, status_view,
+    logs, logs_bytes, logs_service_snapshot, logs_snapshot, ps, recommend_next_steps, status,
+    status_view,
 };
 pub use terminate::{GRACE_PERIOD, TerminateError, down, rm};
 pub(crate) use up::is_keeper_internal;
