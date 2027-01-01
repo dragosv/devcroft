@@ -3,17 +3,28 @@
 //! only in its in-memory registry — reachable solely via a `Query` frame
 //! over the control socket (keeper/protocol.rs), not from state-dir files.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
 use std::os::unix::net::UnixStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::Serialize;
 
 use crate::config::Manifest;
 use crate::keeper::protocol::{self, Frame, QueryResult};
 use crate::policy::{self, DegradedCapability};
-use crate::provider;
+use crate::provider::{self, ProviderEntry};
 
-use super::state::{self, Health, StatePaths};
+use super::state::{self, AgentMetaState, Health, Meta, StatePaths};
+
+/// Schema version for `devcroft status --json` (`add-ux-diagnostics` D5).
+pub const STATUS_SCHEMA_VERSION: u32 = 1;
+
+/// Bounded read/write timeout for live keeper `Query` probes so a wedged
+/// keeper reports `unknown` instead of hanging `status`.
+pub const KEEPER_QUERY_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeeperStatus {
@@ -128,6 +139,923 @@ impl fmt::Display for StatusError {
 }
 
 impl std::error::Error for StatusError {}
+
+/// Versioned public status view shared by `devcroft status` (text) and
+/// `devcroft status --json` (`add-ux-diagnostics` D5).
+///
+/// Deliberately separate from internal [`Meta`]: never includes `proxy_token`
+/// or secret values, keeps `desired`, `recorded`, and `observed` distinct,
+/// and never backfills unobserved or legacy fields from the current manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StatusView {
+    pub schema_version: u32,
+    pub sandbox: String,
+    pub desired: DesiredStatus,
+    pub recorded: RecordedStatus,
+    pub observed: ObservedStatus,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DegradedCapabilityDto {
+    pub aspect: String,
+    pub reason: String,
+    pub fallback: String,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DesiredStatus {
+    /// `"present"`, `"missing"`, or `"invalid"`.
+    pub state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub project_root: Option<String>,
+    pub manifest_path: Option<String>,
+    pub manifest_sha256: Option<String>,
+    pub provider: Option<String>,
+    pub guarantee_tier: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_mode: Option<String>,
+    pub degraded_capabilities: Option<Vec<DegradedCapabilityDto>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NotAppliedDto {
+    pub key: String,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AllocationDto {
+    pub service: String,
+    pub var: String,
+    pub port: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BrokerRefDto {
+    pub env: String,
+    pub host: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HostRuntimeEntryDto {
+    pub name: String,
+    pub lookup: String,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BaseRuntimeDto {
+    pub counts: BTreeMap<String, usize>,
+    pub host_entries: Vec<HostRuntimeEntryDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RecordedAgentDto {
+    /// `"unset"`, `"disabled"`, or `"selected"`.
+    pub state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub recipe: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection_provenance: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth_mode: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RecordedToolsDto {
+    pub path: String,
+    pub provider: String,
+    pub source: String,
+    pub shadowed: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BrewKegDto {
+    pub name: String,
+    pub version: String,
+    pub installed_by: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RecordedBrewDto {
+    pub prefix: String,
+    pub kegs: Vec<BrewKegDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RecordedStatus {
+    /// `"present"`, `"absent"`, or `"unreadable"`.
+    pub state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub project_root: Option<String>,
+    /// Active provider recorded at `up`; `None` for legacy records (never
+    /// backfilled from `desired.provider`).
+    pub provider: Option<String>,
+    pub isolation: Option<String>,
+    pub resolved_backend: Option<String>,
+    pub trust_state: Option<&'static str>,
+    pub manifest_sha256: Option<String>,
+    pub not_applied: Vec<NotAppliedDto>,
+    pub manifest_visibility: Option<String>,
+    pub declared_services: Vec<String>,
+    pub allocations: Vec<AllocationDto>,
+    pub runtime_generation: Option<u32>,
+    pub runtime_shell: bool,
+    pub base_runtime: Option<BaseRuntimeDto>,
+    pub sandbox_identity: Option<String>,
+    pub session_locale: Option<String>,
+    pub credentials: Vec<String>,
+    pub brokers: Vec<BrokerRefDto>,
+    pub agent: Option<RecordedAgentDto>,
+    pub tools: Option<RecordedToolsDto>,
+    pub brew: Option<RecordedBrewDto>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ObservedKeeper {
+    /// `"not_running"`, `"stale"`, `"healthy"`, or `"unknown"`.
+    pub state: &'static str,
+    pub uptime_secs: Option<u64>,
+    pub session_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ObservedDrift {
+    /// `"fresh"`, `"stale"`, or `"unknown"`.
+    pub state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ObservedManifestDrift {
+    /// `"matches"`, `"changed"`, or `"unknown"`.
+    pub state: &'static str,
+    pub current_sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ObservedServiceDto {
+    pub name: String,
+    /// `"running"`, `"exited"`, `"failed"`, `"pending"`, `"skipped"`, or `"not_started"`.
+    pub health: &'static str,
+    pub health_label: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i64>,
+    pub pid: Option<i64>,
+    /// `"ready"`, `"not_ready"`, or `"no_probe"`.
+    pub readiness: &'static str,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ObservedServices {
+    /// `"none"`, `"ok"`, `"degraded"`, `"unreachable"`, or `"unknown"`.
+    pub state: &'static str,
+    pub entries: Vec<ObservedServiceDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub supervisor_error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ObservedAttention {
+    /// `"none"`, `"raised"`, or `"unknown"`.
+    pub state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reported_at_unix: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ObservedAgentDrift {
+    pub stale: bool,
+    pub recipe_removed: bool,
+    pub default_differs: bool,
+    pub upgrade_command: String,
+    pub adopt_default_command: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PinEntryDto {
+    pub name: String,
+    pub pin: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ObservedPins {
+    pub provider: String,
+    /// `"ok"` or `"unknown"`.
+    pub state: &'static str,
+    pub entries: Vec<PinEntryDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes_pinned_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ObservedStatus {
+    pub keeper: ObservedKeeper,
+    pub env_drift: ObservedDrift,
+    pub manifest_drift: ObservedManifestDrift,
+    pub services: ObservedServices,
+    pub attention: ObservedAttention,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools_drift: Option<ObservedDrift>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_drift: Option<ObservedAgentDrift>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pins: Option<ObservedPins>,
+}
+
+/// Desired-side input for [`status_view`].
+pub enum DesiredManifestInput<'a> {
+    Present {
+        manifest: &'a Manifest,
+        project_root: &'a Path,
+        manifest_path: &'a Path,
+        manifest_sandbox_name: &'a str,
+    },
+    Missing {
+        reason: String,
+    },
+    Invalid {
+        project_root: Option<&'a Path>,
+        reason: String,
+    },
+}
+
+/// Builds the complete versioned [`StatusView`] for `sandbox_name` using a
+/// single pass over desired manifest, recorded `Meta`, and bounded live
+/// probes. Both `devcroft status` and `devcroft status --json` render from
+/// this view.
+pub fn status_view(
+    sandbox_name: &str,
+    desired_input: DesiredManifestInput<'_>,
+    cwd: &Path,
+) -> Result<StatusView, StatusError> {
+    let paths = StatePaths::new(sandbox_name)?;
+    status_view_in(sandbox_name, &paths, desired_input, cwd)
+}
+
+/// [`status_view`] against an explicit [`StatePaths`] directory (used by
+/// [`status_view`] and unit tests).
+pub(crate) fn status_view_in(
+    sandbox_name: &str,
+    paths: &StatePaths,
+    desired_input: DesiredManifestInput<'_>,
+    cwd: &Path,
+) -> Result<StatusView, StatusError> {
+    let (desired, desired_manifest, desired_project_root, manifest_sandbox_name) =
+        match desired_input {
+            DesiredManifestInput::Present {
+                manifest,
+                project_root,
+                manifest_path,
+                manifest_sandbox_name,
+            } => {
+                let kind = provider::ProviderKind::from_name(&manifest.env.provider).ok();
+                let sha = crate::config::load_verified_at(project_root)
+                    .ok()
+                    .map(|l| l.sha256);
+                let degraded = policy::detect_degraded(&policy::compile(manifest))
+                    .into_iter()
+                    .map(|d| DegradedCapabilityDto {
+                        summary: d.to_string(),
+                        aspect: d.aspect.to_string(),
+                        reason: d.reason.to_string(),
+                        fallback: d.fallback.to_string(),
+                    })
+                    .collect();
+                (
+                    DesiredStatus {
+                        state: "present",
+                        error: None,
+                        project_root: Some(project_root.display().to_string()),
+                        manifest_path: Some(manifest_path.display().to_string()),
+                        manifest_sha256: sha,
+                        provider: Some(manifest.env.provider.clone()),
+                        guarantee_tier: kind.as_ref().map(|k| k.tier().describe().to_string()),
+                        native_mode: kind.as_ref().and_then(|k| k.native().map(str::to_string)),
+                        degraded_capabilities: Some(degraded),
+                    },
+                    Some(manifest),
+                    Some(project_root.to_path_buf()),
+                    Some(manifest_sandbox_name),
+                )
+            }
+            DesiredManifestInput::Missing { reason } => (
+                DesiredStatus {
+                    state: "missing",
+                    error: Some(reason),
+                    project_root: None,
+                    manifest_path: None,
+                    manifest_sha256: None,
+                    provider: None,
+                    guarantee_tier: None,
+                    native_mode: None,
+                    degraded_capabilities: None,
+                },
+                None,
+                None,
+                None,
+            ),
+            DesiredManifestInput::Invalid {
+                project_root,
+                reason,
+            } => (
+                DesiredStatus {
+                    state: "invalid",
+                    error: Some(reason),
+                    project_root: project_root.map(|p| p.display().to_string()),
+                    manifest_path: project_root.map(|p| {
+                        p.join(crate::config::MANIFEST_FILE_NAME)
+                            .display()
+                            .to_string()
+                    }),
+                    manifest_sha256: None,
+                    provider: None,
+                    guarantee_tier: None,
+                    native_mode: None,
+                    degraded_capabilities: None,
+                },
+                None,
+                project_root.map(Path::to_path_buf),
+                None,
+            ),
+        };
+
+    let observed_keeper = match keeper_status(paths) {
+        Ok(KeeperStatus::None) => ObservedKeeper {
+            state: "not_running",
+            uptime_secs: None,
+            session_count: None,
+            error: None,
+        },
+        Ok(KeeperStatus::Stale) => ObservedKeeper {
+            state: "stale",
+            uptime_secs: None,
+            session_count: None,
+            error: None,
+        },
+        Ok(KeeperStatus::Healthy {
+            uptime_secs,
+            session_count,
+        }) => ObservedKeeper {
+            state: "healthy",
+            uptime_secs: Some(uptime_secs),
+            session_count: Some(session_count),
+            error: None,
+        },
+        Err(e) => ObservedKeeper {
+            state: "unknown",
+            uptime_secs: None,
+            session_count: None,
+            error: Some(e.to_string()),
+        },
+    };
+
+    let meta_result = state::read_meta(&paths.meta);
+    let (recorded, meta_opt): (RecordedStatus, Option<Meta>) = match meta_result {
+        Ok(Some(meta)) => {
+            let rec = recorded_status_from_meta(&meta, paths);
+            (rec, Some(meta))
+        }
+        Ok(None) => (
+            RecordedStatus {
+                state: "absent",
+                error: None,
+                project_root: None,
+                provider: None,
+                isolation: None,
+                resolved_backend: None,
+                trust_state: None,
+                manifest_sha256: None,
+                not_applied: Vec::new(),
+                manifest_visibility: None,
+                declared_services: Vec::new(),
+                allocations: Vec::new(),
+                runtime_generation: None,
+                runtime_shell: false,
+                base_runtime: None,
+                sandbox_identity: None,
+                session_locale: None,
+                credentials: Vec::new(),
+                brokers: Vec::new(),
+                agent: None,
+                tools: None,
+                brew: None,
+            },
+            None,
+        ),
+        Err(e) => (
+            RecordedStatus {
+                state: "unreadable",
+                error: Some(e.to_string()),
+                project_root: None,
+                provider: None,
+                isolation: None,
+                resolved_backend: None,
+                trust_state: None,
+                manifest_sha256: None,
+                not_applied: Vec::new(),
+                manifest_visibility: None,
+                declared_services: Vec::new(),
+                allocations: Vec::new(),
+                runtime_generation: None,
+                runtime_shell: false,
+                base_runtime: None,
+                sandbox_identity: None,
+                session_locale: None,
+                credentials: Vec::new(),
+                brokers: Vec::new(),
+                agent: None,
+                tools: None,
+                brew: None,
+            },
+            None,
+        ),
+    };
+
+    // Environment drift: prefer the recorded generation's provider when
+    // present, falling back to the desired manifest's provider for legacy
+    // Meta records that predate `Meta.provider`.
+    let provider_for_fingerprint = meta_opt
+        .as_ref()
+        .and_then(|m| m.provider.as_deref())
+        .or_else(|| desired_manifest.map(|m| m.env.provider.as_str()));
+    let env_drift = match (meta_opt.as_ref(), provider_for_fingerprint) {
+        (Some(meta), Some(prov_name)) => match provider::ProviderKind::from_name(prov_name) {
+            Ok(kind) => match kind.fingerprint(Path::new(&meta.project_root)) {
+                Ok(current) if current != meta.env_fingerprint => ObservedDrift {
+                    state: "stale",
+                    detail: Some(provider_stale_noun(prov_name).to_string()),
+                },
+                Ok(_) => ObservedDrift {
+                    state: "fresh",
+                    detail: None,
+                },
+                Err(e) => ObservedDrift {
+                    state: "unknown",
+                    detail: Some(e.to_string()),
+                },
+            },
+            Err(e) => ObservedDrift {
+                state: "unknown",
+                detail: Some(e.to_string()),
+            },
+        },
+        _ => ObservedDrift {
+            state: "unknown",
+            detail: None,
+        },
+    };
+
+    // Manifest drift: compare recorded manifest SHA-256 against the current
+    // bytes at the recorded project root.
+    let manifest_drift = match meta_opt.as_ref() {
+        Some(meta) => match &meta.manifest_sha256 {
+            Some(rec_sha) => match crate::config::load_verified_at(Path::new(&meta.project_root)) {
+                Ok(loaded) if &loaded.sha256 == rec_sha => ObservedManifestDrift {
+                    state: "matches",
+                    current_sha256: Some(loaded.sha256),
+                    error: None,
+                },
+                Ok(loaded) => ObservedManifestDrift {
+                    state: "changed",
+                    current_sha256: Some(loaded.sha256),
+                    error: None,
+                },
+                Err(e) => ObservedManifestDrift {
+                    state: "unknown",
+                    current_sha256: None,
+                    error: Some(e.to_string()),
+                },
+            },
+            None => ObservedManifestDrift {
+                state: "unknown",
+                current_sha256: desired.manifest_sha256.clone(),
+                error: None,
+            },
+        },
+        None => ObservedManifestDrift {
+            state: "unknown",
+            current_sha256: desired.manifest_sha256.clone(),
+            error: None,
+        },
+    };
+
+    // Services observation: live supervisor query reconciled against recorded
+    // `declared_services`.
+    let services = match meta_opt.as_ref() {
+        Some(meta) => {
+            let socket = crate::services::socket_path(Path::new(&meta.project_root), sandbox_name);
+            let report = crate::services::reconcile(
+                &meta.declared_services,
+                crate::services::supervisor().query(&socket),
+            );
+            observed_services_from_report(&report)
+        }
+        None if recorded.state == "unreadable" => ObservedServices {
+            state: "unknown",
+            entries: Vec::new(),
+            supervisor_error: Some("recorded meta unreadable".to_string()),
+        },
+        None => ObservedServices {
+            state: "none",
+            entries: Vec::new(),
+            supervisor_error: None,
+        },
+    };
+
+    // Attention observation
+    let observed_attention = match attention(
+        meta_opt.as_ref().map(|m| m.project_root.as_str()),
+        sandbox_name,
+    ) {
+        Ok(Some(note)) => ObservedAttention {
+            state: "raised",
+            message: Some(note.message),
+            reported_at_unix: Some(note.at_unix),
+            error: None,
+        },
+        Ok(None) => ObservedAttention {
+            state: "none",
+            message: None,
+            reported_at_unix: None,
+            error: None,
+        },
+        Err(e) => ObservedAttention {
+            state: "unknown",
+            message: None,
+            reported_at_unix: None,
+            error: Some(e),
+        },
+    };
+
+    // Tools drift
+    let tools_drift = {
+        let recorded_tools = meta_opt.as_ref().and_then(|m| m.tools.as_ref());
+        let wanted = match recorded_tools {
+            Some(r) if r.source == crate::tooling::Source::Flag.as_str() => {
+                Ok(crate::tooling::recorded_layer(r))
+            }
+            _ => crate::config::load_user_config()
+                .map_err(|e| e.to_string())
+                .and_then(|config| {
+                    crate::tooling::select(None, &config).map_err(|e| e.to_string())
+                }),
+        };
+        match wanted {
+            Ok(wanted) => {
+                if let Some(reason) = crate::tooling::stale_reason(recorded_tools, wanted.as_ref())
+                {
+                    Some(ObservedDrift {
+                        state: "stale",
+                        detail: Some(reason),
+                    })
+                } else if recorded_tools.is_some() {
+                    Some(ObservedDrift {
+                        state: "fresh",
+                        detail: None,
+                    })
+                } else {
+                    None
+                }
+            }
+            Err(e) => Some(ObservedDrift {
+                state: "unknown",
+                detail: Some(e),
+            }),
+        }
+    };
+
+    // Agent staleness observation
+    let agent_drift = match (
+        meta_opt.as_ref().map(|m| &m.agent_state),
+        desired_project_root.as_deref().or_else(|| {
+            meta_opt
+                .as_ref()
+                .map(|m| Path::new(m.project_root.as_str()))
+        }),
+    ) {
+        (Some(AgentMetaState::Selected(rec)), Some(proj_root)) => {
+            crate::agent_package::Catalog::load().ok().map(|catalog| {
+                let user_agent = crate::config::load_user_config().ok().and_then(|u| u.agent);
+                let target = crate::agent_package::RemedyTarget {
+                    cwd,
+                    project_root: proj_root,
+                    sandbox_name,
+                    manifest_sandbox_name: manifest_sandbox_name.unwrap_or(sandbox_name),
+                };
+                let st = crate::agent_package::check_agent_staleness(
+                    rec,
+                    &catalog,
+                    user_agent.as_ref(),
+                    &target,
+                );
+                ObservedAgentDrift {
+                    stale: st.stale,
+                    recipe_removed: st.recipe_removed,
+                    default_differs: st.default_differs,
+                    upgrade_command: st.upgrade_command,
+                    adopt_default_command: st.adopt_default_command,
+                }
+            })
+        }
+        _ => None,
+    };
+
+    // Artifact provider lock pins (`mise` / `pixi`)
+    let pins_provider = meta_opt
+        .as_ref()
+        .and_then(|m| m.provider.as_deref())
+        .or_else(|| desired_manifest.map(|m| m.env.provider.as_str()));
+    let pins = match pins_provider {
+        Some(p) if matches!(p, "mise" | "pixi") => {
+            let root: PathBuf = meta_opt
+                .as_ref()
+                .map(|m| PathBuf::from(&m.project_root))
+                .or(desired_project_root)
+                .unwrap_or_else(|| cwd.to_path_buf());
+            let res = match p {
+                "mise" => provider::mise_pins(&root),
+                _ => provider::pixi_pins(&root),
+            };
+            Some(match res {
+                Ok(list) if p == "mise" => ObservedPins {
+                    provider: p.to_string(),
+                    state: "ok",
+                    entries: list
+                        .into_iter()
+                        .map(|(name, pin)| PinEntryDto {
+                            name,
+                            pin: pin.as_str().to_string(),
+                        })
+                        .collect(),
+                    bytes_pinned_count: None,
+                    error: None,
+                },
+                Ok(list) => {
+                    let bytes = list
+                        .iter()
+                        .filter(|(_, pin)| *pin == provider::Pin::Bytes)
+                        .count();
+                    let entries = list
+                        .into_iter()
+                        .filter(|(_, pin)| *pin == provider::Pin::Version)
+                        .map(|(name, pin)| PinEntryDto {
+                            name,
+                            pin: pin.as_str().to_string(),
+                        })
+                        .collect();
+                    ObservedPins {
+                        provider: p.to_string(),
+                        state: "ok",
+                        entries,
+                        bytes_pinned_count: Some(bytes),
+                        error: None,
+                    }
+                }
+                Err(e) => ObservedPins {
+                    provider: p.to_string(),
+                    state: "unknown",
+                    entries: Vec::new(),
+                    bytes_pinned_count: None,
+                    error: Some(e.to_string()),
+                },
+            })
+        }
+        _ => None,
+    };
+
+    Ok(StatusView {
+        schema_version: STATUS_SCHEMA_VERSION,
+        sandbox: sandbox_name.to_string(),
+        desired,
+        recorded,
+        observed: ObservedStatus {
+            keeper: observed_keeper,
+            env_drift,
+            manifest_drift,
+            services,
+            attention: observed_attention,
+            tools_drift,
+            agent_drift,
+            pins,
+        },
+    })
+}
+
+fn provider_stale_noun(provider: &str) -> &'static str {
+    match provider {
+        "nix" => "flake",
+        "mise" => "mise.toml/.mise.toml or a consumed input",
+        "pixi" => "pixi manifest, lock, config or an activation script",
+        "devbox" => "devbox.json/devbox.lock",
+        "devenv" => "devenv definition",
+        "swift" => "Swift package",
+        _ => "flox manifest",
+    }
+}
+
+fn recorded_status_from_meta(meta: &Meta, paths: &StatePaths) -> RecordedStatus {
+    let isolation = if meta.resolved_backend == "process" {
+        "process".to_string()
+    } else {
+        format!("hardened ({})", meta.resolved_backend)
+    };
+    let trust_state = meta.trust_state.map(|t| match t {
+        crate::trust::TrustState::Trusted => "trusted",
+        crate::trust::TrustState::Untrusted => "untrusted",
+    });
+    let runtime_shell = meta.base_runtime.as_ref().is_some_and(|r| {
+        r.entries
+            .iter()
+            .any(|e| e.lookup == "/bin/sh" && e.provenance.kind() == "runtime")
+    });
+    let base_runtime = meta.base_runtime.as_ref().map(|r| {
+        let counts = r
+            .counts()
+            .into_iter()
+            .map(|(k, n)| (k.to_string(), n))
+            .collect();
+        let host_entries = r
+            .host_entries()
+            .map(|e| HostRuntimeEntryDto {
+                name: e.name.clone(),
+                lookup: e.lookup.clone(),
+                path: e.provenance.path().unwrap_or_default().to_string(),
+            })
+            .collect();
+        BaseRuntimeDto {
+            counts,
+            host_entries,
+        }
+    });
+    let agent = match &meta.agent_state {
+        AgentMetaState::Unset => None,
+        AgentMetaState::Disabled => Some(RecordedAgentDto {
+            state: "disabled",
+            recipe: None,
+            resolved_version: None,
+            source: None,
+            selection_provenance: None,
+            auth_mode: None,
+        }),
+        AgentMetaState::Selected(rec) => Some(RecordedAgentDto {
+            state: "selected",
+            recipe: Some(rec.recipe.clone()),
+            resolved_version: Some(rec.resolved_version.clone()),
+            source: Some(rec.source.clone()),
+            selection_provenance: Some(rec.selection_provenance.clone()),
+            auth_mode: Some(rec.auth_mode.clone()),
+        }),
+    };
+    let tools = meta.tools.as_ref().map(|t| RecordedToolsDto {
+        path: t.path.clone(),
+        provider: t.provider.clone(),
+        source: t.source.clone(),
+        shadowed: t.shadowed.clone(),
+    });
+    let brew = meta.brew_prefix.as_ref().map(|prefix| {
+        let kegs = crate::brew_prefix::installed(Path::new(prefix));
+        let by_hook =
+            crate::brew_prefix::read_hook_record(&paths.root.join(crate::brew_prefix::HOOK_RECORD));
+        let keg_dtos = kegs
+            .into_iter()
+            .map(|keg| {
+                let installed_by = if by_hook.contains(&keg) {
+                    "a lifecycle hook"
+                } else {
+                    "unknown"
+                };
+                BrewKegDto {
+                    name: keg.0,
+                    version: keg.1,
+                    installed_by,
+                }
+            })
+            .collect();
+        RecordedBrewDto {
+            prefix: prefix.clone(),
+            kegs: keg_dtos,
+        }
+    });
+
+    RecordedStatus {
+        state: "present",
+        error: None,
+        project_root: Some(meta.project_root.clone()),
+        provider: meta.provider.clone(),
+        isolation: Some(isolation),
+        resolved_backend: Some(meta.resolved_backend.clone()),
+        trust_state,
+        manifest_sha256: meta.manifest_sha256.clone(),
+        not_applied: meta
+            .not_applied
+            .iter()
+            .map(|na| NotAppliedDto {
+                key: na.key.clone(),
+                summary: na.summary.clone(),
+            })
+            .collect(),
+        manifest_visibility: meta.manifest_visibility.clone(),
+        declared_services: meta.declared_services.clone(),
+        allocations: meta
+            .allocations
+            .iter()
+            .map(|a| AllocationDto {
+                service: a.service.clone(),
+                var: a.var.clone(),
+                port: a.port,
+            })
+            .collect(),
+        runtime_generation: meta.runtime_generation,
+        runtime_shell,
+        base_runtime,
+        sandbox_identity: meta.sandbox_identity.as_ref().map(ToString::to_string),
+        session_locale: meta.session_locale.as_ref().map(ToString::to_string),
+        credentials: meta.credentials.clone(),
+        brokers: meta
+            .brokers
+            .iter()
+            .map(|b| BrokerRefDto {
+                env: b.env.clone(),
+                host: b.host.clone(),
+            })
+            .collect(),
+        agent,
+        tools,
+        brew,
+    }
+}
+
+fn observed_services_from_report(report: &crate::services::ServicesReport) -> ObservedServices {
+    if report.is_empty() {
+        return ObservedServices {
+            state: "none",
+            entries: Vec::new(),
+            supervisor_error: None,
+        };
+    }
+    let entries: Vec<ObservedServiceDto> = report
+        .states
+        .iter()
+        .map(|s| {
+            let (health, exit_code) = match s.health {
+                crate::services::ServiceHealth::Running => ("running", None),
+                crate::services::ServiceHealth::Exited => ("exited", Some(0)),
+                crate::services::ServiceHealth::Failed { exit_code } => ("failed", Some(exit_code)),
+                crate::services::ServiceHealth::Pending => ("pending", None),
+                crate::services::ServiceHealth::Skipped => ("skipped", None),
+                crate::services::ServiceHealth::NotStarted => ("not_started", None),
+            };
+            let readiness = match s.ready {
+                Some(true) => "ready",
+                Some(false) => "not_ready",
+                None => "no_probe",
+            };
+            ObservedServiceDto {
+                name: s.name.clone(),
+                health,
+                health_label: s.health.label(),
+                exit_code,
+                pid: if s.health == crate::services::ServiceHealth::Running {
+                    s.pid
+                } else {
+                    None
+                },
+                readiness,
+            }
+        })
+        .collect();
+    let state = if report.supervisor_error.is_some() {
+        "unreachable"
+    } else if report.states.iter().any(|s| s.health.is_failure()) {
+        "degraded"
+    } else {
+        "ok"
+    };
+    ObservedServices {
+        state,
+        entries,
+        supervisor_error: report.supervisor_error.clone(),
+    }
+}
 
 /// Keeper health, uptime, session count, environment staleness, and
 /// degraded capabilities for one sandbox (lifecycle spec: "Status and
@@ -269,10 +1197,286 @@ fn attention(project_root: Option<&str>, name: &str) -> Attention {
         .map(|report| report.and_then(|r| r.attention))
 }
 
+/// Maximum bytes read from the tail of a single log file for `logs`
+/// (`add-ux-diagnostics` D2): bounds memory even on oversized logs.
+pub const MAX_LOG_READ_BYTES: usize = 4 * 1024 * 1024;
+
+/// Result of a bounded log snapshot (`logs` or `logs --service`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogSnapshot {
+    pub bytes: Vec<u8>,
+    pub truncated: bool,
+}
+
+/// Errors returned by [`logs_service_snapshot`], mapped to the error contract.
+#[derive(Debug)]
+pub enum LogsError {
+    /// Unknown or invalid service name (exit 2).
+    Config(String),
+    /// Filesystem / state I/O error (exit 1).
+    State(io::Error),
+    /// Missing sandbox state or service log (exit 5).
+    Keeper(String),
+}
+
+impl LogsError {
+    pub fn exit_code(&self) -> i32 {
+        match self {
+            LogsError::Config(_) => 2,
+            LogsError::State(_) => 1,
+            LogsError::Keeper(_) => 5,
+        }
+    }
+}
+
+impl From<io::Error> for LogsError {
+    fn from(e: io::Error) -> Self {
+        LogsError::State(e)
+    }
+}
+
+impl fmt::Display for LogsError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LogsError::Config(msg) => write!(f, "config: {msg}"),
+            LogsError::State(e) => write!(f, "state: {e}"),
+            LogsError::Keeper(msg) => write!(f, "keeper: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for LogsError {}
+
+/// Reads at most `max_bytes` from the tail of `path`. When the file exceeds
+/// `max_bytes`, seeks to the trailing window and advances past the first
+/// newline so the returned slice begins on a complete line boundary.
+pub(crate) fn read_tail_bounded(path: &Path, max_bytes: usize) -> io::Result<(Vec<u8>, bool)> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    if len <= max_bytes as u64 {
+        let mut buf = Vec::with_capacity(len as usize);
+        file.read_to_end(&mut buf)?;
+        return Ok((buf, false));
+    }
+
+    let offset = len.saturating_sub(max_bytes as u64);
+    file.seek(SeekFrom::Start(offset))?;
+    let mut buf = Vec::with_capacity(max_bytes);
+    file.take(max_bytes as u64).read_to_end(&mut buf)?;
+    if let Some(pos) = buf.iter().position(|&b| b == b'\n') {
+        return Ok((buf[pos + 1..].to_vec(), true));
+    }
+    Ok((buf, true))
+}
+
+/// Strips ANSI CSI (`ESC [ ...`) escape sequences from `s` for attribution
+/// inspection only, leaving emitted raw bytes untouched.
+fn strip_ansi_csi(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = String::with_capacity(s.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0x1b && i + 1 < bytes.len() && bytes[i + 1] == b'[' {
+            i += 2;
+            while i < bytes.len() && !(0x40..=0x7e).contains(&bytes[i]) {
+                i += 1;
+            }
+            if i < bytes.len() {
+                i += 1;
+            }
+            continue;
+        }
+        let rest = &s[i..];
+        let Some(ch) = rest.chars().next() else {
+            break;
+        };
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Strips an optional leading process-compose / ISO timestamp prefix such as
+/// `26-09-01 12:00:00.123 ` or `2026-09-01T12:00:00Z ` from `s`.
+fn strip_leading_timestamp(s: &str) -> &str {
+    let s = s.trim_start();
+    let bytes = s.as_bytes();
+    // Match `YY-MM-DD` or `YYYY-MM-DD` followed by space/`T` and `HH:MM:SS`.
+    let date_len = if bytes.len() >= 10
+        && bytes[0..4].iter().all(u8::is_ascii_digit)
+        && bytes[4] == b'-'
+        && bytes[5..7].iter().all(u8::is_ascii_digit)
+        && bytes[7] == b'-'
+        && bytes[8..10].iter().all(u8::is_ascii_digit)
+    {
+        10
+    } else if bytes.len() >= 8
+        && bytes[0..2].iter().all(u8::is_ascii_digit)
+        && bytes[2] == b'-'
+        && bytes[3..5].iter().all(u8::is_ascii_digit)
+        && bytes[5] == b'-'
+        && bytes[6..8].iter().all(u8::is_ascii_digit)
+    {
+        8
+    } else {
+        return s;
+    };
+
+    if bytes.len() <= date_len || (bytes[date_len] != b' ' && bytes[date_len] != b'T') {
+        return s;
+    }
+    let after_sep = &s[date_len + 1..];
+    let tb = after_sep.as_bytes();
+    if tb.len() < 8
+        || !tb[0..2].iter().all(u8::is_ascii_digit)
+        || tb[2] != b':'
+        || !tb[3..5].iter().all(u8::is_ascii_digit)
+        || tb[5] != b':'
+        || !tb[6..8].iter().all(u8::is_ascii_digit)
+    {
+        return s;
+    }
+    let mut end = 8;
+    while end < tb.len() && !tb[end].is_ascii_whitespace() {
+        end += 1;
+    }
+    after_sep[end..].trim_start()
+}
+
+/// Checks whether a structured logfmt token `process=<service>` or
+/// `process="<service>"` appears outside quoted string values.
+fn has_logfmt_process_token(s: &str, service: &str) -> bool {
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let start = i;
+        let mut in_quotes = false;
+        let mut escaped = false;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if escaped {
+                escaped = false;
+                i += 1;
+                continue;
+            }
+            if in_quotes {
+                if b == b'\\' {
+                    escaped = true;
+                } else if b == b'"' {
+                    in_quotes = false;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'"' {
+                in_quotes = true;
+                i += 1;
+                continue;
+            }
+            if b.is_ascii_whitespace() {
+                break;
+            }
+            i += 1;
+        }
+        let token = &s[start..i];
+        if let Some(val) = token.strip_prefix("process=") {
+            let unquoted = val
+                .strip_prefix('"')
+                .and_then(|v| v.strip_suffix('"'))
+                .unwrap_or(val);
+            if unquoted == service {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Returns `true` only when `line` carries a verified process-compose
+/// attribution marker for `service` (`add-ux-diagnostics` D2):
+/// - `<service> | ...` (optionally after a leading timestamp)
+/// - `[<service>] ...` (optionally after a leading timestamp)
+/// - structured logfmt field `process=<service>` / `process="<service>"`
+///
+/// Substring mentions of `service` inside another service's message body do
+/// not match.
+pub fn line_attributed_to_service(line: &[u8], service: &str) -> bool {
+    if service.is_empty() {
+        return false;
+    }
+    let lossy = String::from_utf8_lossy(line);
+    let cleaned = strip_ansi_csi(&lossy);
+    let rest = strip_leading_timestamp(&cleaned);
+
+    // 1. `<service><spaces>| ...`
+    if let Some((before_pipe, _after)) = rest.split_once('|') {
+        let candidate = before_pipe.trim();
+        if candidate == service {
+            return true;
+        }
+        // If this line already has a pipe attribution to a DIFFERENT service,
+        // do not let a `process=<service>` inside its body steal attribution.
+        if !candidate.is_empty() && !candidate.chars().any(char::is_whitespace) {
+            return false;
+        }
+    }
+
+    // 2. `[<service>]` followed by whitespace or end-of-line
+    if let Some(after_open) = rest.strip_prefix('[')
+        && let Some((bracketed, tail)) = after_open.split_once(']')
+        && (tail.is_empty() || tail.starts_with(char::is_whitespace))
+    {
+        return bracketed.trim() == service;
+    }
+
+    // 3. Structured logfmt `process=<service>` / `process="<service>"`
+    has_logfmt_process_token(rest, service)
+}
+
+/// Filters `raw` service log bytes to lines verified to belong to `service`
+/// and applies an optional trailing line cap.
+pub(crate) fn filter_service_log_bytes(
+    raw: &[u8],
+    service: &str,
+    tail_lines: Option<usize>,
+) -> Vec<u8> {
+    let trimmed = raw.strip_suffix(b"\n").unwrap_or(raw);
+    if trimmed.is_empty() {
+        return Vec::new();
+    }
+    let matched: Vec<&[u8]> = trimmed
+        .split(|&b| b == b'\n')
+        .filter(|line| line_attributed_to_service(line, service))
+        .collect();
+    if matched.is_empty() {
+        return Vec::new();
+    }
+    let slice = match tail_lines {
+        None => &matched[..],
+        Some(n) => {
+            let start = matched.len().saturating_sub(n);
+            &matched[start..]
+        }
+    };
+    let mut out = slice.join(&b'\n');
+    if !out.is_empty() {
+        out.push(b'\n');
+    }
+    out
+}
+
 /// The keeper log tail: session spawn/exit records with timestamps
 /// (connection.rs logs these to its own stdout/stderr, which `up`
 /// redirects to this file). `tail_lines` limits to the last N lines;
-/// `None` returns everything.
+/// `None` returns everything within [`MAX_LOG_READ_BYTES`].
 pub fn logs(sandbox_name: &str, tail_lines: Option<usize>) -> io::Result<String> {
     let bytes = logs_bytes(sandbox_name, tail_lines)?;
     Ok(String::from_utf8_lossy(&bytes).into_owned())
@@ -282,30 +1486,35 @@ pub fn logs(sandbox_name: &str, tail_lines: Option<usize>) -> io::Result<String>
 /// returns exact bytes when piped, allowing TTY output to escape C0/C1
 /// terminal controls separately without altering the stored log or piped stream.
 pub fn logs_bytes(sandbox_name: &str, tail_lines: Option<usize>) -> io::Result<Vec<u8>> {
+    Ok(logs_snapshot(sandbox_name, tail_lines)?.bytes)
+}
+
+/// Bounded log snapshot for `sandbox_name` (keeper log plus appended service
+/// log, each capped at [`MAX_LOG_READ_BYTES`]).
+pub fn logs_snapshot(sandbox_name: &str, tail_lines: Option<usize>) -> io::Result<LogSnapshot> {
     let paths = StatePaths::new(sandbox_name)?;
-    let mut contents = std::fs::read(&paths.log)?;
+    let (mut contents, mut truncated) = read_tail_bounded(&paths.log, MAX_LOG_READ_BYTES)?;
 
     // Service output lives in a second file, because process-compose
     // writes it there (`-L`) rather than to the keeper's stdout. Appended
     // rather than left for the user to find: the `cli` spec requires
     // service output be reachable through `logs`, and a failed service
     // whose reason sits in a file nobody mentions is the silent failure
-    // this is all meant to prevent. process-compose already prefixes each
-    // line with the emitting process's name, which satisfies the
-    // per-service attribution requirement without devcroft re-tagging.
+    // this is all meant to prevent.
     if let Some(meta) = state::read_meta(&paths.meta)?
-        && let Ok(service_log) = std::fs::read(crate::services::log_path(
-            Path::new(&meta.project_root),
-            sandbox_name,
-        ))
+        && let Ok((service_log, svc_truncated)) = read_tail_bounded(
+            &crate::services::log_path(Path::new(&meta.project_root), sandbox_name),
+            MAX_LOG_READ_BYTES,
+        )
         && service_log.iter().any(|b| !b.is_ascii_whitespace())
     {
+        truncated |= svc_truncated;
         contents.extend_from_slice(b"\n--- services ---\n");
         contents.extend_from_slice(&service_log);
     }
 
-    match tail_lines {
-        None => Ok(contents),
+    let bytes = match tail_lines {
+        None => contents,
         Some(n) => {
             let trimmed = contents.strip_suffix(b"\n").unwrap_or(&contents);
             let lines: Vec<&[u8]> = if trimmed.is_empty() {
@@ -314,9 +1523,54 @@ pub fn logs_bytes(sandbox_name: &str, tail_lines: Option<usize>) -> io::Result<V
                 trimmed.split(|&b| b == b'\n').collect()
             };
             let start = lines.len().saturating_sub(n);
-            Ok(lines[start..].join(&b'\n'))
+            lines[start..].join(&b'\n')
         }
+    };
+    Ok(LogSnapshot { bytes, truncated })
+}
+
+/// Bounded, verified-attribution snapshot of one declared service's log lines
+/// (`add-ux-diagnostics` D2). Refuses undeclared services at layer `config`
+/// and never falls back to keeper logs.
+pub fn logs_service_snapshot(
+    sandbox_name: &str,
+    service: &str,
+    tail_lines: Option<usize>,
+) -> Result<LogSnapshot, LogsError> {
+    if service.trim().is_empty() {
+        return Err(LogsError::Config(
+            "--service requires a non-empty service name".to_string(),
+        ));
     }
+    let paths = StatePaths::new(sandbox_name)?;
+    let Some(meta) = state::read_meta(&paths.meta)? else {
+        return Err(LogsError::Keeper(format!(
+            "sandbox '{sandbox_name}' has no recorded state; run `devcroft up` first"
+        )));
+    };
+    if !meta.declared_services.iter().any(|s| s == service) {
+        let known = if meta.declared_services.is_empty() {
+            "it declares no services".to_string()
+        } else {
+            format!("declared services: {}", meta.declared_services.join(", "))
+        };
+        return Err(LogsError::Config(format!(
+            "service '{service}' is not declared by sandbox '{sandbox_name}' ({known})"
+        )));
+    }
+    let svc_log_path = crate::services::log_path(Path::new(&meta.project_root), sandbox_name);
+    let (raw, truncated) = match read_tail_bounded(&svc_log_path, MAX_LOG_READ_BYTES) {
+        Ok(v) => v,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            return Err(LogsError::Keeper(format!(
+                "no service log found at {} for sandbox '{sandbox_name}'",
+                svc_log_path.display()
+            )));
+        }
+        Err(e) => return Err(LogsError::State(e)),
+    };
+    let bytes = filter_service_log_bytes(&raw, service, tail_lines);
+    Ok(LogSnapshot { bytes, truncated })
 }
 
 /// Escapes every C0 and C1 control character (except `\n` and `\t`), `DEL`,
@@ -406,6 +1660,8 @@ fn keeper_status(paths: &StatePaths) -> io::Result<KeeperStatus> {
 
 fn query_keeper(paths: &StatePaths) -> io::Result<QueryResult> {
     let mut stream = UnixStream::connect(&paths.socket)?;
+    stream.set_read_timeout(Some(KEEPER_QUERY_TIMEOUT))?;
+    stream.set_write_timeout(Some(KEEPER_QUERY_TIMEOUT))?;
     protocol::write_frame(&mut stream, &Frame::Query)?;
     match protocol::read_frame(&mut stream)? {
         Frame::QueryResult(result) => Ok(result),
@@ -537,6 +1793,7 @@ mod tests {
                     approval_timestamp: None,
                     not_applied: Vec::new(),
                     manifest_visibility: None,
+                    provider: None,
                 },
             )
             .unwrap();

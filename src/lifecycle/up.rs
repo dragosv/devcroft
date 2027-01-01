@@ -25,6 +25,15 @@ use super::terminate::GRACE_PERIOD as TERMINATE_GRACE_PERIOD;
 
 const KEEPER_START_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Valid OpenSSH port-forwarding hint for a sandbox with its own network
+/// namespace (`add-ux-diagnostics` D1, `prepare-v1-release` 4.3).
+/// `devcroft ssh` accepts only `[--no-up] [name]`, so port forwarding uses
+/// OpenSSH directly against the `<name>.devcroft` host alias from
+/// `devcroft ssh-config`.
+pub(crate) fn ssh_tunnel_hint(sandbox_name: &str) -> String {
+    format!("ssh -L <local>:127.0.0.1:<port> -N {sandbox_name}.devcroft")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UpOutcome {
     /// A healthy keeper already existed; nothing was done (spec: "Up on a
@@ -1205,8 +1214,8 @@ fn up_locked(
         return Err(UpError::Config(format!(
             "network.services.{name}.expose: host mapping is implemented for fleet \
              agents (`devcroft fleet up`), not yet for `devcroft up`; reach the \
-             service with `devcroft ssh -L <local>:127.0.0.1:<port> {}` meanwhile",
-            manifest.sandbox.name
+             service with `{}` meanwhile",
+            ssh_tunnel_hint(&manifest.sandbox.name)
         )));
     }
 
@@ -1430,6 +1439,7 @@ fn up_locked(
             mise_object_id: crate::provider::artifacts::object_id("mise", &provider_grants),
             pixi_object_id: crate::provider::artifacts::object_id("pixi", &provider_grants),
             project_root: project_root.to_string_lossy().into_owned(),
+            provider: Some(manifest.env.provider.clone()),
             env_fingerprint,
             read_only_grants: provider_grants.clone(),
             resolved_backend: RESOLVED_BACKEND.to_string(),
@@ -2456,7 +2466,7 @@ fn up_process(
     // running a dev server has no way to discover that except by the
     // browser failing to connect. Measured: with `default = "deny"` and
     // `ports = [18440]`, a server bound inside the sandbox answers `200`
-    // through `devcroft ssh -L` and nothing at all on the host's own
+    // through `ssh -L` and nothing at all on the host's own
     // `127.0.0.1:18440`, where before isolation it answered directly.
     //
     // CLAUDE.md's "degraded capabilities are surfaced, never silent"
@@ -2474,10 +2484,10 @@ fn up_process(
         eprintln!(
             "devcroft: note: this sandbox has its own network namespace, so its \
              declared port(s) {} are reachable from inside it and through \
-             `devcroft ssh -L <local>:127.0.0.1:<port> {}`, but not directly on \
+             `{}`, but not directly on \
              the host's own loopback",
             ports.join(", "),
-            manifest.sandbox.name,
+            ssh_tunnel_hint(&manifest.sandbox.name),
         );
     }
 

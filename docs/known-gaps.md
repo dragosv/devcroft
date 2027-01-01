@@ -206,7 +206,8 @@ Before isolation, a dev server bound inside a sandbox answered on the
 host's own `127.0.0.1:<port>`; now it does not — measured, both
 directions. That is the same property that stops two sandboxes colliding,
 seen from the other side. `up` prints a note naming
-`devcroft ssh -L` when it applies, `policy --render` marks the ports
+`ssh -L <local>:127.0.0.1:<port> -N <name>.devcroft` when it applies,
+`policy --render` marks the ports
 namespace-local, and `tests/host_port_reachability.rs` asserts both
 directions so a future host-side mapping (fleet's D8) has to update the
 claim rather than silently contradict it.
@@ -1682,19 +1683,16 @@ non-goal ("Exec only"). Either narrow the interposition to `access` and
 `faccessat`, or specify the metadata behavior, with symlink semantics, flags
 and tests.
 
-## `up`'s tunnel hint names a command that rejects it
+## `up`'s tunnel hint names a command that rejects it — closed
 
-When a sandbox has its own network namespace, `up` suggests
-`devcroft ssh -L LOCAL:127.0.0.1:PORT NAME` (`src/lifecycle/up.rs`). But
-`devcroft ssh` accepts only `[--no-up] [name]`, so the suggested command fails.
-Use OpenSSH directly:
+Previously, when a sandbox had its own network namespace, `up` suggested
+`devcroft ssh -L LOCAL:127.0.0.1:PORT NAME`, which `devcroft ssh` rejected
+because it accepts only `[--no-up] [name]`. Fixed (`add-ux-diagnostics` D1 /
+`prepare-v1-release` 4.3): `up` now suggests OpenSSH directly:
 
 ```sh
-ssh -L LOCAL:127.0.0.1:PORT -N NAME.devcroft
+ssh -L <local>:127.0.0.1:<port> -N <name>.devcroft
 ```
-
-Replace *`LOCAL`* with the port to open on your machine, *`PORT`* with the
-sandbox's declared port, and *`NAME`* with the sandbox name.
 
 ## Project roots overlapping baseline-denied paths are refused (`remove-manifest-filesystem` D3)
 

@@ -80,6 +80,7 @@ fn minimal_meta(project_root: &Path, agent_state: AgentMetaState) -> Meta {
         mise_object_id: None,
         pixi_object_id: None,
         project_root: project_root.to_string_lossy().into_owned(),
+        provider: None,
         env_fingerprint: "fp".into(),
         read_only_grants: vec![],
         resolved_backend: "seatbelt".into(),

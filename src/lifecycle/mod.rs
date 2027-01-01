@@ -14,6 +14,7 @@ pub mod hooks;
 // Unused by a default build until they do (`add-confined-materialization`
 // 2.1 and 3.1); the test seam uses it meanwhile.
 pub(crate) mod materialize;
+mod plan;
 pub mod ports;
 mod state;
 // `down`'s search for what a sandbox left outside its process groups.
@@ -32,6 +33,10 @@ pub use hooks::HookError;
 pub use materialize::{
     ENTRY as MATERIALIZE_ENTRY, Installer, REQUEST_ENV as MATERIALIZE_REQUEST_ENV,
 };
+pub use plan::{
+    DeclaredPlan, PlanAction, PlanRefusal, PlannedAgent, PlannedBroker, PlannedCredential,
+    RecordedPlan, UpPlan, plan_up,
+};
 pub(crate) use state::recorded_artifact_objects;
 pub use state::{
     AgentMetaState, Allocation, Health, KEEPER_PROTOCOL_VERSION, Liveness, Meta, RecordedAgent,
@@ -40,8 +45,14 @@ pub use state::{
     required_keeper_protocol,
 };
 pub use status::{
-    KeeperStatus, SandboxStatus, SandboxSummary, StatusError, escape_terminal_controls, logs,
-    logs_bytes, ps, status,
+    AllocationDto, BaseRuntimeDto, BrewKegDto, BrokerRefDto, DegradedCapabilityDto,
+    DesiredManifestInput, DesiredStatus, HostRuntimeEntryDto, KEEPER_QUERY_TIMEOUT, KeeperStatus,
+    LogSnapshot, LogsError, MAX_LOG_READ_BYTES, NotAppliedDto, ObservedAgentDrift,
+    ObservedAttention, ObservedDrift, ObservedKeeper, ObservedManifestDrift, ObservedPins,
+    ObservedServiceDto, ObservedServices, ObservedStatus, PinEntryDto, RecordedAgentDto,
+    RecordedBrewDto, RecordedStatus, RecordedToolsDto, STATUS_SCHEMA_VERSION, SandboxStatus,
+    SandboxSummary, StatusError, StatusView, escape_terminal_controls, line_attributed_to_service,
+    logs, logs_bytes, logs_service_snapshot, logs_snapshot, ps, status, status_view,
 };
 pub use terminate::{GRACE_PERIOD, TerminateError, down, rm};
 pub(crate) use up::is_keeper_internal;

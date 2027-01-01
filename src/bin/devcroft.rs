@@ -225,10 +225,11 @@ devcroft — isolated, reproducible development environments, each reachable ove
 usage: devcroft <command> [args...]
 
 sandboxes
-  init [--force]              write a devcroft.toml for this project
+  init [--force] [--print]    write (or preview with --print) a devcroft.toml for this project
       [--agent claude-code]     (also the hook telling the agent when the policy refused it)
   up [name] [--name <n>]      build the environment, apply the policy, start the sandbox
-      [--tools <dir>]           (--name gives this project root its own sandbox;
+      [--plan]                  (--plan previews statically without writes or provider runs;
+      [--tools <dir>]            --name gives this project root its own sandbox;
       [--recreate]               --tools adds your own tooling layer's PATH;
       [--agent <recipe>]         --agent*/--no-agent choose or upgrade the agent)
       [--agent-auth <mode>]
@@ -247,8 +248,9 @@ running things
   shell [name]                open an interactive shell inside a sandbox
 
 inspecting
-  status [name]               whether a sandbox is up, and since when
-  logs [name] [--tail N]      the keeper's log
+  status [name] [--json]      whether a sandbox is up, and since when (--json emits v1 DTO)
+  logs [name] [--tail N]      the keeper's log (--service <svc> filters one service)
+      [--service <service>]
   ps                          every sandbox on this host, and which need attention
   policy --render [name]      the compiled profile, every rule with its origin
   why --path P --op <mode>    whether one operation is allowed, and which rule decides
@@ -675,14 +677,64 @@ fn ignore_artifact_dir(project_root: &std::path::Path) {
     }
 }
 
+struct ClaudeHookPlan {
+    script_path: std::path::PathBuf,
+    settings_path: std::path::PathBuf,
+    settings_update: Option<String>,
+}
+
+struct InitPlan {
+    manifest_path: std::path::PathBuf,
+    manifest_toml: String,
+    notes: Vec<String>,
+    claude_hook: Option<ClaudeHookPlan>,
+}
+
+/// Pure, read-only planner for `init --agent claude-code`: validates
+/// `.claude/settings.json` (if present) without writing any files.
+fn plan_claude_code_hook(project_root: &std::path::Path) -> Result<ClaudeHookPlan, (String, i32)> {
+    use devcroft::agent_hook::{CLAUDE_CODE_SCRIPT, claude_code_settings};
+    let settings_path = project_root.join(".claude/settings.json");
+    let existing = match std::fs::read_to_string(&settings_path) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => {
+            return Err((
+                format!("devcroft init: reading {}: {e}", settings_path.display()),
+                1,
+            ));
+        }
+    };
+    let settings_update = match claude_code_settings(existing.as_deref()) {
+        Ok(s) => s,
+        Err(why) => {
+            return Err((
+                format!(
+                    "devcroft init: config: {} is {why}; left as it is, and no hook written",
+                    settings_path.display()
+                ),
+                2,
+            ));
+        }
+    };
+    Ok(ClaudeHookPlan {
+        script_path: project_root.join(CLAUDE_CODE_SCRIPT),
+        settings_path,
+        settings_update,
+    })
+}
+
 fn cli_init(args: &[String]) -> i32 {
-    const USAGE: &str = "devcroft init: usage: devcroft init [--force] [--agent claude-code]";
+    const USAGE: &str =
+        "devcroft init: usage: devcroft init [--force] [--print] [--agent claude-code]";
     let mut force = false;
+    let mut print_only = false;
     let mut agent: Option<&str> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--force" => force = true,
+            "--print" => print_only = true,
             "--agent" => match it.next() {
                 Some(name) => agent = Some(name),
                 None => {
@@ -716,6 +768,40 @@ fn cli_init(args: &[String]) -> i32 {
         }
     };
 
+    if print_only {
+        let plan = match plan_init(&cwd, agent) {
+            Ok(p) => p,
+            Err((msg, code)) => {
+                eprintln!("{msg}");
+                return code;
+            }
+        };
+        print!("{}", plan.manifest_toml);
+        if plan.manifest_path.exists() {
+            eprintln!(
+                "devcroft init: preview only; existing {} left untouched",
+                plan.manifest_path.display()
+            );
+        }
+        for note in &plan.notes {
+            eprintln!("{note}");
+        }
+        if let Some(hook) = &plan.claude_hook {
+            eprintln!(
+                "devcroft init: preview only; `--agent claude-code` would write {} and {}",
+                hook.script_path.display(),
+                match &hook.settings_update {
+                    Some(_) => format!("update {}", hook.settings_path.display()),
+                    None => format!(
+                        "leave {} unchanged (hook already present)",
+                        hook.settings_path.display()
+                    ),
+                }
+            );
+        }
+        return 0;
+    }
+
     let manifest_path = cwd.join(devcroft::config::MANIFEST_FILE_NAME);
     // The agent's hook alone, for a project that already has a manifest.
     if manifest_path.exists() && !force && agent.is_some() {
@@ -729,12 +815,48 @@ fn cli_init(args: &[String]) -> i32 {
         return 2;
     }
 
+    let plan = match plan_init(&cwd, None) {
+        Ok(p) => p,
+        Err((msg, code)) => {
+            eprintln!("{msg}");
+            return code;
+        }
+    };
+
+    if let Err(e) = std::fs::write(&plan.manifest_path, &plan.manifest_toml) {
+        eprintln!(
+            "devcroft init: writing {}: {e}",
+            plan.manifest_path.display()
+        );
+        return 1;
+    }
+    println!("devcroft: wrote {}", plan.manifest_path.display());
+    ignore_artifact_dir(&cwd);
+    for note in &plan.notes {
+        println!("{note}");
+    }
+    match agent {
+        Some(_) => init_claude_code_hook(&cwd),
+        None => 0,
+    }
+}
+
+/// Pure, read-only manifest generator shared by `devcroft init` and
+/// `devcroft init --print` (`add-ux-diagnostics` D3). Performs zero
+/// filesystem writes.
+fn plan_init(cwd: &std::path::Path, agent: Option<&str>) -> Result<InitPlan, (String, i32)> {
+    let manifest_path = cwd.join(devcroft::config::MANIFEST_FILE_NAME);
+    let claude_hook = match agent {
+        Some("claude-code") => Some(plan_claude_code_hook(cwd)?),
+        _ => None,
+    };
+
     let dir_name = cwd
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "sandbox".to_string());
     let base_name = devcroft::config::slugify(&dir_name);
-    let name = disambiguate_name(&base_name, &cwd);
+    let name = disambiguate_name(&base_name, cwd);
 
     // cli spec's init scenarios: flox, then devbox, then devenv, then a
     // bare flake — a deterministic tiebreak, not a judgement that the
@@ -785,7 +907,7 @@ fn cli_init(args: &[String]) -> i32 {
     let has_swift_package = cwd.join("Package.swift").is_file();
     #[cfg(feature = "research-swift-provider")]
     let swift_needs_apple =
-        has_swift_package && devcroft::provider::swift_package_needs_apple_platforms(&cwd);
+        has_swift_package && devcroft::provider::swift_package_needs_apple_platforms(cwd);
     #[cfg(not(feature = "research-swift-provider"))]
     let swift_needs_apple = false;
     let provider = if has_flox {
@@ -815,239 +937,195 @@ fn cli_init(args: &[String]) -> i32 {
          # allow = [\"api.example.com\"]\n"
     );
 
-    if let Err(e) = std::fs::write(&manifest_path, &manifest_toml) {
-        eprintln!("devcroft init: writing {}: {e}", manifest_path.display());
-        return 1;
-    }
-    println!("devcroft: wrote {}", manifest_path.display());
-    ignore_artifact_dir(&cwd);
+    let mut notes: Vec<String> = Vec::new();
+    let mut note = |s: &str| notes.push(s.to_string());
 
     if has_flox {
-        println!("devcroft: found an existing flox environment (.flox/); ready for `devcroft up`.");
+        note("devcroft: found an existing flox environment (.flox/); ready for `devcroft up`.");
         if has_devbox {
-            println!(
+            note(
                 "devcroft: a devbox project (devbox.json) was also found; `provider = \"devbox\"` \
-                 is available if you'd rather use that instead."
+                 is available if you'd rather use that instead.",
             );
         }
         if has_devenv {
-            println!(
+            note(
                 "devcroft: a devenv project (devenv.nix) was also found; `provider = \"devenv\"` \
-                 is available if you'd rather use that instead."
+                 is available if you'd rather use that instead.",
             );
         }
         if has_flake {
-            println!(
+            note(
                 "devcroft: a nix flake (flake.nix) was also found; `provider = \"nix\"` is \
-                 available if you'd rather use that instead."
+                 available if you'd rather use that instead.",
             );
         }
     } else if has_devbox {
-        // Any devbox project without a lockfile, not only one declaring
-        // packages: devbox's stdenv comes from a base nixpkgs entry that
-        // stays the floating `nixpkgs-unstable` branch until `devbox
-        // install` pins it, so a zero-package project has something to
-        // resolve too (env-provider spec; design.md decision 1c).
         if !cwd.join("devbox.lock").is_file() {
-            println!(
-                "devcroft: found an existing devbox project (devbox.json) with no devbox.lock."
-            );
-            println!("devcroft: run `devbox install` before `devcroft up`.");
+            note("devcroft: found an existing devbox project (devbox.json) with no devbox.lock.");
+            note("devcroft: run `devbox install` before `devcroft up`.");
         } else {
-            println!(
-                "devcroft: found an existing devbox project (devbox.json); ready for `devcroft up`."
+            note(
+                "devcroft: found an existing devbox project (devbox.json); ready for `devcroft up`.",
             );
         }
         if has_devenv {
-            println!(
+            note(
                 "devcroft: a devenv project (devenv.nix) was also found; `provider = \"devenv\"` \
-                 is available if you'd rather use that instead."
+                 is available if you'd rather use that instead.",
             );
         }
         if has_flake {
-            println!(
+            note(
                 "devcroft: a nix flake (flake.nix) was also found; `provider = \"nix\"` is \
-                 available if you'd rather use that instead."
+                 available if you'd rather use that instead.",
             );
         }
     } else if has_devenv {
-        // `devenv update`, measured rather than inferred from the
-        // command's name (add-devenv-provider task 0.7): it writes
-        // devenv.lock and runs no hook. `devenv build shell` would write
-        // one too, which is exactly why the provider refuses an unlocked
-        // project up front instead of letting capture resolve at `up`.
         if !cwd.join("devenv.lock").is_file() {
-            println!(
-                "devcroft: found an existing devenv project (devenv.nix) with no devenv.lock."
-            );
-            println!("devcroft: run `devenv update` before `devcroft up`.");
+            note("devcroft: found an existing devenv project (devenv.nix) with no devenv.lock.");
+            note("devcroft: run `devenv update` before `devcroft up`.");
         } else {
-            println!(
-                "devcroft: found an existing devenv project (devenv.nix); ready for `devcroft up`."
+            note(
+                "devcroft: found an existing devenv project (devenv.nix); ready for `devcroft up`.",
             );
         }
         if has_flake {
-            println!(
+            note(
                 "devcroft: a nix flake (flake.nix) was also found; `provider = \"nix\"` is \
-                 available if you'd rather use that instead."
+                 available if you'd rather use that instead.",
             );
         }
     } else if has_flake {
         if cwd.join("flake.lock").is_file() {
-            println!(
+            note(
                 "devcroft: found an existing nix flake (flake.nix) with flake.lock; ready for \
-                 `devcroft up`."
+                 `devcroft up`.",
             );
         } else {
-            println!("devcroft: found flake.nix but no flake.lock.");
-            println!("devcroft: run `nix flake lock` before `devcroft up`.");
+            note("devcroft: found flake.nix but no flake.lock.");
+            note("devcroft: run `nix flake lock` before `devcroft up`.");
         }
     } else if has_mise {
-        println!(
-            "devcroft: found a mise definition; artifact tier, any backend the lock pins, installed confined. Run `mise lock` and `devcroft doctor` before `devcroft up`. Tasks require mise run outside the sandbox."
+        note(
+            "devcroft: found a mise definition; artifact tier, any backend the lock pins, installed confined. Run `mise lock` and `devcroft doctor` before `devcroft up`. Tasks require mise run outside the sandbox.",
         );
     } else if has_pixi {
-        println!(
-            "devcroft: found a pixi workspace; artifact tier, Conda and PyPI packages from any HTTPS channel, installed confined. Run `pixi lock` and `devcroft doctor` before `devcroft up`. Tasks are not runnable by name inside the sandbox."
+        note(
+            "devcroft: found a pixi workspace; artifact tier, Conda and PyPI packages from any HTTPS channel, installed confined. Run `pixi lock` and `devcroft doctor` before `devcroft up`. Tasks are not runnable by name inside the sandbox.",
         );
     } else if has_swift_package && cfg!(not(feature = "research-swift-provider")) {
-        // The standard build has no native Swift provider to offer, and
-        // falls back to none: the manifest keeps `flox`, and says how to
-        // give the package a toolchain from a lock.
-        println!(
+        note(
             "devcroft: found a SwiftPM package (Package.swift); this devcroft has no native \
              Swift provider, because it would run the host's Xcode, shell and utilities \
-             inside the sandbox."
+             inside the sandbox.",
         );
-        println!(
+        note(
             "devcroft: the manifest keeps `provider = \"flox\"`: run `flox init` and add a \
              Swift toolchain (`flox install swift`), or write a flake.nix with one and set \
-             `provider = \"nix\"`."
+             `provider = \"nix\"`.",
         );
     } else if has_swift_package && !swift_needs_apple {
-        // A portable Swift package: a closure provider serves it, and
-        // serves it better. `init` says so rather than writing a
-        // `provider = "swift"` line that `up` would refuse — the refusal
-        // is correct, but meeting it after `init` reported success is a
-        // worse way to learn it.
-        println!(
+        note(
             "devcroft: found a SwiftPM package (Package.swift) with no sign that it needs \
              Apple platforms — no Apple-only import, no Info.plist, entitlements, \
-             .xcodeproj or asset catalog."
+             .xcodeproj or asset catalog.",
         );
-        println!(
+        note(
             "devcroft: a closure provider serves it better (reproducible across machines, \
              and `up` does not run Package.swift on the host), so the manifest keeps \
-             `provider = \"flox\"` — run `flox init` and add the swift package."
+             `provider = \"flox\"` — run `flox init` and add the swift package.",
         );
-        println!(
+        note(
             "devcroft: `provider = \"swift\"` is for projects that cannot be built or \
-             produced without Apple platforms; devcroft refuses it for this one."
+             produced without Apple platforms; devcroft refuses it for this one.",
         );
     } else if has_swift_package {
-        // Selected, and therefore disclosed *more* loudly rather than
-        // less. Every other branch here reports a discovery; this one
-        // reports a trade the user is being opted into, so it states both
-        // costs and the alternative that avoids them. The `[FAIL]`-free
-        // wording is deliberate — this is a working configuration, not an
-        // error — but it must not read as a clean bill of health either.
-        println!(
-            "devcroft: found a SwiftPM package (Package.swift); wrote `provider = \"swift\"`."
-        );
-        println!(
+        note("devcroft: found a SwiftPM package (Package.swift); wrote `provider = \"swift\"`.");
+        note(
             "devcroft: note: swift is devcroft's only artifact-tier provider — the toolchain \
              comes from this host, so the same Package.swift can behave differently on another \
-             machine."
+             machine.",
         );
-        println!(
+        note(
             "devcroft: note: resolving it runs Package.swift, which is a Swift program, on the \
              host at every `up`. Treat `devcroft up` on a repository you have not read as \
-             running its code."
+             running its code.",
         );
-        println!(
+        note(
             "devcroft: for a reproducible Swift environment instead, run `flox init`, add the \
-             swift package, and change provider back to \"flox\"."
+             swift package, and change provider back to \"flox\".",
         );
     } else if cwd.join("rust-toolchain.toml").exists() {
-        println!("devcroft: found rust-toolchain.toml but no .flox/ environment.");
-        println!(
+        note("devcroft: found rust-toolchain.toml but no .flox/ environment.");
+        note(
             "devcroft: rustup alone can't provide a complete build environment (no C toolchain, \
              no other language runtimes) — run `flox init`, then add the pinned Rust channel \
-             (via the fenix or rust-overlay flox package) before `devcroft up`."
+             (via the fenix or rust-overlay flox package) before `devcroft up`.",
         );
     } else if cwd.join(".nvmrc").exists() {
-        println!("devcroft: found .nvmrc but no .flox/ environment.");
-        println!(
+        note("devcroft: found .nvmrc but no .flox/ environment.");
+        note(
             "devcroft: nvm alone can't provide a complete build environment — run `flox init`, \
-             then pin the Node.js version from .nvmrc before `devcroft up`."
+             then pin the Node.js version from .nvmrc before `devcroft up`.",
         );
     } else if cwd.join(".python-version").exists() {
-        println!("devcroft: found .python-version but no .flox/ environment.");
-        println!(
+        note("devcroft: found .python-version but no .flox/ environment.");
+        note(
             "devcroft: pyenv alone can't provide a complete build environment — run `flox init`, \
-             then pin the Python version from .python-version before `devcroft up`."
+             then pin the Python version from .python-version before `devcroft up`.",
         );
     } else {
-        println!("devcroft: no .flox/ environment found; run `flox init` before `devcroft up`.");
+        note("devcroft: no .flox/ environment found; run `flox init` before `devcroft up`.");
     }
-    println!(
+    note(
         "devcroft: this checkout is untrusted until you run `devcroft trust` \
-         (approval binds this checkout and the exact manifest SHA-256)."
+         (approval binds this checkout and the exact manifest SHA-256).",
     );
-    match agent {
-        Some(_) => init_claude_code_hook(&cwd),
-        None => 0,
-    }
+
+    Ok(InitPlan {
+        manifest_path,
+        manifest_toml,
+        notes,
+        claude_hook,
+    })
 }
 
 /// `init --agent claude-code`: the denial hook (`devcroft::agent_hook`),
 /// written once for the user to commit — never generated at `up`, which
 /// would put devcroft's requirement in the user's tree unasked.
 fn init_claude_code_hook(project_root: &std::path::Path) -> i32 {
-    use devcroft::agent_hook::{CLAUDE_CODE_SCRIPT, CLAUDE_CODE_SCRIPT_BODY, claude_code_settings};
-    let settings_path = project_root.join(".claude/settings.json");
-    let existing = match std::fs::read_to_string(&settings_path) {
-        Ok(text) => Some(text),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(e) => {
-            eprintln!("devcroft init: reading {}: {e}", settings_path.display());
-            return 1;
+    use devcroft::agent_hook::CLAUDE_CODE_SCRIPT_BODY;
+    let plan = match plan_claude_code_hook(project_root) {
+        Ok(p) => p,
+        Err((msg, code)) => {
+            eprintln!("{msg}");
+            return code;
         }
     };
-    let settings = match claude_code_settings(existing.as_deref()) {
-        Ok(s) => s,
-        Err(why) => {
-            eprintln!(
-                "devcroft init: config: {} is {why}; left as it is, and no hook written",
-                settings_path.display()
-            );
-            return 2;
-        }
-    };
-    let script = project_root.join(CLAUDE_CODE_SCRIPT);
     let write = |path: &std::path::Path, text: &str| {
         path.parent()
             .map_or(Ok(()), std::fs::create_dir_all)
             .and_then(|()| std::fs::write(path, text))
             .map_err(|e| eprintln!("devcroft init: writing {}: {e}", path.display()))
     };
-    if write(&script, CLAUDE_CODE_SCRIPT_BODY).is_err() {
+    if write(&plan.script_path, CLAUDE_CODE_SCRIPT_BODY).is_err() {
         return 1;
     }
-    println!("devcroft: wrote {}", script.display());
-    match settings {
+    println!("devcroft: wrote {}", plan.script_path.display());
+    match plan.settings_update {
         Some(text) => {
-            if write(&settings_path, &text).is_err() {
+            if write(&plan.settings_path, &text).is_err() {
                 return 1;
             }
             println!(
                 "devcroft: added the hook to {} (PostToolUseFailure)",
-                settings_path.display()
+                plan.settings_path.display()
             );
         }
         None => println!(
             "devcroft: {} already runs the hook",
-            settings_path.display()
+            plan.settings_path.display()
         ),
     }
     println!(
@@ -3034,10 +3112,10 @@ fn print_tools_layer(
 }
 
 fn cli_up(args: &[String]) -> i32 {
-    const USAGE: &str = "devcroft up: usage: devcroft up [name] [--name <n>] [--tools <dir>] \
-                         [--recreate] [--yes] [--skip-hooks] [--agent <recipe>] \
-                         [--agent-auth <mode>] [--no-agent] [--agent-from-config] \
-                         [--agent-upgrade] [--drop-auth-state]";
+    const USAGE: &str = "devcroft up: usage: devcroft up [name] [--name <n>] [--plan] \
+                         [--tools <dir>] [--recreate] [--yes] [--skip-hooks] \
+                         [--agent <recipe>] [--agent-auth <mode>] [--no-agent] \
+                         [--agent-from-config] [--agent-upgrade] [--drop-auth-state]";
     let (name_override, args) = match take_name_override(args) {
         Ok(v) => v,
         Err(msg) => {
@@ -3060,14 +3138,15 @@ fn cli_up(args: &[String]) -> i32 {
         }
     };
     let args = &args[..];
+    let plan_only = args.iter().any(|a| a == "--plan");
     let recreate = args.iter().any(|a| a == "--recreate");
     let yes = args.iter().any(|a| a == "--yes");
     let skip_hooks = args.iter().any(|a| a == "--skip-hooks");
     let name_args: Vec<&String> = args
         .iter()
-        .filter(|a| *a != "--recreate" && *a != "--yes" && *a != "--skip-hooks")
+        .filter(|a| *a != "--plan" && *a != "--recreate" && *a != "--yes" && *a != "--skip-hooks")
         .collect();
-    if name_args.len() > 1 {
+    if name_args.len() > 1 || name_args.iter().any(|a| a.starts_with('-')) {
         eprintln!("{USAGE}");
         return 2;
     }
@@ -3100,19 +3179,7 @@ fn cli_up(args: &[String]) -> i32 {
         },
         None => manifest,
     };
-    // config spec: "validation succeeds but a warning is printed at
-    // `up`, once". Printed before the sandbox comes up, so a grant of
-    // `~/.ssh` is visible above whatever the run produces rather than
-    // scrolled off underneath it.
-    print_manifest_warnings(&cwd);
-    print_degraded_capabilities(&manifest);
 
-    if (recreate || agent_flags.drop_auth_state) && !yes && !stdout_is_tty() {
-        eprintln!(
-            "devcroft up: --recreate/--drop-auth-state is destructive; pass --yes to run non-interactively"
-        );
-        return 2;
-    }
     let (user_config, tools) = match select_tools_layer(tools_flag.as_deref(), "up") {
         Ok(v) => v,
         Err(code) => return code,
@@ -3149,6 +3216,47 @@ fn cli_up(args: &[String]) -> i32 {
             store: None,
             credential_opts: None,
         });
+
+    if plan_only {
+        let non_interactive_recreate_needs_yes =
+            (recreate || agent_flags.drop_auth_state) && !yes && !stdout_is_tty();
+        return match devcroft::lifecycle::plan_up(
+            &manifest,
+            &project_root,
+            &devcroft::lifecycle::UpOptions {
+                recreate,
+                skip_hooks,
+                tools: tools.as_ref(),
+                credentials: &user_config.credentials,
+                brokers: &user_config.brokers,
+                agent: agent_opts.as_ref(),
+            },
+            non_interactive_recreate_needs_yes,
+        ) {
+            Ok(plan) => {
+                print!("{}", plan.render_text());
+                plan.exit_code()
+            }
+            Err(e) => {
+                eprintln!("devcroft up: state: {e}");
+                1
+            }
+        };
+    }
+
+    // config spec: "validation succeeds but a warning is printed at
+    // `up`, once". Printed before the sandbox comes up, so a grant of
+    // `~/.ssh` is visible above whatever the run produces rather than
+    // scrolled off underneath it.
+    print_manifest_warnings(&cwd);
+    print_degraded_capabilities(&manifest);
+
+    if (recreate || agent_flags.drop_auth_state) && !yes && !stdout_is_tty() {
+        eprintln!(
+            "devcroft up: --recreate/--drop-auth-state is destructive; pass --yes to run non-interactively"
+        );
+        return 2;
+    }
 
     println!(
         "devcroft: bringing up sandbox '{}'...",
@@ -3246,18 +3354,25 @@ fn cli_rm(args: &[String]) -> i32 {
     }
 }
 
-/// `devcroft status [name]` (lifecycle spec's "Status and logs"
-/// requirement): keeper health, uptime, session count, environment
-/// staleness, and degraded capabilities. Needs the full manifest (for
-/// degraded-capability detection), so — like `up`/`policy`/`why` — it
-/// requires an actual discoverable project root, not just a name.
+/// `devcroft status [name | --sandbox <name>] [--json]` (lifecycle spec's
+/// "Status and logs" requirement + `add-ux-diagnostics` D5): renders from one
+/// shared [`devcroft::lifecycle::StatusView`] (either human text or a single
+/// v1 JSON document on stdout). When queried by explicit name and recorded
+/// state exists, succeeds even if the checkout moved or its manifest is
+/// missing/invalid.
 fn cli_status(args: &[String]) -> i32 {
-    const USAGE: &str = "devcroft status: usage: devcroft status [name | --sandbox <name>]";
+    const USAGE: &str =
+        "devcroft status: usage: devcroft status [name | --sandbox <name>] [--json]";
     let mut positional: Option<String> = None;
     let mut sandbox_flag: Option<String> = None;
+    let mut json_output = false;
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
+            "--json" => {
+                json_output = true;
+                i += 1;
+            }
             "--sandbox" => {
                 let Some(val) = args.get(i + 1) else {
                     eprintln!("{USAGE}");
@@ -3305,112 +3420,477 @@ fn cli_status(args: &[String]) -> i32 {
             return 1;
         }
     };
-    let (manifest, project_root, manifest_sandbox_name) =
-        match resolve_status_target(selected_name.as_deref(), &cwd) {
-            Ok(v) => v,
-            Err(code) => return code,
-        };
 
-    match devcroft::lifecycle::status(&manifest) {
-        Ok(s) => {
-            print_status(&s, &manifest.env.provider);
-            if matches!(s.keeper, devcroft::lifecycle::KeeperStatus::Healthy { .. }) {
-                print_legacy_filesystem_notice(&manifest.sandbox.name, &project_root);
-            }
-            print_agent_status(&manifest, &cwd, &project_root, &manifest_sandbox_name);
-            print_tools_status(&manifest);
-            print_brew_status(&manifest);
-            print_pins(&manifest, &cwd, "", ": pin: ");
-            0
-        }
-        Err(e) => {
-            eprintln!("devcroft status: {e}");
-            match e {
-                devcroft::lifecycle::StatusError::State(_) => 1,
-                devcroft::lifecycle::StatusError::Keeper(_) => 5,
-            }
-        }
+    enum ResolvedStatusTarget {
+        Manifest {
+            manifest: Box<devcroft::config::Manifest>,
+            project_root: std::path::PathBuf,
+            manifest_path: std::path::PathBuf,
+            manifest_sandbox_name: String,
+        },
+        RecordedOnly {
+            sandbox_name: String,
+            desired_missing: bool,
+            recorded_root: Option<std::path::PathBuf>,
+            reason: String,
+        },
     }
-}
 
-fn resolve_status_target(
-    selected_name: Option<&str>,
-    cwd: &std::path::Path,
-) -> Result<(devcroft::config::Manifest, std::path::PathBuf, String), i32> {
-    match devcroft::agent_package::resolve_target(&devcroft::agent_package::TargetResolveRequest {
-        sandbox: selected_name,
-        cwd,
-        state_root: None,
-    }) {
-        Ok(t) => Ok((t.manifest, t.project_root, t.manifest_sandbox_name)),
+    let resolved = match devcroft::agent_package::resolve_target(
+        &devcroft::agent_package::TargetResolveRequest {
+            sandbox: selected_name.as_deref(),
+            cwd: &cwd,
+            state_root: None,
+        },
+    ) {
+        Ok(t) => ResolvedStatusTarget::Manifest {
+            manifest_path: t.project_root.join(devcroft::config::MANIFEST_FILE_NAME),
+            manifest: Box::new(t.manifest),
+            project_root: t.project_root,
+            manifest_sandbox_name: t.manifest_sandbox_name,
+        },
         Err(e) => {
-            eprintln!("devcroft status: {e}");
-            Err(e.exit_code())
+            // Read-only fallback when an explicit name has recorded state on
+            // disk, even if the project checkout moved or devcroft.toml became
+            // missing/invalid (`add-ux-diagnostics` D5).
+            if let Some(name) = selected_name.as_deref()
+                && devcroft::config::is_valid_name(name)
+                && let Ok(paths) = devcroft::lifecycle::StatePaths::new(name)
+                && (paths.meta.exists() || paths.pidfile.exists() || paths.socket.exists())
+            {
+                let recorded_root = devcroft::lifecycle::read_meta(&paths.meta)
+                    .ok()
+                    .flatten()
+                    .map(|m| std::path::PathBuf::from(m.project_root));
+                let desired_missing = match &recorded_root {
+                    Some(root) => !root.join(devcroft::config::MANIFEST_FILE_NAME).exists(),
+                    None => true,
+                };
+                ResolvedStatusTarget::RecordedOnly {
+                    sandbox_name: name.to_string(),
+                    desired_missing,
+                    recorded_root,
+                    reason: e.to_string(),
+                }
+            } else {
+                eprintln!("devcroft status: {e}");
+                return e.exit_code();
+            }
         }
-    }
-}
+    };
 
-fn print_agent_status(
-    manifest: &devcroft::config::Manifest,
-    cwd: &std::path::Path,
-    project_root: &std::path::Path,
-    manifest_sandbox_name: &str,
-) {
-    let Ok(paths) = devcroft::lifecycle::StatePaths::new(&manifest.sandbox.name) else {
-        return;
-    };
-    let Ok(Some(meta)) = devcroft::lifecycle::read_meta(&paths.meta) else {
-        return;
-    };
-    match &meta.agent_state {
-        devcroft::lifecycle::AgentMetaState::Unset => {}
-        devcroft::lifecycle::AgentMetaState::Disabled => {
-            println!("agent: disabled (--no-agent)");
-        }
-        devcroft::lifecycle::AgentMetaState::Selected(rec) => {
-            println!(
-                "agent: {} {} ({}, selected={}, auth={}, tier=artifact)",
-                rec.recipe,
-                rec.resolved_version,
-                rec.source,
-                rec.selection_provenance,
-                rec.auth_mode
-            );
-            let Ok(catalog) = devcroft::agent_package::Catalog::load() else {
-                return;
-            };
-            let user_agent = devcroft::config::load_user_config()
-                .ok()
-                .and_then(|u| u.agent);
-            let target = devcroft::agent_package::RemedyTarget {
-                cwd,
+    let (view, healthy_project_root) = match &resolved {
+        ResolvedStatusTarget::Manifest {
+            manifest,
+            project_root,
+            manifest_path,
+            manifest_sandbox_name,
+        } => {
+            let input = devcroft::lifecycle::DesiredManifestInput::Present {
+                manifest,
                 project_root,
-                sandbox_name: &manifest.sandbox.name,
+                manifest_path,
                 manifest_sandbox_name,
             };
-            let st = devcroft::agent_package::check_agent_staleness(
-                rec,
-                &catalog,
-                user_agent.as_ref(),
-                &target,
+            match devcroft::lifecycle::status_view(&manifest.sandbox.name, input, &cwd) {
+                Ok(v) => (v, Some(project_root.as_path())),
+                Err(e) => {
+                    eprintln!("devcroft status: {e}");
+                    return match e {
+                        devcroft::lifecycle::StatusError::State(_) => 1,
+                        devcroft::lifecycle::StatusError::Keeper(_) => 5,
+                    };
+                }
+            }
+        }
+        ResolvedStatusTarget::RecordedOnly {
+            sandbox_name,
+            desired_missing,
+            recorded_root,
+            reason,
+        } => {
+            let input = if *desired_missing {
+                devcroft::lifecycle::DesiredManifestInput::Missing {
+                    reason: reason.clone(),
+                }
+            } else {
+                devcroft::lifecycle::DesiredManifestInput::Invalid {
+                    project_root: recorded_root.as_deref(),
+                    reason: reason.clone(),
+                }
+            };
+            match devcroft::lifecycle::status_view(sandbox_name, input, &cwd) {
+                Ok(v) => (v, None),
+                Err(e) => {
+                    eprintln!("devcroft status: {e}");
+                    return match e {
+                        devcroft::lifecycle::StatusError::State(_) => 1,
+                        devcroft::lifecycle::StatusError::Keeper(_) => 5,
+                    };
+                }
+            }
+        }
+    };
+
+    if json_output {
+        match serde_json::to_string_pretty(&view) {
+            Ok(text) => {
+                println!("{text}");
+                return 0;
+            }
+            Err(e) => {
+                eprintln!("devcroft status: state: serializing JSON: {e}");
+                return 1;
+            }
+        }
+    }
+
+    print_status_view(&view);
+    if view.observed.keeper.state == "healthy"
+        && let Some(project_root) = healthy_project_root
+    {
+        print_legacy_filesystem_notice(&view.sandbox, project_root);
+    }
+    0
+}
+
+fn print_status_view(v: &devcroft::lifecycle::StatusView) {
+    println!("sandbox: {}", v.sandbox);
+
+    // Guarantee tier: prefer the recorded generation's provider so editing
+    // devcroft.toml does not mislabel a running generation's tier; fall back
+    // to desired.provider for sandboxes without a recorded provider.
+    let active_provider = v
+        .recorded
+        .provider
+        .as_deref()
+        .or(v.desired.provider.as_deref());
+    if let Some(prov) = active_provider
+        && let Ok(kind) = devcroft::provider::ProviderKind::from_name(prov)
+    {
+        println!("guarantee: {}", kind.tier().describe());
+        if let Some(reason) = kind.native() {
+            println!("native mode: {reason}");
+        }
+    }
+    if let (Some(rec_p), Some(des_p)) = (
+        v.recorded.provider.as_deref(),
+        v.desired.provider.as_deref(),
+    ) && rec_p != des_p
+    {
+        println!(
+            "provider: recorded={rec_p}, manifest={des_p} (run `devcroft up --recreate` to switch)"
+        );
+    }
+
+    if v.desired.state != "present"
+        && let Some(err) = &v.desired.error
+    {
+        println!("manifest: {} — {err}", v.desired.state);
+    }
+    if v.recorded.state == "unreadable"
+        && let Some(err) = &v.recorded.error
+    {
+        println!("recorded: unreadable — {err}");
+    }
+
+    match v.observed.keeper.state {
+        "not_running" => println!("keeper: not running"),
+        "stale" => println!(
+            "keeper: stale (dead pid or unresponsive socket) — run `devcroft up` to recover"
+        ),
+        "healthy" => println!(
+            "keeper: healthy (uptime {}s, {} session(s))",
+            v.observed.keeper.uptime_secs.unwrap_or(0),
+            v.observed.keeper.session_count.unwrap_or(0)
+        ),
+        _ => println!(
+            "keeper: unknown — {}",
+            v.observed.keeper.error.as_deref().unwrap_or("probe failed")
+        ),
+    }
+
+    match v.observed.attention.state {
+        "raised" => {
+            let msg = v.observed.attention.message.as_deref().unwrap_or("");
+            let at = v.observed.attention.reported_at_unix.unwrap_or(0);
+            println!(
+                "attention: {} (reported {} ago)",
+                devcroft::fleet::report::escape(msg),
+                ago(devcroft::fleet::report::now_unix(), at)
             );
-            if st.stale {
-                println!(
-                    "agent: stale — recipe changed; run `{}`",
-                    st.upgrade_command
-                );
-            } else if st.recipe_removed {
-                println!(
-                    "agent: recorded recipe {} ({}) is no longer shipped in this catalog",
-                    rec.recipe, rec.resolved_version
-                );
+        }
+        "none" => {}
+        _ => println!(
+            "attention: unknown — {}",
+            v.observed
+                .attention
+                .error
+                .as_deref()
+                .unwrap_or("unreadable")
+        ),
+    }
+
+    match v.observed.env_drift.state {
+        "stale" => {
+            let what = v
+                .observed
+                .env_drift
+                .detail
+                .as_deref()
+                .unwrap_or("environment definition");
+            println!(
+                "env: stale — the {what} changed since the last `up`; run `devcroft up --recreate`"
+            );
+        }
+        "fresh" => println!("env: fresh"),
+        _ => println!("env: unknown"),
+    }
+
+    match v.recorded.isolation.as_deref() {
+        Some(iso) => println!("isolation: {iso}"),
+        None => println!("isolation: unknown (no successful `up` yet)"),
+    }
+
+    match v.recorded.trust_state {
+        Some("trusted") => println!("trust: trusted"),
+        Some("untrusted") => println!("trust: untrusted"),
+        _ if v.recorded.isolation.is_some() => println!("trust: unrecorded (legacy generation)"),
+        _ => {}
+    }
+
+    if let Some(rec_hash) = &v.recorded.manifest_sha256 {
+        let match_note = match v.observed.manifest_drift.state {
+            "matches" => " (matches disk)",
+            "changed" if v.recorded.trust_state == Some("trusted") => {
+                " (CHANGED on disk; running sessions are NOT revoked — run `devcroft down && devcroft up` or `devcroft trust && devcroft up --recreate`)"
             }
-            if st.default_differs {
-                println!(
-                    "agent: global [agent] default differs; run `{}` to adopt",
-                    st.adopt_default_command
-                );
+            "changed" => " (changed on disk)",
+            _ => " (current disk file unreadable)",
+        };
+        println!("manifest.sha256: {rec_hash}{match_note}");
+    }
+    if let Some(vis) = &v.recorded.manifest_visibility {
+        println!("manifest.visibility: {vis}");
+    }
+    if !v.recorded.not_applied.is_empty() {
+        println!("not_applied:");
+        for na in &v.recorded.not_applied {
+            println!("  {} ({})", na.key, na.summary);
+        }
+    }
+
+    match (&v.recorded.sandbox_identity, &v.recorded.isolation) {
+        (Some(id), _) => println!("identity: {id}"),
+        (None, Some(_)) => println!(
+            "identity: legacy (the user's uid and name; `devcroft up --recreate` starts the \
+             sandbox with its own)"
+        ),
+        (None, None) => {}
+    }
+
+    match (&v.recorded.session_locale, &v.recorded.isolation) {
+        (Some(locale), _) => println!("locale: {locale}"),
+        (None, Some(_)) => println!(
+            "locale: not recorded (brought up before devcroft resolved one; \
+             `devcroft up --recreate` resolves it)"
+        ),
+        (None, None) => {}
+    }
+
+    let installed = devcroft::runtime::GENERATION;
+    match v.recorded.runtime_generation {
+        Some(g) if g == installed => println!("runtime: generation {g}"),
+        Some(g) => println!(
+            "runtime: generation {g} (the installed devcroft embeds {installed}; \
+             sessions keep {g} until `devcroft up --recreate`)"
+        ),
+        None => println!(
+            "runtime: not recorded (the installed devcroft embeds generation {installed}; \
+             `devcroft up --recreate` starts the sandbox with it)"
+        ),
+    }
+
+    if v.recorded.runtime_shell {
+        println!(
+            "shell: {}",
+            devcroft::runtime::layer::runtime_shell_notice()
+        );
+    }
+
+    match &v.recorded.base_runtime {
+        Some(br) => {
+            let counts = br
+                .counts
+                .iter()
+                .map(|(k, n)| format!("{k} {n}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            println!("base runtime: {counts} (`policy --render` lists each)");
+            for e in &br.host_entries {
+                let what = if e.lookup == devcroft::runtime::provenance::BY_NAME {
+                    format!("{} (by name)", e.name)
+                } else {
+                    e.lookup.clone()
+                };
+                println!("  host: {what} → {}", e.path);
             }
+        }
+        None => println!("base runtime: not recorded (run `devcroft up` to record it)"),
+    }
+
+    if v.observed.services.state != "none" {
+        for svc in &v.observed.services.entries {
+            let readiness = match svc.readiness {
+                "ready" => ", ready",
+                "not_ready" => ", not ready",
+                _ => "",
+            };
+            match svc.pid {
+                Some(pid) if svc.health == "running" => {
+                    println!(
+                        "service {}: {} pid={pid}{readiness}",
+                        svc.name, svc.health_label
+                    );
+                }
+                _ => println!("service {}: {}{readiness}", svc.name, svc.health_label),
+            }
+        }
+        if let Some(err) = &v.observed.services.supervisor_error {
+            println!("services: {err} — see `devcroft logs` for output");
+        }
+        let failed = v
+            .observed
+            .services
+            .entries
+            .iter()
+            .filter(|s| matches!(s.health, "failed" | "skipped" | "not_started"))
+            .count();
+        if failed > 0 {
+            println!("services: {failed} failed — see `devcroft logs` for output");
+        }
+    }
+
+    let running = v.observed.keeper.state == "healthy";
+    for a in &v.recorded.allocations {
+        if running {
+            println!("port {}={} (service {})", a.var, a.port, a.service);
+        } else {
+            println!(
+                "port {}={} (service {}): recorded for this sandbox; nothing is \
+                 listening while it is down",
+                a.var, a.port, a.service
+            );
+        }
+    }
+
+    match &v.desired.degraded_capabilities {
+        Some(list) if list.is_empty() => println!("policy: no degraded capabilities on this host"),
+        Some(list) => {
+            for d in list {
+                println!("policy: {}", d.summary);
+            }
+        }
+        None => println!("policy: unknown (current manifest unavailable)"),
+    }
+
+    if let Some(agent) = &v.recorded.agent {
+        match agent.state {
+            "disabled" => println!("agent: disabled (--no-agent)"),
+            "selected" => {
+                println!(
+                    "agent: {} {} ({}, selected={}, auth={}, tier=artifact)",
+                    agent.recipe.as_deref().unwrap_or(""),
+                    agent.resolved_version.as_deref().unwrap_or(""),
+                    agent.source.as_deref().unwrap_or(""),
+                    agent.selection_provenance.as_deref().unwrap_or(""),
+                    agent.auth_mode.as_deref().unwrap_or(""),
+                );
+                if let Some(st) = &v.observed.agent_drift {
+                    if st.stale {
+                        println!(
+                            "agent: stale — recipe changed; run `{}`",
+                            st.upgrade_command
+                        );
+                    } else if st.recipe_removed {
+                        println!(
+                            "agent: recorded recipe {} ({}) is no longer shipped in this catalog",
+                            agent.recipe.as_deref().unwrap_or(""),
+                            agent.resolved_version.as_deref().unwrap_or(""),
+                        );
+                    }
+                    if st.default_differs {
+                        println!(
+                            "agent: global [agent] default differs; run `{}` to adopt",
+                            st.adopt_default_command
+                        );
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(r) = &v.recorded.tools {
+        println!(
+            "tools: {} ({}), on PATH after the project's",
+            r.path, r.provider
+        );
+        if !r.shadowed.is_empty() {
+            println!(
+                "tools: shadowed by the project's PATH: {}",
+                r.shadowed.join(", ")
+            );
+        }
+    }
+    if let Some(td) = &v.observed.tools_drift {
+        match td.state {
+            "stale" => println!(
+                "tools: stale — {}; run `devcroft up --recreate`",
+                td.detail.as_deref().unwrap_or("changed")
+            ),
+            "unknown" => println!(
+                "tools: unknown — {}",
+                td.detail.as_deref().unwrap_or("unreadable")
+            ),
+            _ => {}
+        }
+    }
+
+    if let Some(brew) = &v.recorded.brew {
+        println!(
+            "brew: personal layer at {}, not part of the project environment and not \
+             restored by `devcroft up --recreate`",
+            brew.prefix
+        );
+        if brew.kegs.is_empty() {
+            println!("brew: nothing installed");
+        }
+        for keg in &brew.kegs {
+            println!(
+                "brew: {} {} (installed by: {})",
+                devcroft::fleet::report::escape(&keg.name),
+                devcroft::fleet::report::escape(&keg.version),
+                keg.installed_by
+            );
+        }
+    }
+
+    if let Some(pins) = &v.observed.pins {
+        let noun = if pins.provider == "mise" {
+            "mise tool"
+        } else {
+            "pixi package"
+        };
+        if pins.state == "ok" {
+            for e in &pins.entries {
+                println!("{noun} {}: pin: {}", e.name, e.pin);
+            }
+            if let Some(bytes) = pins.bytes_pinned_count {
+                println!("{noun}s pinned by bytes: {bytes}");
+            }
+        } else if let Some(err) = &pins.error {
+            println!("{noun} pins unknown: {err}");
         }
     }
 }
@@ -3465,323 +3945,15 @@ fn print_pins(manifest: &devcroft::config::Manifest, cwd: &std::path::Path, lead
     }
 }
 
-/// The tooling layer in `status`: which, what the project's `PATH` shadows in
-/// it, and whether it is stale. A layer from the user configuration is
-/// compared against the configuration as it reads now; one given with
-/// `--tools` only against itself. Nothing when there is no layer and none is
-/// configured.
-fn print_tools_status(manifest: &devcroft::config::Manifest) {
-    let recorded = devcroft::lifecycle::StatePaths::new(&manifest.sandbox.name)
-        .ok()
-        .and_then(|paths| devcroft::lifecycle::read_meta(&paths.meta).ok().flatten())
-        .and_then(|meta| meta.tools);
-    let wanted = match &recorded {
-        Some(r) if r.source == devcroft::tooling::Source::Flag.as_str() => {
-            Ok(devcroft::tooling::recorded_layer(r))
-        }
-        _ => devcroft::config::load_user_config()
-            .map_err(|e| e.to_string())
-            .and_then(|config| devcroft::tooling::select(None, &config).map_err(|e| e.to_string())),
-    };
-    if let Some(r) = &recorded {
-        println!(
-            "tools: {} ({}), on PATH after the project's",
-            r.path, r.provider
-        );
-        if !r.shadowed.is_empty() {
-            println!(
-                "tools: shadowed by the project's PATH: {}",
-                r.shadowed.join(", ")
-            );
-        }
-    }
-    match wanted {
-        Ok(wanted) => {
-            if let Some(reason) =
-                devcroft::tooling::stale_reason(recorded.as_ref(), wanted.as_ref())
-            {
-                println!("tools: stale — {reason}; run `devcroft up --recreate`");
-            }
-        }
-        Err(e) => println!("tools: unknown — {e}"),
-    }
-}
-
-/// The brew layer in `status` (`add-brew-package-layer` task 4.10): the
-/// prefix and the formulae in it, labeled as personal and not restored on
-/// recreate. Names come from directory names the session can create, so
-/// they are escaped. The origin is "a lifecycle hook" only for kegs `up`
-/// recorded in the state directory (task 4.11), else "unknown". Nothing for
-/// a sandbox without a prefix.
-fn print_brew_status(manifest: &devcroft::config::Manifest) {
-    let Some(prefix) = devcroft::lifecycle::StatePaths::new(&manifest.sandbox.name)
-        .ok()
-        .and_then(|paths| devcroft::lifecycle::read_meta(&paths.meta).ok().flatten())
-        .and_then(|meta| meta.brew_prefix)
-    else {
-        return;
-    };
-    let kegs = devcroft::brew_prefix::installed(std::path::Path::new(&prefix));
-    let by_hook = devcroft::lifecycle::StatePaths::new(&manifest.sandbox.name)
-        .map(|paths| {
-            devcroft::brew_prefix::read_hook_record(
-                &paths.root.join(devcroft::brew_prefix::HOOK_RECORD),
-            )
-        })
-        .unwrap_or_default();
-    println!(
-        "brew: personal layer at {prefix}, not part of the project environment and not \
-         restored by `devcroft up --recreate`"
-    );
-    if kegs.is_empty() {
-        println!("brew: nothing installed");
-    }
-    for keg in kegs {
-        let origin = if by_hook.contains(&keg) {
-            "a lifecycle hook"
-        } else {
-            "unknown"
-        };
-        println!(
-            "brew: {} {} (installed by: {origin})",
-            devcroft::fleet::report::escape(&keg.0),
-            devcroft::fleet::report::escape(&keg.1)
-        );
-    }
-}
-
-fn print_status(s: &devcroft::lifecycle::SandboxStatus, provider: &str) {
-    println!("sandbox: {}", s.name);
-    if let Ok(kind) = devcroft::provider::ProviderKind::from_name(provider) {
-        println!("guarantee: {}", kind.tier().describe());
-        if let Some(reason) = kind.native() {
-            println!("native mode: {reason}");
-        }
-    }
-    match &s.keeper {
-        devcroft::lifecycle::KeeperStatus::None => println!("keeper: not running"),
-        devcroft::lifecycle::KeeperStatus::Stale => {
-            println!(
-                "keeper: stale (dead pid or unresponsive socket) — run `devcroft up` to recover"
-            )
-        }
-        devcroft::lifecycle::KeeperStatus::Healthy {
-            uptime_secs,
-            session_count,
-        } => println!("keeper: healthy (uptime {uptime_secs}s, {session_count} session(s))"),
-    }
-    // Its own line, beside the keeper's rather than instead of it: waiting
-    // on a human is a healthy sandbox's normal state (`agent-attention`).
-    // The message is the agent's, escaped so it cannot drive the terminal.
-    match &s.attention {
-        Ok(Some(note)) => println!(
-            "attention: {} (reported {} ago)",
-            devcroft::fleet::report::escape(&note.message),
-            ago(devcroft::fleet::report::now_unix(), note.at_unix)
-        ),
-        Ok(None) => {}
-        Err(e) => println!("attention: unknown — {e}"),
-    }
-    match s.env_stale {
-        Some(true) => {
-            let what = match provider {
-                "nix" => "flake",
-                "mise" => "mise.toml/.mise.toml or a consumed input",
-                "pixi" => "pixi manifest, lock, config or an activation script",
-                "devbox" => "devbox.json/devbox.lock",
-                "devenv" => "devenv definition",
-                "swift" => "Swift package",
-                _ => "flox manifest",
-            };
-            println!(
-                "env: stale — the {what} changed since the last `up`; run `devcroft up --recreate`"
-            )
-        }
-        Some(false) => println!("env: fresh"),
-        None => println!("env: unknown"),
-    }
-    // add-hardened-tier: `resolved_backend` is "process" for the process
-    // tier, or "<backend>/<platform>" (e.g. "gvisor/systrap") for the
-    // hardened tier — printed as `isolation: hardened (gvisor/systrap)`
-    // per that change's spec scenario, `isolation: process` otherwise.
-    match s.isolation.as_deref() {
-        Some("process") => println!("isolation: process"),
-        Some(backend) => println!("isolation: hardened ({backend})"),
-        None => println!("isolation: unknown (no successful `up` yet)"),
-    }
-    // `add-manifest-approval`: trust state, recorded/current hash, unapplied keys,
-    // and manifest visibility inside the sandbox.
-    match s.trust_state {
-        Some(devcroft::trust::TrustState::Trusted) => println!("trust: trusted"),
-        Some(devcroft::trust::TrustState::Untrusted) => println!("trust: untrusted"),
-        None if s.isolation.is_some() => println!("trust: unrecorded (legacy generation)"),
-        None => {}
-    }
-    if let Some(rec_hash) = &s.manifest_sha256 {
-        let match_note = match s.manifest_matches_disk {
-            Some(true) => " (matches disk)",
-            Some(false) if s.trust_state == Some(devcroft::trust::TrustState::Trusted) => {
-                " (CHANGED on disk; running sessions are NOT revoked — run `devcroft down && devcroft up` or `devcroft trust && devcroft up --recreate`)"
-            }
-            Some(false) => " (changed on disk)",
-            None => " (current disk file unreadable)",
-        };
-        println!("manifest.sha256: {rec_hash}{match_note}");
-    }
-    if let Some(vis) = &s.manifest_visibility {
-        println!("manifest.visibility: {vis}");
-    }
-    if !s.not_applied.is_empty() {
-        println!("not_applied:");
-        for na in &s.not_applied {
-            println!("  {} ({})", na.key, na.summary);
-        }
-    }
-    match (&s.sandbox_identity, &s.isolation) {
-        (Some(id), _) => println!("identity: {id}"),
-        (None, Some(_)) => println!(
-            "identity: legacy (the user's uid and name; `devcroft up --recreate` starts the \
-             sandbox with its own)"
-        ),
-        (None, None) => {}
-    }
-    // `add-session-locale` D7: what sessions start with, and why.
-    match (&s.session_locale, &s.isolation) {
-        (Some(locale), _) => println!("locale: {locale}"),
-        (None, Some(_)) => println!(
-            "locale: not recorded (brought up before devcroft resolved one; \
-             `devcroft up --recreate` resolves it)"
-        ),
-        (None, None) => {}
-    }
-    // `add-own-userland`: the generation the keeper started with, beside
-    // the installed binary's. A live keeper keeps its own until
-    // `up --recreate`, so a difference is worth one line saying so.
-    let installed = devcroft::runtime::GENERATION;
-    match s.runtime_generation {
-        Some(g) if g == installed => println!("runtime: generation {g}"),
-        Some(g) => println!(
-            "runtime: generation {g} (the installed devcroft embeds {installed}; \
-             sessions keep {g} until `devcroft up --recreate`)"
-        ),
-        None => println!(
-            "runtime: not recorded (the installed devcroft embeds generation {installed}; \
-             `devcroft up --recreate` starts the sandbox with it)"
-        ),
-    }
-    if s.runtime_shell {
-        println!(
-            "shell: {}",
-            devcroft::runtime::layer::runtime_shell_notice()
-        );
-    }
-    // `add-runtime-provenance`: counts per kind, and every host entry by
-    // name, since those are what break reproducibility at this level.
-    match &s.base_runtime {
-        Some(record) => {
-            let counts = record
-                .counts()
-                .iter()
-                .map(|(k, n)| format!("{k} {n}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            println!("base runtime: {counts} (`policy --render` lists each)");
-            for e in record.host_entries() {
-                let what = if e.lookup == devcroft::runtime::provenance::BY_NAME {
-                    format!("{} (by name)", e.name)
-                } else {
-                    e.lookup.clone()
-                };
-                println!(
-                    "  host: {what} → {}",
-                    e.provenance.path().unwrap_or_default()
-                );
-            }
-        }
-        None => println!("base runtime: not recorded (run `devcroft up` to record it)"),
-    }
-    // A healthy keeper with a dead database must not read as simply
-    // healthy (the `services` spec's "failure is visible, never silent"),
-    // so failures are named per service rather than summarized.
-    match &s.services {
-        None => {}
-        Some(report) => {
-            for svc in &report.states {
-                // The pid is only shown while running: process-compose
-                // keeps reporting the last pid after a service dies, and
-                // printing it next to "failed" reads as though something
-                // is still there to inspect.
-                // Readiness as fleet's `ls` shows it, only for a service
-                // with a probe (`add-service-readiness`): without this an
-                // `up` sandbox reported a postgres whose `pg_isready` had
-                // not passed exactly as one that had.
-                let readiness = match svc.ready {
-                    Some(true) => ", ready",
-                    Some(false) => ", not ready",
-                    None => "",
-                };
-                match svc.pid {
-                    Some(pid) if svc.health == devcroft::services::ServiceHealth::Running => {
-                        println!(
-                            "service {}: {} pid={pid}{readiness}",
-                            svc.name,
-                            svc.health.label()
-                        )
-                    }
-                    _ => println!("service {}: {}{readiness}", svc.name, svc.health.label()),
-                }
-            }
-            // A supervisor that never came up, or died, is the failure
-            // that used to be invisible: every service disappeared from
-            // the listing at once and the sandbox read as healthy.
-            if let Some(err) = &report.supervisor_error {
-                println!("services: {err} — see `devcroft logs` for output");
-            }
-            let failed = report
-                .states
-                .iter()
-                .filter(|s| s.health.is_failure())
-                .count();
-            if failed > 0 {
-                println!("services: {failed} failed — see `devcroft logs` for output");
-            }
-        }
-    }
-
-    // `add-port-allocation`: every allocated port with the variable that
-    // carries it, since nothing can connect to a value it cannot read. A
-    // stopped sandbox keeps its record, but a bare port there would read as
-    // though something were listening on it.
-    let running = matches!(s.keeper, devcroft::lifecycle::KeeperStatus::Healthy { .. });
-    for a in &s.allocations {
-        if running {
-            println!("port {}={} (service {})", a.var, a.port, a.service);
-        } else {
-            println!(
-                "port {}={} (service {}): recorded for this sandbox; nothing is \
-                 listening while it is down",
-                a.var, a.port, a.service
-            );
-        }
-    }
-
-    if s.degraded.is_empty() {
-        println!("policy: no degraded capabilities on this host");
-    } else {
-        for d in &s.degraded {
-            println!("policy: {d}");
-        }
-    }
-}
-
-/// `devcroft logs [name] [--tail N]` (lifecycle spec's "Status and logs"
-/// requirement): the keeper log tail, including session spawn/exit
-/// records with timestamps (`keeper::connection` writes these to its own
-/// stdout/stderr, which `up` redirects to this file).
+/// `devcroft logs [name] [--tail N] [--service <service>]` (lifecycle spec's
+/// "Status and logs" requirement + `add-ux-diagnostics` D2): bounded snapshot
+/// of keeper logs, or verified-attribution lines for one declared service.
 fn cli_logs(args: &[String]) -> i32 {
-    const USAGE: &str = "devcroft logs: usage: devcroft logs [name] [--tail N]";
+    const USAGE: &str =
+        "devcroft logs: usage: devcroft logs [name] [--tail N] [--service <service>]";
     let mut name_arg: Option<String> = None;
     let mut tail: Option<usize> = None;
+    let mut service: Option<String> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         if a == "--tail" {
@@ -3792,6 +3964,31 @@ fn cli_logs(args: &[String]) -> i32 {
                     return 2;
                 }
             }
+        } else if let Some(val) = a.strip_prefix("--tail=") {
+            match val.parse() {
+                Ok(n) => tail = Some(n),
+                Err(_) => {
+                    eprintln!("{USAGE}");
+                    return 2;
+                }
+            }
+        } else if a == "--service" {
+            match it.next() {
+                Some(s) if !s.is_empty() && service.is_none() => service = Some(s.clone()),
+                _ => {
+                    eprintln!("{USAGE}");
+                    return 2;
+                }
+            }
+        } else if let Some(val) = a.strip_prefix("--service=") {
+            if val.is_empty() || service.is_some() {
+                eprintln!("{USAGE}");
+                return 2;
+            }
+            service = Some(val.to_string());
+        } else if a.starts_with('-') {
+            eprintln!("{USAGE}");
+            return 2;
         } else if name_arg.is_none() {
             name_arg = Some(a.clone());
         } else {
@@ -3820,27 +4017,43 @@ fn cli_logs(args: &[String]) -> i32 {
         }
     };
 
-    match devcroft::lifecycle::logs_bytes(&name, tail) {
-        Ok(bytes) => {
-            use std::io::Write;
-            // SAFETY: `isatty` has no preconditions beyond passing a valid fd integer.
-            let rendered = if unsafe { libc::isatty(libc::STDOUT_FILENO) } != 0 {
-                devcroft::lifecycle::escape_terminal_controls(&bytes)
-            } else {
-                bytes
-            };
-            let mut out = std::io::stdout().lock();
-            if let Err(e) = out.write_all(&rendered).and_then(|()| out.flush()) {
+    let snapshot = match service.as_deref() {
+        Some(svc) => match devcroft::lifecycle::logs_service_snapshot(&name, svc, tail) {
+            Ok(snap) => snap,
+            Err(e) => {
                 eprintln!("devcroft logs: {e}");
+                return e.exit_code();
+            }
+        },
+        None => match devcroft::lifecycle::logs_snapshot(&name, tail) {
+            Ok(snap) => snap,
+            Err(e) => {
+                eprintln!("devcroft logs: state: {e}");
                 return 1;
             }
-            0
-        }
-        Err(e) => {
-            eprintln!("devcroft logs: state: {e}");
-            1
-        }
+        },
+    };
+
+    if snapshot.truncated {
+        eprintln!(
+            "devcroft logs: note: log exceeded {} MiB snapshot cap; showing the last complete lines",
+            devcroft::lifecycle::MAX_LOG_READ_BYTES / (1024 * 1024)
+        );
     }
+
+    use std::io::Write;
+    // SAFETY: `isatty` has no preconditions beyond passing a valid fd integer.
+    let rendered = if unsafe { libc::isatty(libc::STDOUT_FILENO) } != 0 {
+        devcroft::lifecycle::escape_terminal_controls(&snapshot.bytes)
+    } else {
+        snapshot.bytes
+    };
+    let mut out = std::io::stdout().lock();
+    if let Err(e) = out.write_all(&rendered).and_then(|()| out.flush()) {
+        eprintln!("devcroft logs: {e}");
+        return 1;
+    }
+    0
 }
 
 /// `devcroft ps` (cli spec's "ps lists all sandboxes" scenario): every

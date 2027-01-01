@@ -644,6 +644,11 @@ pub struct Meta {
     /// How `devcroft.toml` is protected in the sandbox (for `status`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub manifest_visibility: Option<String>,
+    /// The environment provider name active when this generation started
+    /// (`add-ux-diagnostics`). Absent in legacy `meta.json` records and never
+    /// backfilled from the current manifest on disk.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
 }
 
 /// Persisted agent selection state in [`Meta`].
@@ -1298,6 +1303,7 @@ mod tests {
             approval_timestamp: None,
             not_applied: Vec::new(),
             manifest_visibility: None,
+            provider: Some("flox".to_string()),
         };
         write_meta(&paths.meta, &meta).unwrap();
         assert_eq!(read_meta(&paths.meta).unwrap(), Some(meta));
@@ -1355,6 +1361,7 @@ mod tests {
             approval_timestamp: None,
             not_applied: Vec::new(),
             manifest_visibility: None,
+            provider: Some("flox".to_string()),
         };
         write_meta(&paths.meta, &meta).unwrap();
         assert!(!paths.meta.with_extension("json.tmp").exists());

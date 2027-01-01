@@ -92,6 +92,7 @@ fn stub_meta(project_root: &Path, agent_state: AgentMetaState) -> Meta {
         mise_object_id: None,
         pixi_object_id: None,
         project_root: project_root.to_string_lossy().into_owned(),
+        provider: None,
         env_fingerprint: "fp".into(),
         read_only_grants: Vec::new(),
         resolved_backend: "process".into(),

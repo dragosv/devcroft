@@ -21,7 +21,7 @@
 
 - [ ] 4.1 Reconcile `add-agent-workload` task 2.4 (a single host credential file, such as `~/.claude/.credentials.json`, granted read-only) with the per-sandbox login of `add-claude-agent-recipe`. Either retire the file-shaped credential or record why both stay, in both changes.
 - [ ] 4.2 Reconcile `add-agent-interaction`’s attention channel with OSC 7501 transport (`support-osc7501-terminal`). Say which one reports agent state in 1.0, or how they coexist.
-- [ ] 4.3 Fix `up`’s tunnel hint (`src/lifecycle/up.rs`), which suggests `devcroft ssh -L …` although `devcroft ssh` takes only `[--no-up] [name]`. Suggest `ssh -L LOCAL:127.0.0.1:PORT -N NAME.devcroft`, and close the gap in `docs/known-gaps.md`.
+- [x] 4.3 Fix `up`’s tunnel hint (`src/lifecycle/up.rs`), which suggests `devcroft ssh -L …` although `devcroft ssh` takes only `[--no-up] [name]`. Suggest `ssh -L LOCAL:127.0.0.1:PORT -N NAME.devcroft`, and close the gap in `docs/known-gaps.md`.
 - [ ] 4.4 Record in `docs/roadmap.md` as post-1.0 and non-blocking: `status --json` with its own DTO (never `Meta`), a static `up --plan`, task receipts that separate claimed from observed, disposable clones before an unattended run, and metadata-only export.
 - [ ] 4.5 Update `openspec/config.yaml`’s `context:` to what 1.0 ships: swift out of the standard build, no host shell for mise, and the file-only workflow’s “no non-reproducible execution”.
 

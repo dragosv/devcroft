@@ -409,6 +409,7 @@ min_os = "{min_os}"
             mise_object_id: None,
             pixi_object_id: None,
             project_root: project.to_string_lossy().into_owned(),
+            provider: None,
             env_fingerprint: "osc-agent-fp".to_string(),
             read_only_grants: vec![],
             resolved_backend: "seatbelt".to_string(),

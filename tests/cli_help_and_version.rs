@@ -144,6 +144,10 @@ fn help_distinguishes_host_and_in_sandbox_agent_commands_and_flags() {
         "--agent-from-config",
         "--agent-upgrade",
         "--drop-auth-state",
+        "init [--force] [--print]",
+        "[--plan]",
+        "status [name] [--json]",
+        "[--service <service>]",
     ] {
         assert!(
             stdout.contains(required),
