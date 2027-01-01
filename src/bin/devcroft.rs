@@ -249,9 +249,11 @@ running things
 
 inspecting
   status [name] [--json]      whether a sandbox is up, and since when (--json emits v1 DTO;
-      [--next]                  --next lists target-valid next steps with safety labels)
-  logs [name] [--tail N]      the keeper's log (--service <svc> filters one service)
-      [--service <service>]
+      [--next] [--wait]         --next lists target-valid next steps; --wait waits on service
+      [--timeout <secs>]        readiness, distinguishing ready vs started_no_probe)
+  logs [name] [--tail N]      the keeper's log (--service <svc> filters one service;
+      [--service <service>]     --follow / -f streams appended lines)
+      [--follow]
   ps                          every sandbox on this host, and which need attention
   policy --render [name]      the compiled profile, every rule with its origin
   policy --diff [name]        diff recorded generation runtime policy vs current manifest
@@ -3409,12 +3411,13 @@ fn cli_rm(args: &[String]) -> i32 {
 /// state exists, succeeds even if the checkout moved or its manifest is
 /// missing/invalid.
 fn cli_status(args: &[String]) -> i32 {
-    const USAGE: &str =
-        "devcroft status: usage: devcroft status [name | --sandbox <name>] [--json] [--next]";
+    const USAGE: &str = "devcroft status: usage: devcroft status [name | --sandbox <name>] [--json] [--next] [--wait [--timeout <secs>]]";
     let mut positional: Option<String> = None;
     let mut sandbox_flag: Option<String> = None;
     let mut json_output = false;
     let mut show_next = false;
+    let mut wait = false;
+    let mut timeout_secs: Option<u64> = None;
     let mut i = 0usize;
     while i < args.len() {
         match args[i].as_str() {
@@ -3424,6 +3427,26 @@ fn cli_status(args: &[String]) -> i32 {
             }
             "--next" => {
                 show_next = true;
+                i += 1;
+            }
+            "--wait" => {
+                wait = true;
+                i += 1;
+            }
+            "--timeout" => {
+                let Some(val) = args.get(i + 1).and_then(|s| s.parse::<u64>().ok()) else {
+                    eprintln!("{USAGE}");
+                    return 2;
+                };
+                timeout_secs = Some(val);
+                i += 2;
+            }
+            arg if arg.starts_with("--timeout=") => {
+                let Ok(val) = arg["--timeout=".len()..].parse::<u64>() else {
+                    eprintln!("{USAGE}");
+                    return 2;
+                };
+                timeout_secs = Some(val);
                 i += 1;
             }
             "--sandbox" => {
@@ -3460,7 +3483,7 @@ fn cli_status(args: &[String]) -> i32 {
             }
         }
     }
-    if positional.is_some() && sandbox_flag.is_some() {
+    if (positional.is_some() && sandbox_flag.is_some()) || (timeout_secs.is_some() && !wait) {
         eprintln!("{USAGE}");
         return 2;
     }
@@ -3532,55 +3555,74 @@ fn cli_status(args: &[String]) -> i32 {
         }
     };
 
-    let (mut view, healthy_project_root) = match &resolved {
-        ResolvedStatusTarget::Manifest {
-            manifest,
-            project_root,
-            manifest_path,
-            manifest_sandbox_name,
-        } => {
-            let input = devcroft::lifecycle::DesiredManifestInput::Present {
-                manifest,
-                project_root,
-                manifest_path,
-                manifest_sandbox_name,
-            };
-            match devcroft::lifecycle::status_view(&manifest.sandbox.name, input, &cwd) {
-                Ok(v) => (v, Some(project_root.as_path())),
-                Err(e) => {
-                    eprintln!("devcroft status: {e}");
-                    return match e {
-                        devcroft::lifecycle::StatusError::State(_) => 1,
-                        devcroft::lifecycle::StatusError::Keeper(_) => 5,
+    let build_once =
+        || -> Result<devcroft::lifecycle::StatusView, devcroft::lifecycle::StatusError> {
+            match &resolved {
+                ResolvedStatusTarget::Manifest {
+                    manifest,
+                    project_root,
+                    manifest_path,
+                    manifest_sandbox_name,
+                } => {
+                    let input = devcroft::lifecycle::DesiredManifestInput::Present {
+                        manifest,
+                        project_root,
+                        manifest_path,
+                        manifest_sandbox_name,
                     };
+                    devcroft::lifecycle::status_view(&manifest.sandbox.name, input, &cwd)
+                }
+                ResolvedStatusTarget::RecordedOnly {
+                    sandbox_name,
+                    desired_missing,
+                    recorded_root,
+                    reason,
+                } => {
+                    let input = if *desired_missing {
+                        devcroft::lifecycle::DesiredManifestInput::Missing {
+                            reason: reason.clone(),
+                        }
+                    } else {
+                        devcroft::lifecycle::DesiredManifestInput::Invalid {
+                            project_root: recorded_root.as_deref(),
+                            reason: reason.clone(),
+                        }
+                    };
+                    devcroft::lifecycle::status_view(sandbox_name, input, &cwd)
                 }
             }
+        };
+
+    let healthy_project_root = match &resolved {
+        ResolvedStatusTarget::Manifest { project_root, .. } => Some(project_root.as_path()),
+        ResolvedStatusTarget::RecordedOnly { .. } => None,
+    };
+
+    let (mut view, exit_code) = if wait {
+        let timeout = std::time::Duration::from_secs(timeout_secs.unwrap_or(30));
+        match devcroft::lifecycle::wait_for_services_with(
+            timeout,
+            std::time::Duration::from_millis(100),
+            build_once,
+        ) {
+            Ok((v, outcome)) => (v, outcome.exit_code()),
+            Err(e) => {
+                eprintln!("devcroft status: {e}");
+                return match e {
+                    devcroft::lifecycle::StatusError::State(_) => 1,
+                    devcroft::lifecycle::StatusError::Keeper(_) => 5,
+                };
+            }
         }
-        ResolvedStatusTarget::RecordedOnly {
-            sandbox_name,
-            desired_missing,
-            recorded_root,
-            reason,
-        } => {
-            let input = if *desired_missing {
-                devcroft::lifecycle::DesiredManifestInput::Missing {
-                    reason: reason.clone(),
-                }
-            } else {
-                devcroft::lifecycle::DesiredManifestInput::Invalid {
-                    project_root: recorded_root.as_deref(),
-                    reason: reason.clone(),
-                }
-            };
-            match devcroft::lifecycle::status_view(sandbox_name, input, &cwd) {
-                Ok(v) => (v, None),
-                Err(e) => {
-                    eprintln!("devcroft status: {e}");
-                    return match e {
-                        devcroft::lifecycle::StatusError::State(_) => 1,
-                        devcroft::lifecycle::StatusError::Keeper(_) => 5,
-                    };
-                }
+    } else {
+        match build_once() {
+            Ok(v) => (v, 0),
+            Err(e) => {
+                eprintln!("devcroft status: {e}");
+                return match e {
+                    devcroft::lifecycle::StatusError::State(_) => 1,
+                    devcroft::lifecycle::StatusError::Keeper(_) => 5,
+                };
             }
         }
     };
@@ -3593,7 +3635,7 @@ fn cli_status(args: &[String]) -> i32 {
         match serde_json::to_string_pretty(&view) {
             Ok(text) => {
                 println!("{text}");
-                return 0;
+                return exit_code;
             }
             Err(e) => {
                 eprintln!("devcroft status: state: serializing JSON: {e}");
@@ -3603,6 +3645,12 @@ fn cli_status(args: &[String]) -> i32 {
     }
 
     print_status_view(&view);
+    if let Some(wait_summary) = &view.wait {
+        println!(
+            "wait: {} ({}ms) — {}",
+            wait_summary.outcome, wait_summary.elapsed_ms, wait_summary.detail
+        );
+    }
     if let Some(steps) = &view.next_steps {
         println!("next:");
         for step in steps {
@@ -3614,7 +3662,7 @@ fn cli_status(args: &[String]) -> i32 {
     {
         print_legacy_filesystem_notice(&view.sandbox, project_root);
     }
-    0
+    exit_code
 }
 
 fn print_status_view(v: &devcroft::lifecycle::StatusView) {
@@ -3846,6 +3894,26 @@ fn print_status_view(v: &devcroft::lifecycle::StatusView) {
             );
         }
     }
+    if v.recorded.topology != "unknown" {
+        println!("network.topology: {}", v.recorded.topology);
+    }
+    for ep in &v.recorded.endpoints {
+        let mut details = vec![
+            format!("source={}", ep.source),
+            format!("reachability={}", ep.reachability),
+            format!("listener={}", ep.listener),
+        ];
+        if let Some(svc) = &ep.service {
+            details.push(format!("service={svc}"));
+        }
+        if let Some(readiness) = ep.service_readiness {
+            details.push(format!("readiness={readiness}"));
+        }
+        if let Some(hint) = &ep.tunnel_hint {
+            details.push(format!("tunnel=`{hint}`"));
+        }
+        println!("endpoint port {}: {}", ep.port, details.join(", "));
+    }
 
     match &v.desired.degraded_capabilities {
         Some(list) if list.is_empty() => println!("policy: no degraded capabilities on this host"),
@@ -4008,18 +4076,21 @@ fn print_pins(manifest: &devcroft::config::Manifest, cwd: &std::path::Path, lead
     }
 }
 
-/// `devcroft logs [name] [--tail N] [--service <service>]` (lifecycle spec's
-/// "Status and logs" requirement + `add-ux-diagnostics` D2): bounded snapshot
-/// of keeper logs, or verified-attribution lines for one declared service.
+/// `devcroft logs [name] [--tail N] [--service <service>] [--follow | -f]`
+/// (lifecycle spec's "Status and logs" requirement + `add-ux-diagnostics` D2 +
+/// `add-ux-diagnostics-phase3` D3): bounded snapshot or streaming follow of
+/// keeper logs or verified-attribution lines for one declared service.
 fn cli_logs(args: &[String]) -> i32 {
-    const USAGE: &str =
-        "devcroft logs: usage: devcroft logs [name] [--tail N] [--service <service>]";
+    const USAGE: &str = "devcroft logs: usage: devcroft logs [name] [--tail N] [--service <service>] [--follow | -f]";
     let mut name_arg: Option<String> = None;
     let mut tail: Option<usize> = None;
     let mut service: Option<String> = None;
+    let mut follow = false;
     let mut it = args.iter();
     while let Some(a) = it.next() {
-        if a == "--tail" {
+        if a == "--follow" || a == "-f" {
+            follow = true;
+        } else if a == "--tail" {
             match it.next().and_then(|n| n.parse().ok()) {
                 Some(n) => tail = Some(n),
                 None => {
@@ -4080,6 +4151,29 @@ fn cli_logs(args: &[String]) -> i32 {
         }
     };
 
+    // SAFETY: `isatty` has no preconditions beyond passing a valid fd integer.
+    let is_tty = unsafe { libc::isatty(libc::STDOUT_FILENO) } != 0;
+
+    if follow {
+        let mut out = std::io::stdout().lock();
+        let mut err = std::io::stderr().lock();
+        return match devcroft::lifecycle::follow_logs(
+            &name,
+            service.as_deref(),
+            tail,
+            is_tty,
+            &mut out,
+            &mut err,
+        ) {
+            Ok(()) => 0,
+            Err(e) => {
+                use std::io::Write;
+                let _ = writeln!(err, "devcroft logs: {e}");
+                e.exit_code()
+            }
+        };
+    }
+
     let snapshot = match service.as_deref() {
         Some(svc) => match devcroft::lifecycle::logs_service_snapshot(&name, svc, tail) {
             Ok(snap) => snap,
@@ -4105,8 +4199,7 @@ fn cli_logs(args: &[String]) -> i32 {
     }
 
     use std::io::Write;
-    // SAFETY: `isatty` has no preconditions beyond passing a valid fd integer.
-    let rendered = if unsafe { libc::isatty(libc::STDOUT_FILENO) } != 0 {
+    let rendered = if is_tty {
         devcroft::lifecycle::escape_terminal_controls(&snapshot.bytes)
     } else {
         snapshot.bytes

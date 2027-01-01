@@ -140,6 +140,76 @@ impl fmt::Display for StatusError {
 
 impl std::error::Error for StatusError {}
 
+/// One endpoint derived from persisted topology and port grants
+/// (`add-ux-diagnostics-phase3` D1).
+///
+/// Explicitly separates four distinct facts: grant/port mapping, reachability
+/// topology, listener observation (`"not_probed"`), and live service
+/// readiness. Never deduces a URL scheme from a port number.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EndpointDto {
+    pub port: u16,
+    /// `"allocated"`, `"service_port"`, or `"declared_port"`.
+    pub source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub var: Option<String>,
+    /// `"namespace_local_via_ssh_tunnel"`, `"host_loopback"`, `"not_running"`,
+    /// or `"unknown"`.
+    pub reachability: &'static str,
+    /// Always `"not_probed"` unless a live port probe exists; a grant alone
+    /// never proves a listener is currently bound.
+    pub listener: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service_health: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service_readiness: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tunnel_hint: Option<String>,
+}
+
+/// Terminal outcome of `devcroft status --wait` (`add-ux-diagnostics-phase3` D2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitOutcome {
+    Ready,
+    StartedNoProbe,
+    NoServices,
+    Failed,
+    SupervisorUnreachable,
+    Timeout,
+}
+
+impl WaitOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WaitOutcome::Ready => "ready",
+            WaitOutcome::StartedNoProbe => "started_no_probe",
+            WaitOutcome::NoServices => "no_services",
+            WaitOutcome::Failed => "failed",
+            WaitOutcome::SupervisorUnreachable => "supervisor_unreachable",
+            WaitOutcome::Timeout => "timeout",
+        }
+    }
+
+    pub fn exit_code(self) -> i32 {
+        match self {
+            WaitOutcome::Ready | WaitOutcome::StartedNoProbe | WaitOutcome::NoServices => 0,
+            WaitOutcome::Failed | WaitOutcome::Timeout => 1,
+            WaitOutcome::SupervisorUnreachable => 5,
+        }
+    }
+}
+
+/// Summary attached to [`StatusView`] when `devcroft status --wait` completes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WaitSummary {
+    pub outcome: &'static str,
+    pub elapsed_ms: u64,
+    pub timeout_secs: u64,
+    pub detail: String,
+}
+
 /// One actionable next-step recommendation derived solely from [`StatusView`]
 /// (`add-ux-diagnostics-phase2` D2).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -167,6 +237,8 @@ pub struct StatusView {
     pub observed: ObservedStatus,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_steps: Option<Vec<NextStep>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait: Option<WaitSummary>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -280,6 +352,12 @@ pub struct RecordedStatus {
     pub manifest_visibility: Option<String>,
     pub declared_services: Vec<String>,
     pub allocations: Vec<AllocationDto>,
+    /// Persisted network topology: `"private_namespace"`, `"shared_loopback"`,
+    /// or `"unknown"` (legacy `Meta` without `network_isolated`).
+    pub topology: &'static str,
+    /// Structured endpoints separating port grants, reachability topology,
+    /// listener observation (`"not_probed"`), and service readiness.
+    pub endpoints: Vec<EndpointDto>,
     pub runtime_generation: Option<u32>,
     pub runtime_shell: bool,
     pub base_runtime: Option<BaseRuntimeDto>,
@@ -543,7 +621,7 @@ pub(crate) fn status_view_in(
     };
 
     let meta_result = state::read_meta(&paths.meta);
-    let (recorded, meta_opt): (RecordedStatus, Option<Meta>) = match meta_result {
+    let (mut recorded, meta_opt): (RecordedStatus, Option<Meta>) = match meta_result {
         Ok(Some(meta)) => {
             let rec = recorded_status_from_meta(&meta, paths);
             (rec, Some(meta))
@@ -562,6 +640,8 @@ pub(crate) fn status_view_in(
                 manifest_visibility: None,
                 declared_services: Vec::new(),
                 allocations: Vec::new(),
+                topology: "unknown",
+                endpoints: Vec::new(),
                 runtime_generation: None,
                 runtime_shell: false,
                 base_runtime: None,
@@ -589,6 +669,8 @@ pub(crate) fn status_view_in(
                 manifest_visibility: None,
                 declared_services: Vec::new(),
                 allocations: Vec::new(),
+                topology: "unknown",
+                endpoints: Vec::new(),
                 runtime_generation: None,
                 runtime_shell: false,
                 base_runtime: None,
@@ -856,6 +938,16 @@ pub(crate) fn status_view_in(
         _ => None,
     };
 
+    if let Some(meta) = meta_opt.as_ref() {
+        recorded.endpoints = build_endpoints(
+            sandbox_name,
+            meta,
+            recorded.topology,
+            observed_keeper.state == "healthy",
+            &services,
+        );
+    }
+
     Ok(StatusView {
         schema_version: STATUS_SCHEMA_VERSION,
         sandbox: sandbox_name.to_string(),
@@ -872,7 +964,250 @@ pub(crate) fn status_view_in(
             pins,
         },
         next_steps: None,
+        wait: None,
     })
+}
+
+fn build_endpoints(
+    sandbox_name: &str,
+    meta: &Meta,
+    topology: &'static str,
+    keeper_healthy: bool,
+    services: &ObservedServices,
+) -> Vec<EndpointDto> {
+    let reachability = if !keeper_healthy {
+        "not_running"
+    } else {
+        match topology {
+            "private_namespace" => "namespace_local_via_ssh_tunnel",
+            "shared_loopback" => "host_loopback",
+            _ => "unknown",
+        }
+    };
+    let make_tunnel = |port: u16| -> Option<String> {
+        if topology == "private_namespace" {
+            Some(format!(
+                "ssh -L <local>:127.0.0.1:{port} -N {sandbox_name}.devcroft"
+            ))
+        } else {
+            None
+        }
+    };
+    let service_obs = |svc_name: &str| -> (Option<String>, Option<&'static str>) {
+        match services.entries.iter().find(|e| e.name == svc_name) {
+            Some(entry) => (Some(entry.health.to_string()), Some(entry.readiness)),
+            None if services.state == "unreachable" => {
+                (Some("not_started".to_string()), Some("unknown"))
+            }
+            None => (Some("unknown".to_string()), Some("unknown")),
+        }
+    };
+
+    let mut out: Vec<EndpointDto> = Vec::new();
+    let mut covered_ports: Vec<u16> = Vec::new();
+
+    // 1. Prefer rich `service_port_bindings` recorded by `up_process`, falling
+    // back to legacy `allocations` + `service_ports` for older `meta.json`.
+    if !meta.service_port_bindings.is_empty() {
+        for b in &meta.service_port_bindings {
+            let (service_health, service_readiness) = service_obs(&b.service);
+            covered_ports.push(b.port);
+            out.push(EndpointDto {
+                port: b.port,
+                source: b.source.clone(),
+                service: Some(b.service.clone()),
+                var: b.var.clone(),
+                reachability,
+                listener: "not_probed",
+                service_health,
+                service_readiness,
+                tunnel_hint: make_tunnel(b.port),
+            });
+        }
+    } else {
+        for a in &meta.allocations {
+            let (service_health, service_readiness) = service_obs(&a.service);
+            covered_ports.push(a.port);
+            out.push(EndpointDto {
+                port: a.port,
+                source: "allocated".to_string(),
+                service: Some(a.service.clone()),
+                var: Some(a.var.clone()),
+                reachability,
+                listener: "not_probed",
+                service_health,
+                service_readiness,
+                tunnel_hint: make_tunnel(a.port),
+            });
+        }
+        for &port in &meta.service_ports {
+            if !covered_ports.contains(&port) {
+                covered_ports.push(port);
+                out.push(EndpointDto {
+                    port,
+                    source: "service_port".to_string(),
+                    service: None,
+                    var: None,
+                    reachability,
+                    listener: "not_probed",
+                    service_health: None,
+                    service_readiness: None,
+                    tunnel_hint: make_tunnel(port),
+                });
+            }
+        }
+    }
+
+    // 2. Declared `[network] ports` not already represented by a service binding.
+    for &port in &meta.declared_ports {
+        if !covered_ports.contains(&port) {
+            covered_ports.push(port);
+            out.push(EndpointDto {
+                port,
+                source: "declared_port".to_string(),
+                service: None,
+                var: None,
+                reachability,
+                listener: "not_probed",
+                service_health: None,
+                service_readiness: None,
+                tunnel_hint: make_tunnel(port),
+            });
+        }
+    }
+
+    out.sort_by(|a, b| a.port.cmp(&b.port).then_with(|| a.service.cmp(&b.service)));
+    out
+}
+
+/// Evaluates whether a [`StatusView`] has reached a terminal readiness wait
+/// outcome (`add-ux-diagnostics-phase3` D2). Returns `None` while waiting
+/// should continue.
+pub fn evaluate_wait_outcome(view: &StatusView) -> Option<(WaitOutcome, String)> {
+    if view.observed.services.state == "none" && view.recorded.declared_services.is_empty() {
+        return Some((
+            WaitOutcome::NoServices,
+            "sandbox declares no services".to_string(),
+        ));
+    }
+    if view.observed.keeper.state != "healthy" {
+        return Some((
+            WaitOutcome::SupervisorUnreachable,
+            format!(
+                "keeper is {}; service supervisor cannot be reached",
+                view.observed.keeper.state
+            ),
+        ));
+    }
+    if view.observed.services.state == "unreachable" {
+        return None;
+    }
+
+    let entries = &view.observed.services.entries;
+    if entries.is_empty() {
+        return None;
+    }
+
+    let failed: Vec<&str> = entries
+        .iter()
+        .filter(|e| matches!(e.health, "failed" | "skipped"))
+        .map(|e| e.name.as_str())
+        .collect();
+    if !failed.is_empty() {
+        return Some((
+            WaitOutcome::Failed,
+            format!("service(s) failed: {}", failed.join(", ")),
+        ));
+    }
+
+    let all_started = entries
+        .iter()
+        .all(|e| matches!(e.health, "running" | "exited"));
+    if !all_started {
+        return None;
+    }
+
+    if entries.iter().any(|e| e.readiness == "not_ready") {
+        return None;
+    }
+    if entries.iter().any(|e| e.readiness == "ready") {
+        return Some((
+            WaitOutcome::Ready,
+            "all services are running and readiness probes passed".to_string(),
+        ));
+    }
+    Some((
+        WaitOutcome::StartedNoProbe,
+        "all services are running; none declare a readiness probe".to_string(),
+    ))
+}
+
+/// Polls `probe` until [`evaluate_wait_outcome`] reaches a terminal outcome or
+/// `timeout` elapses (`add-ux-diagnostics-phase3` D2).
+pub fn wait_for_services_with(
+    timeout: Duration,
+    poll_interval: Duration,
+    mut probe: impl FnMut() -> Result<StatusView, StatusError>,
+) -> Result<(StatusView, WaitOutcome), StatusError> {
+    let started = std::time::Instant::now();
+    loop {
+        let mut view = probe()?;
+        if let Some((outcome, detail)) = evaluate_wait_outcome(&view) {
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            view.wait = Some(WaitSummary {
+                outcome: outcome.as_str(),
+                elapsed_ms,
+                timeout_secs: timeout.as_secs(),
+                detail,
+            });
+            return Ok((view, outcome));
+        }
+        let elapsed = started.elapsed();
+        if elapsed >= timeout {
+            let (outcome, detail) = if view.observed.services.state == "unreachable" {
+                (
+                    WaitOutcome::SupervisorUnreachable,
+                    view.observed
+                        .services
+                        .supervisor_error
+                        .clone()
+                        .unwrap_or_else(|| "service supervisor remained unreachable".to_string()),
+                )
+            } else {
+                let waiting: Vec<String> = view
+                    .observed
+                    .services
+                    .entries
+                    .iter()
+                    .filter(|e| {
+                        !matches!(e.health, "running" | "exited") || e.readiness == "not_ready"
+                    })
+                    .map(|e| format!("{} ({}, {})", e.name, e.health, e.readiness))
+                    .collect();
+                (
+                    WaitOutcome::Timeout,
+                    format!(
+                        "timed out after {}s waiting for: {}",
+                        timeout.as_secs(),
+                        if waiting.is_empty() {
+                            "services".to_string()
+                        } else {
+                            waiting.join(", ")
+                        }
+                    ),
+                )
+            };
+            view.wait = Some(WaitSummary {
+                outcome: outcome.as_str(),
+                elapsed_ms: elapsed.as_millis() as u64,
+                timeout_secs: timeout.as_secs(),
+                detail,
+            });
+            return Ok((view, outcome));
+        }
+        let remaining = timeout.saturating_sub(elapsed);
+        std::thread::sleep(poll_interval.min(remaining));
+    }
 }
 
 /// Computes ordered, target-valid next-step recommendations strictly from
@@ -1285,6 +1620,12 @@ fn recorded_status_from_meta(meta: &Meta, paths: &StatePaths) -> RecordedStatus 
         }
     });
 
+    let topology = match meta.network_isolated {
+        Some(true) => "private_namespace",
+        Some(false) => "shared_loopback",
+        None => "unknown",
+    };
+
     RecordedStatus {
         state: "present",
         error: None,
@@ -1313,6 +1654,8 @@ fn recorded_status_from_meta(meta: &Meta, paths: &StatePaths) -> RecordedStatus 
                 port: a.port,
             })
             .collect(),
+        topology,
+        endpoints: Vec::new(),
         runtime_generation: meta.runtime_generation,
         runtime_shell,
         base_runtime,
@@ -1902,6 +2245,263 @@ pub fn logs_service_snapshot(
     Ok(LogSnapshot { bytes, truncated })
 }
 
+/// Cap on an unterminated partial-line buffer during `logs --follow`
+/// (`add-ux-diagnostics-phase3` D3) so memory stays bounded.
+pub const MAX_PARTIAL_LINE_BYTES: usize = 1024 * 1024;
+
+static FOLLOW_STOP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+extern "C" fn follow_signal_handler(_sig: libc::c_int) {
+    FOLLOW_STOP.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+fn install_follow_signal_handlers() {
+    FOLLOW_STOP.store(false, std::sync::atomic::Ordering::SeqCst);
+    // SAFETY: `follow_signal_handler` performs only an async-signal-safe
+    // `AtomicBool::store`.
+    unsafe {
+        libc::signal(
+            libc::SIGINT,
+            follow_signal_handler as *const () as libc::sighandler_t,
+        );
+        libc::signal(
+            libc::SIGTERM,
+            follow_signal_handler as *const () as libc::sighandler_t,
+        );
+    }
+}
+
+enum FollowPoll {
+    Lines(Vec<Vec<u8>>),
+    Removed,
+}
+
+struct FollowedFile {
+    path: PathBuf,
+    dev: u64,
+    ino: u64,
+    offset: u64,
+    partial: Vec<u8>,
+}
+
+impl FollowedFile {
+    fn open_at_end(path: PathBuf) -> io::Result<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let meta = std::fs::metadata(&path)?;
+        Ok(Self {
+            path,
+            dev: meta.dev(),
+            ino: meta.ino(),
+            offset: meta.len(),
+            partial: Vec::new(),
+        })
+    }
+
+    fn poll_lines(&mut self, on_note: &mut dyn FnMut(&str)) -> io::Result<FollowPoll> {
+        use std::io::{Read, Seek, SeekFrom};
+        use std::os::unix::fs::MetadataExt;
+
+        let meta = match std::fs::metadata(&self.path) {
+            Ok(m) => m,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(FollowPoll::Removed),
+            Err(e) => return Err(e),
+        };
+
+        let dev = meta.dev();
+        let ino = meta.ino();
+        let len = meta.len();
+
+        if (dev, ino) != (self.dev, self.ino) {
+            on_note("log recreated; following new file");
+            self.dev = dev;
+            self.ino = ino;
+            self.offset = 0;
+            self.partial.clear();
+        } else if len < self.offset {
+            on_note("log truncated; continuing from start");
+            self.offset = 0;
+            self.partial.clear();
+        }
+
+        if len <= self.offset {
+            return Ok(FollowPoll::Lines(Vec::new()));
+        }
+
+        let mut file = std::fs::File::open(&self.path)?;
+        file.seek(SeekFrom::Start(self.offset))?;
+        let to_read = (len - self.offset).min(MAX_LOG_READ_BYTES as u64);
+        let mut chunk = Vec::with_capacity(to_read as usize);
+        let n = file.take(to_read).read_to_end(&mut chunk)?;
+        self.offset += n as u64;
+
+        let mut lines = Vec::new();
+        let mut combined = std::mem::take(&mut self.partial);
+        combined.extend_from_slice(&chunk);
+
+        let mut start = 0usize;
+        for (idx, &b) in combined.iter().enumerate() {
+            if b == b'\n' {
+                lines.push(combined[start..idx].to_vec());
+                start = idx + 1;
+            }
+        }
+        if start < combined.len() {
+            let rem = &combined[start..];
+            if rem.len() > MAX_PARTIAL_LINE_BYTES {
+                on_note("log line exceeded 1 MiB partial buffer; flushing chunk");
+                lines.push(rem.to_vec());
+            } else {
+                self.partial = rem.to_vec();
+            }
+        }
+
+        Ok(FollowPoll::Lines(lines))
+    }
+}
+
+/// Streams logs for `sandbox_name` (`add-ux-diagnostics-phase3` D3), starting
+/// with a bounded initial snapshot and then following appended complete lines
+/// with explicit truncate, inode-recreate, partial-line, invalid-UTF-8, and
+/// removed-source semantics.
+pub fn follow_logs(
+    sandbox_name: &str,
+    service: Option<&str>,
+    tail_lines: Option<usize>,
+    tty_escape: bool,
+    out: &mut dyn io::Write,
+    err: &mut dyn io::Write,
+) -> Result<(), LogsError> {
+    let paths = StatePaths::new(sandbox_name)?;
+
+    // Emit initial bounded snapshot and validate sources upfront.
+    let (primary_path, secondary_service_path, initial) = match service {
+        Some(svc) => {
+            let snap = logs_service_snapshot(sandbox_name, svc, tail_lines)?;
+            let meta = state::read_meta(&paths.meta)?.ok_or_else(|| {
+                LogsError::Keeper(format!("no recorded state for '{sandbox_name}'"))
+            })?;
+            let svc_path = crate::services::log_path(Path::new(&meta.project_root), sandbox_name);
+            (svc_path, None, snap)
+        }
+        None => {
+            let snap = match logs_snapshot(sandbox_name, tail_lines) {
+                Ok(s) => s,
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    return Err(LogsError::Keeper(format!(
+                        "no keeper log found at {} for sandbox '{sandbox_name}'",
+                        paths.log.display()
+                    )));
+                }
+                Err(e) => return Err(LogsError::State(e)),
+            };
+            let svc_path = state::read_meta(&paths.meta)?
+                .map(|m| crate::services::log_path(Path::new(&m.project_root), sandbox_name));
+            (paths.log.clone(), svc_path, snap)
+        }
+    };
+
+    if initial.truncated {
+        let _ = writeln!(
+            err,
+            "devcroft logs: note: log exceeded {} MiB snapshot cap; showing the last complete lines",
+            MAX_LOG_READ_BYTES / (1024 * 1024)
+        );
+    }
+    if !initial.bytes.is_empty() {
+        let rendered = if tty_escape {
+            escape_terminal_controls(&initial.bytes)
+        } else {
+            initial.bytes
+        };
+        out.write_all(&rendered)?;
+        if !rendered.ends_with(b"\n") {
+            out.write_all(b"\n")?;
+        }
+        out.flush()?;
+    }
+
+    let mut primary = FollowedFile::open_at_end(primary_path).map_err(|e| {
+        if e.kind() == io::ErrorKind::NotFound {
+            LogsError::Keeper(format!("log source missing for sandbox '{sandbox_name}'"))
+        } else {
+            LogsError::State(e)
+        }
+    })?;
+    let mut secondary = secondary_service_path
+        .as_ref()
+        .and_then(|p| FollowedFile::open_at_end(p.clone()).ok());
+
+    install_follow_signal_handlers();
+
+    let emit_line = |line: &[u8], out: &mut dyn io::Write| -> io::Result<()> {
+        let mut payload = if tty_escape {
+            escape_terminal_controls(line)
+        } else {
+            line.to_vec()
+        };
+        payload.push(b'\n');
+        out.write_all(&payload)
+    };
+
+    while !FOLLOW_STOP.load(std::sync::atomic::Ordering::SeqCst) {
+        let mut wrote = false;
+        let mut note_err = |msg: &str| {
+            let _ = writeln!(err, "devcroft logs: note: {msg}");
+        };
+        match primary.poll_lines(&mut note_err)? {
+            FollowPoll::Removed => {
+                let _ = writeln!(
+                    err,
+                    "devcroft logs: note: log source removed; stopping follow"
+                );
+                return Ok(());
+            }
+            FollowPoll::Lines(lines) => {
+                for line in lines {
+                    if let Some(svc) = service
+                        && !line_attributed_to_service(&line, svc)
+                    {
+                        continue;
+                    }
+                    emit_line(&line, out)?;
+                    wrote = true;
+                }
+            }
+        }
+
+        if service.is_none() {
+            if let Some(sec) = secondary.as_mut() {
+                match sec.poll_lines(&mut note_err)? {
+                    FollowPoll::Removed => {
+                        secondary = None;
+                    }
+                    FollowPoll::Lines(lines) => {
+                        for line in lines {
+                            emit_line(&line, out)?;
+                            wrote = true;
+                        }
+                    }
+                }
+            } else if let Some(p) = secondary_service_path.as_ref()
+                && p.exists()
+                && let Ok(opened) = FollowedFile::open_at_end(p.clone())
+            {
+                // Start reading from offset 0 when services.log newly appears.
+                let mut f = opened;
+                f.offset = 0;
+                secondary = Some(f);
+            }
+        }
+
+        if wrote {
+            out.flush()?;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
+    Ok(())
+}
+
 /// Escapes every C0 and C1 control character (except `\n` and `\t`), `DEL`,
 /// UTF-8 C1 (`U+0080`..=`U+009F`), and raw non-UTF-8 bytes (including raw 8-bit
 /// C1 `0x80`..=`0x9f`) as visible `\xNN` sequences so viewing logs on a TTY
@@ -2123,6 +2723,9 @@ mod tests {
                     not_applied: Vec::new(),
                     manifest_visibility: None,
                     provider: None,
+                    network_isolated: None,
+                    declared_ports: Vec::new(),
+                    service_port_bindings: Vec::new(),
                 },
             )
             .unwrap();

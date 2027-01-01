@@ -649,6 +649,29 @@ pub struct Meta {
     /// backfilled from the current manifest on disk.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
+    /// Whether this generation actually ran in its own private network
+    /// namespace (`Some(true)`), shared the host loopback (`Some(false)`),
+    /// or predates recording (`None` -> `"unknown"`, never guessed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_isolated: Option<bool>,
+    /// Manifest `[network] ports` effective when this generation started.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub declared_ports: Vec<u16>,
+    /// Resolved service-to-port bindings active for this generation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub service_port_bindings: Vec<ServicePortBinding>,
+}
+
+/// One resolved service-to-port mapping persisted at `up`
+/// (`add-ux-diagnostics-phase3` D1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServicePortBinding {
+    pub service: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub var: Option<String>,
+    pub port: u16,
+    /// `"allocated"` or `"service_port"`.
+    pub source: String,
 }
 
 /// Persisted agent selection state in [`Meta`].
@@ -1304,6 +1327,9 @@ mod tests {
             not_applied: Vec::new(),
             manifest_visibility: None,
             provider: Some("flox".to_string()),
+            network_isolated: Some(true),
+            declared_ports: vec![3000],
+            service_port_bindings: Vec::new(),
         };
         write_meta(&paths.meta, &meta).unwrap();
         assert_eq!(read_meta(&paths.meta).unwrap(), Some(meta));
@@ -1362,6 +1388,9 @@ mod tests {
             not_applied: Vec::new(),
             manifest_visibility: None,
             provider: Some("flox".to_string()),
+            network_isolated: Some(true),
+            declared_ports: vec![3000],
+            service_port_bindings: Vec::new(),
         };
         write_meta(&paths.meta, &meta).unwrap();
         assert!(!paths.meta.with_extension("json.tmp").exists());

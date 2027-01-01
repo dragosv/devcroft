@@ -40,20 +40,21 @@ pub use plan::{
 pub(crate) use state::recorded_artifact_objects;
 pub use state::{
     AgentMetaState, Allocation, Health, KEEPER_PROTOCOL_VERSION, Liveness, Meta, RecordedAgent,
-    StatePaths, ToolsRecord, client_key_paths, data_dir, fleet_state_dir, health,
-    list_recorded_sandboxes, list_recorded_sandboxes_in, liveness, policy_digest, read_meta,
-    required_keeper_protocol,
+    ServicePortBinding, StatePaths, ToolsRecord, client_key_paths, data_dir, fleet_state_dir,
+    health, list_recorded_sandboxes, list_recorded_sandboxes_in, liveness, policy_digest,
+    read_meta, required_keeper_protocol,
 };
 pub use status::{
     AllocationDto, BaseRuntimeDto, BrewKegDto, BrokerRefDto, DegradedCapabilityDto,
-    DesiredManifestInput, DesiredStatus, HostRuntimeEntryDto, KEEPER_QUERY_TIMEOUT, KeeperStatus,
-    LogSnapshot, LogsError, MAX_LOG_READ_BYTES, NextStep, NotAppliedDto, ObservedAgentDrift,
-    ObservedAttention, ObservedDrift, ObservedKeeper, ObservedManifestDrift, ObservedPins,
-    ObservedServiceDto, ObservedServices, ObservedStatus, PinEntryDto, RecordedAgentDto,
-    RecordedBrewDto, RecordedStatus, RecordedToolsDto, STATUS_SCHEMA_VERSION, SandboxStatus,
-    SandboxSummary, StatusError, StatusView, escape_terminal_controls, line_attributed_to_service,
-    logs, logs_bytes, logs_service_snapshot, logs_snapshot, ps, recommend_next_steps, status,
-    status_view,
+    DesiredManifestInput, DesiredStatus, EndpointDto, HostRuntimeEntryDto, KEEPER_QUERY_TIMEOUT,
+    KeeperStatus, LogSnapshot, LogsError, MAX_LOG_READ_BYTES, MAX_PARTIAL_LINE_BYTES, NextStep,
+    NotAppliedDto, ObservedAgentDrift, ObservedAttention, ObservedDrift, ObservedKeeper,
+    ObservedManifestDrift, ObservedPins, ObservedServiceDto, ObservedServices, ObservedStatus,
+    PinEntryDto, RecordedAgentDto, RecordedBrewDto, RecordedStatus, RecordedToolsDto,
+    STATUS_SCHEMA_VERSION, SandboxStatus, SandboxSummary, StatusError, StatusView, WaitOutcome,
+    WaitSummary, escape_terminal_controls, evaluate_wait_outcome, follow_logs,
+    line_attributed_to_service, logs, logs_bytes, logs_service_snapshot, logs_snapshot, ps,
+    recommend_next_steps, status, status_view, wait_for_services_with,
 };
 pub use terminate::{GRACE_PERIOD, TerminateError, down, rm};
 pub(crate) use up::is_keeper_internal;

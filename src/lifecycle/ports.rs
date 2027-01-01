@@ -27,9 +27,56 @@ use std::collections::BTreeMap;
 use std::io;
 use std::net::TcpListener;
 
-use super::state::Allocation;
+use super::state::{Allocation, ServicePortBinding};
 use crate::config::ServicePort;
 use crate::provider::ServiceDecl;
+
+/// Builds the complete resolved service-to-port bindings recorded in `Meta`
+/// (`add-ux-diagnostics-phase3` D1), covering allocated ports (shared
+/// loopback), explicit `network.services.<name>.port`, and private-namespace
+/// `var`-only ports resolved from provider `ServiceDecl.vars`.
+pub fn resolved_service_bindings(
+    services: &BTreeMap<String, ServicePort>,
+    declared: &[ServiceDecl],
+    allocations: &[Allocation],
+) -> Vec<ServicePortBinding> {
+    let mut out = Vec::new();
+    for a in allocations {
+        out.push(ServicePortBinding {
+            service: a.service.clone(),
+            var: Some(a.var.clone()),
+            port: a.port,
+            source: "allocated".to_string(),
+        });
+    }
+    for (name, svc) in services {
+        if let Some(port) = svc.port {
+            if !out.iter().any(|b| b.service == *name && b.port == port) {
+                out.push(ServicePortBinding {
+                    service: name.clone(),
+                    var: svc.var.clone(),
+                    port,
+                    source: "service_port".to_string(),
+                });
+            }
+        } else if let Some(var) = &svc.var
+            && !out
+                .iter()
+                .any(|b| b.service == *name && b.var.as_deref() == Some(var.as_str()))
+            && let Some(decl) = declared.iter().find(|d| &d.name == name)
+            && let Some(port) = decl.vars.get(var).and_then(|v| v.parse::<u16>().ok())
+        {
+            out.push(ServicePortBinding {
+                service: name.clone(),
+                var: Some(var.clone()),
+                port,
+                source: "service_port".to_string(),
+            });
+        }
+    }
+    out.sort_by(|a, b| a.port.cmp(&b.port).then_with(|| a.service.cmp(&b.service)));
+    out
+}
 
 /// Where allocation looks first: from here up to the ephemeral range.
 const LOW: u16 = 10000;

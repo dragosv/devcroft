@@ -1440,6 +1440,9 @@ fn up_locked(
             pixi_object_id: crate::provider::artifacts::object_id("pixi", &provider_grants),
             project_root: project_root.to_string_lossy().into_owned(),
             provider: Some(manifest.env.provider.clone()),
+            network_isolated: None,
+            declared_ports: manifest.network.ports.clone(),
+            service_port_bindings: Vec::new(),
             env_fingerprint,
             read_only_grants: provider_grants.clone(),
             resolved_backend: RESOLVED_BACKEND.to_string(),
@@ -2103,10 +2106,18 @@ fn up_process(
     // Recorded now, read-modify-write: everything else in `meta.json` was
     // just written by `up_with_provider` and is left as it is. All three are
     // grants `policy --render` must show and can only learn from here.
+    let service_port_bindings = super::ports::resolved_service_bindings(
+        &manifest.network.services,
+        resolution.services.declared(),
+        &allocations,
+    );
     if let Some(mut meta) = state::read_meta(&paths.meta)? {
         meta.allocations = allocations.clone();
         meta.service_ports = service_ports.clone();
         meta.own_procfs = own_procfs;
+        meta.network_isolated = Some(isolate_network);
+        meta.declared_ports = manifest.network.ports.clone();
+        meta.service_port_bindings = service_port_bindings;
         state::write_meta(&paths.meta, &meta)?;
     }
     let compiled = compiled.with_service_ports(service_ports);
