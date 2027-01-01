@@ -1608,3 +1608,17 @@ shipped a symlink, so nothing had hit it. The `.bin` links of the first
 `npm-lock` test did. Both checks now compare against the canonical root.
 The digest still names entries relative to the root as given, so its
 values didn't change.
+
+**A workload could run a hook on the host through flox's derived copy
+(2027-01-01).** devcroft activates a hook-free copy of a flox environment on
+the host. It kept that copy in the project's `.devcroft/flox-env-<fingerprint>`
+and reused it after comparing only the locked packages. A session could write
+there. On macOS, a process in the sandbox appended a `[hook]` to the copy's
+`manifest.toml`, and the next `up --recreate` ran it outside the sandbox: it
+created a file that the same process had been refused. flox then re-locked the
+copy and devcroft refused the drift, but only after the hook had run. Only
+projects that declare a hook had a copy. The copy is now in devcroft's state
+directory, which every sandbox is denied, and the captured environment names
+store paths instead of the copy's links. Two related routes were measured with
+flox 1.14.1 and run nothing on the host: a hook present only in the manifest
+embedded in the lock, and `BASH_ENV` set through `[vars]`.

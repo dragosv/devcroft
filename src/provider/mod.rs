@@ -80,14 +80,10 @@ pub trait Provider {
     fn resolve(&self, project_root: &Path) -> Result<Resolution, ProviderError>;
 }
 
-/// Directory-name prefix for a derived, hook-free provider environment
-/// (`sandbox-provisioning` P2d, `flox::derive_hook_free_env`).
-///
-/// Shared here rather than private to the flox provider because two
-/// unrelated places must agree on it: the provider creates these
-/// directories, and `rm` has to recognise them as a shared cache it may
-/// only remove when nothing else is left. A literal repeated in both
-/// would be a rename away from leaking directories forever.
+/// Directory-name prefix of the hook-free flox environments that older
+/// versions kept in the project's `.devcroft/` (`sandbox-provisioning` P2d).
+/// Nothing creates or reads one any more, because a workload could edit it
+/// (`flox::derive_hook_free_env`); `rm` still removes what is left.
 pub const DERIVED_ENV_PREFIX: &str = "flox-env-";
 
 /// What a provider's activation produced: the environment diff to inject
@@ -703,7 +699,7 @@ impl ProviderKind {
             },
             ProviderKind::Flox => ResolutionReach {
                 runs: "`flox activate` on a copy of the environment with `[hook]` removed \
-                       (.devcroft/flox-env-*)",
+                       (in devcroft's state directory, denied to every sandbox)",
                 evaluates: "the manifest and lock, as data; no project shell — `[hook]` runs in \
                             provisioning, `[profile]` never",
                 authority: DAEMON,

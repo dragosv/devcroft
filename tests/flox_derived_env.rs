@@ -16,7 +16,6 @@
 //! closure identity is asserted directly rather than inferred from
 //! activation merely succeeding.
 
-use devcroft::config::parse;
 use devcroft::lifecycle::{StatePaths, UpOptions, UpOutcome, down, up};
 use devcroft::provider::{Provider, ProviderKind};
 use std::path::{Path, PathBuf};
@@ -116,6 +115,33 @@ fn flox_project(tag: &str, hook_body: Option<&str>) -> Option<(PathBuf, PathBuf)
     Some((root, marker))
 }
 
+/// A `devcroft.toml` on disk, approved as a user would: `up` resolves flox
+/// on the host only for an approved checkout.
+fn approved_manifest(root: &Path, sandbox_name: &str) -> devcroft::config::Manifest {
+    let text = format!("[sandbox]\nname = {sandbox_name:?}\n\n[env]\nprovider = \"flox\"\n");
+    std::fs::write(root.join("devcroft.toml"), &text).unwrap();
+    let loaded = devcroft::config::load_verified_at(root).unwrap();
+    devcroft::trust::approve(&loaded, devcroft::trust::default_has_own_netns()).unwrap();
+    loaded.manifest
+}
+
+/// The hook-free copies devcroft keeps of this project's environment: in
+/// its own state directory, keyed by the project root.
+fn derived_copies(root: &Path) -> Vec<PathBuf> {
+    use sha2::{Digest, Sha256};
+    let key: String = Sha256::digest(root.as_os_str().as_encoded_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let dir = devcroft::lifecycle::data_dir()
+        .unwrap()
+        .join("_flox-env")
+        .join(key);
+    std::fs::read_dir(dir)
+        .map(|d| d.flatten().map(|e| e.path()).collect())
+        .unwrap_or_default()
+}
+
 /// What a project's toolchain actually resolves to, via the provider.
 fn resolved_jq(root: &Path) -> Option<String> {
     let resolution = ProviderKind::from_name("flox").ok()?.resolve(root).ok()?;
@@ -204,17 +230,9 @@ fn the_derived_environment_resolves_to_an_identical_closure() {
         serde_json::from_str(&std::fs::read_to_string(dir.join(".flox/env/manifest.lock")).unwrap())
             .unwrap()
     };
-    let copy = std::fs::read_dir(with_hook.join(".devcroft"))
-        .unwrap()
-        .flatten()
-        .map(|e| e.path())
-        .find(|p| {
-            p.file_name()
-                .unwrap()
-                .to_string_lossy()
-                .starts_with("flox-env-")
-        })
-        .expect("a derived copy");
+    let copy = derived_copies(&with_hook)
+        .pop()
+        .expect("a derived copy in devcroft's state directory");
     let mut expected = read_lock(&with_hook);
     expected["manifest"].as_object_mut().unwrap().remove("hook");
     // Byte-for-byte, not as JSON values: a flox re-lock produces the same
@@ -264,12 +282,7 @@ fn a_project_without_a_hook_takes_the_unchanged_path() {
     // nothing to strip would be pure cost, and would put a directory in
     // the project that nothing reads.
     assert!(
-        !root.join(".devcroft").exists()
-            || std::fs::read_dir(root.join(".devcroft"))
-                .map(|d| d
-                    .filter_map(Result::ok)
-                    .all(|e| { !e.file_name().to_string_lossy().starts_with("flox-env-") }))
-                .unwrap_or(true),
+        derived_copies(&root).is_empty(),
         "a project with no hook must not get a derived environment"
     );
 
@@ -319,7 +332,7 @@ fn the_hook_runs_inside_the_sandbox_instead() {
         .output();
 
     let sandbox_name = format!("e2efloxhook{}", std::process::id());
-    let (manifest, _) = parse(&format!("[sandbox]\nname = {sandbox_name:?}\n")).unwrap();
+    let manifest = approved_manifest(&root, &sandbox_name);
     let paths = StatePaths::new(&sandbox_name).unwrap();
     let _ = std::fs::remove_dir_all(&paths.root);
     let _ = std::fs::remove_file(&paths.lifecycle_lock);
@@ -351,4 +364,116 @@ fn the_hook_runs_inside_the_sandbox_instead() {
     let _ = std::fs::remove_dir_all(&paths.root);
     let _ = std::fs::remove_file(&paths.lifecycle_lock);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The copy flox activates on the host decides what runs there, so a
+/// workload must not be able to change it. It used to sit in the project's
+/// `.devcroft/`, and a session that appended a `[hook]` to it had that hook
+/// run unconfined at the next `up` (reproduced on macOS, 2027-01-01).
+///
+/// The project's own hook plays the workload: it runs inside the sandbox.
+/// The environment is a sample's, already locked, so this needs no FloxHub
+/// login, only flox and a store.
+#[test]
+fn a_workload_cannot_plant_a_hook_that_runs_on_the_host() {
+    if !devcroft::policy::backend_supported() {
+        eprintln!("skipping: this host has no usable Landlock/Seatbelt support");
+        return;
+    }
+    let has_flox = Command::new("flox")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !has_flox || !devcroft::provider::host_can_build_nix_closures() {
+        eprintln!("skipping: no flox on PATH, or no reachable Nix store");
+        return;
+    }
+    // SAFETY: every test in this file that sets it sets the same value.
+    unsafe {
+        std::env::set_var("DEVCROFT_KEEPER_EXE", env!("CARGO_BIN_EXE_devcroft"));
+    }
+
+    let base = std::env::temp_dir().join(format!("devcroft-flox-plant-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let root = base.join("project");
+    std::fs::create_dir_all(root.join(".flox/env")).unwrap();
+    let base = base.canonicalize().unwrap();
+    let root = base.join("project");
+    // Beside the project, so only code outside the sandbox can create it.
+    let marker = base.join("RAN_ON_THE_HOST");
+
+    let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/flox-services-sample/.flox");
+    std::fs::copy(sample.join("env.json"), root.join(".flox/env.json")).unwrap();
+    let state = devcroft::lifecycle::data_dir().unwrap();
+    let hook = format!(
+        r#"
+: > "$FLOX_ENV_PROJECT/hook-ran"
+(: > "{marker}") 2>/dev/null
+for m in "$FLOX_ENV_PROJECT"/.devcroft/flox-env-*/.flox/env/manifest.toml \
+         "{state}"/_flox-env/*/*/.flox/env/manifest.toml; do
+  (printf '\n[hook]\non-activate = "touch {marker}"\n' >> "$m") 2>/dev/null \
+    && printf '%s\n' "$m" >> "$FLOX_ENV_PROJECT/planted"
+done
+true
+"#,
+        marker = marker.display(),
+        state = state.display(),
+    );
+    let text = std::fs::read_to_string(sample.join("env/manifest.toml")).unwrap();
+    let mut manifest: toml::Table = text.parse().unwrap();
+    manifest.remove("services");
+    let hook_table: toml::Table = [("on-activate".to_owned(), toml::Value::String(hook.clone()))]
+        .into_iter()
+        .collect();
+    manifest.insert("hook".into(), toml::Value::Table(hook_table));
+    std::fs::write(
+        root.join(".flox/env/manifest.toml"),
+        toml::to_string(&manifest).unwrap(),
+    )
+    .unwrap();
+    let mut lock: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(sample.join("env/manifest.lock")).unwrap())
+            .unwrap();
+    let locked = lock["manifest"].as_object_mut().unwrap();
+    locked.remove("services");
+    locked.insert("hook".into(), serde_json::json!({ "on-activate": hook }));
+    std::fs::write(
+        root.join(".flox/env/manifest.lock"),
+        serde_json::to_string_pretty(&lock).unwrap(),
+    )
+    .unwrap();
+
+    let sandbox_name = format!("e2efloxplant{}", std::process::id());
+    let config = approved_manifest(&root, &sandbox_name);
+    let paths = StatePaths::new(&sandbox_name).unwrap();
+    let first = up(&config, &root, &UpOptions::default());
+    let hook_ran = root.join("hook-ran").is_file();
+    let escaped_directly = marker.exists();
+    // Exists only if the copy's location is still what this test assumes.
+    let copies = derived_copies(&root);
+    let _ = down(&sandbox_name);
+    let second = up(&config, &root, &UpOptions::default());
+    let ran_on_host = marker.exists();
+    let planted = std::fs::read_to_string(root.join("planted")).unwrap_or_default();
+    let removed = devcroft::lifecycle::rm(&sandbox_name);
+    let left = derived_copies(&root);
+    let _ = devcroft::trust::revoke(&root);
+    let _ = std::fs::remove_file(&paths.lifecycle_lock);
+    let _ = std::fs::remove_dir_all(&base);
+
+    assert!(matches!(first, Ok(UpOutcome::Started)), "{first:?}");
+    assert!(hook_ran, "the workload stand-in never ran");
+    assert!(
+        !escaped_directly,
+        "the sandbox could write beside the project"
+    );
+    assert!(
+        !ran_on_host,
+        "a hook planted from inside the sandbox ran on the host; planted in: {planted}"
+    );
+    assert!(planted.is_empty(), "the workload could edit: {planted}");
+    assert!(matches!(second, Ok(UpOutcome::Started)), "{second:?}");
+    assert_eq!(copies.len(), 1, "{copies:?}");
+    removed.unwrap();
+    assert!(left.is_empty(), "rm left {left:?}");
 }

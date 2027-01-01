@@ -160,9 +160,9 @@ first so the fan-out fix is not gated on the tooling design.
 >   both sides and saw nothing shadowed.
 > - **flox locks an unlocked manifest instead of refusing it**, unlike
 >   devbox, devenv and nix, so the layer checks `.flox/env/manifest.lock`
->   itself. And flox's derived hook-free copy lands under the *layer's*
->   directory (`<layer>/.devcroft/flox-env-*`), which is the user's own
->   directory and which `rm` does not clean.
+>   itself. And flox's derived hook-free copy is kept in devcroft's state
+>   directory, keyed by the *layer's* root, and `rm` does not clean it.
+>   (Until 2027-01-01 it was in `<layer>/.devcroft/flox-env-*`.)
 > - **3.8 is open, and larger than it reads.** A fleet agent's store grant
 >   is narrowed to its own closure (`fleet::closure::narrow`), so a layer
 >   must add its closure's roots there too, and "once per fleet" needs

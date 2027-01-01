@@ -29,7 +29,7 @@ impl Provider for FloxProvider {
         // avoids that without changing what gets materialized (P2d).
         let activation_script = activation_hook_script(project_root)?;
         let materialize_from = match activation_script {
-            Some(_) => derive_hook_free_env(project_root)?,
+            Some(_) => derive_hook_free_env(project_root, &private_env_dir(project_root)?)?,
             None => project_root.to_path_buf(),
         };
 
@@ -58,7 +58,12 @@ impl Provider for FloxProvider {
                     }
                 }
             }
-            restore_project_context(&mut activated, &materialize_from, project_root);
+            restore_project_context(
+                &mut activated,
+                &materialize_from,
+                &built_environments(&materialize_from)?,
+                project_root,
+            );
         }
 
         Ok(Resolution {
@@ -77,43 +82,54 @@ impl Provider for FloxProvider {
     }
 }
 
-/// The flox variables that name *the project* rather than the environment's
-/// contents, pointed back at the project after a capture from the derived
-/// hook-free copy (P2d). Captured as-is they named devcroft's copy, so a
-/// hook resolving the project root through `FLOX_ENV_PROJECT` wrote into
-/// `.devcroft/flox-env-…`, and one keeping a virtualenv under
-/// `FLOX_ENV_CACHE` (flox's documented idiom) kept it in a directory keyed
-/// by the environment's fingerprint, which every manifest edit replaces.
+/// Point a capture from the derived hook-free copy (P2d) back at what a
+/// session can reach. The copy is in devcroft's own state directory, which
+/// every sandbox is denied, so no captured value may still name it:
 ///
-/// Measured on flox in this devcontainer by diffing `flox activate -- env`
-/// in the project against the derived copy: exactly these three name the
-/// copy's root (`_FLOX_ACTIVE_ENVIRONMENTS` inside JSON). The rest that
-/// differ are paths under `.flox/run/`, which are left alone on purpose:
-/// both `run/` links resolve to the same store path, since the lock is
-/// identical, and the project's own `run/` may never have been built,
-/// because devcroft never activates the environment that has the hook.
-/// The task this closes listed `FLOX_ENV_DESCRIPTION` and
-/// `FLOX_PROMPT_ENVIRONMENTS` too; on this flox they do not differ.
-const PROJECT_CONTEXT_VARS: [&str; 3] = [
-    "FLOX_ENV_PROJECT",
-    "FLOX_ENV_CACHE",
-    "_FLOX_ACTIVE_ENVIRONMENTS",
-];
-
+/// - a path under one of its `.flox/run/` links names the environment's
+///   *contents*, and becomes the store path the link resolves to. The
+///   project's own `run/` may never have been built, because devcroft never
+///   activates the environment that has the hook;
+/// - everything else names *the project* (measured: `FLOX_ENV_PROJECT`,
+///   `FLOX_ENV_CACHE`, and `_FLOX_ACTIVE_ENVIRONMENTS` inside its JSON), and
+///   becomes the project's path. Left as captured, a hook resolving the
+///   project root through `FLOX_ENV_PROJECT` wrote into the copy, and one
+///   keeping a virtualenv under `FLOX_ENV_CACHE` (flox's documented idiom)
+///   lost it at every manifest edit.
 fn restore_project_context(
     env: &mut BTreeMap<String, String>,
     derived: &Path,
+    built: &[(String, String)],
     project_root: &Path,
 ) {
-    let (from, to) = (
-        derived.to_string_lossy().into_owned(),
-        project_root.to_string_lossy().into_owned(),
-    );
-    for name in PROJECT_CONTEXT_VARS {
-        if let Some(value) = env.get_mut(name) {
-            *value = value.replace(&from, &to);
+    let (from, to) = (derived.to_string_lossy(), project_root.to_string_lossy());
+    for value in env.values_mut() {
+        for (link, store_path) in built {
+            *value = value.replace(link, store_path);
         }
+        *value = value.replace(&*from, &to);
     }
+}
+
+/// The derived copy's `.flox/run/` links with the store path each resolves
+/// to, longest first, so a link whose name starts with another's is never
+/// rewritten as the shorter one.
+fn built_environments(derived: &Path) -> Result<Vec<(String, String)>, ProviderError> {
+    let run = derived.join(".flox/run");
+    let fail = |e: std::io::Error| {
+        ProviderError::ResolutionFailed(format!("reading {}: {e}", run.display()))
+    };
+    let mut links = Vec::new();
+    for entry in std::fs::read_dir(&run).map_err(fail)? {
+        let link = entry.map_err(fail)?.path();
+        let target = std::fs::canonicalize(&link).map_err(fail)?;
+        links.push((
+            link.to_string_lossy().into_owned(),
+            target.to_string_lossy().into_owned(),
+        ));
+    }
+    links.sort_by_key(|(link, _)| std::cmp::Reverse(link.len()));
+    Ok(links)
 }
 
 /// Read `[services]` out of the flox manifest, host-side, during the
@@ -513,23 +529,23 @@ fn pruned(value: Option<&serde_json::Value>) -> serde_json::Value {
 /// `tests/flox_derived_env.rs` asserts the closure identity rather than
 /// merely that activation succeeds.
 ///
-/// **The project's own `.flox/` is read, never written.** The derived copy
-/// lives under the project's `.devcroft/` artifact directory, for the same
-/// reason the service artifacts do (`services::ARTIFACT_DIR`): the
-/// sandbox has to *read* it at runtime — flox puts its `run/` symlinks
-/// there and `PATH` points into them — and devcroft's own state directory
-/// is baseline-denied to the sandbox. Anywhere outside the granted project
-/// root would leave the sandbox unable to reach its own toolchain.
+/// **The project's own `.flox/` is read, never written**, and the copy is
+/// never kept anywhere a workload can write. flox runs whatever hook the
+/// copy's manifest holds, on the host, so the copy decides what runs outside
+/// the boundary. It used to live under the project's `.devcroft/`, which the
+/// workload can write: a session that appended a `[hook]` to it had that hook
+/// run unconfined at the next `up` (reproduced on macOS, 2027-01-01). It is
+/// now under devcroft's state directory (`private_env_dir`), which is
+/// baseline-denied to every sandbox, and `restore_project_context` turns what
+/// activation captured into store paths, so no session needs to read it.
 ///
-/// Keyed by the environment's fingerprint, which makes the derived copy
-/// content-addressed: a manifest or lock change produces a different
-/// directory rather than a stale one being reused, and two concurrent
-/// resolutions of the same environment converge on identical content.
-fn derive_hook_free_env(project_root: &Path) -> Result<std::path::PathBuf, ProviderError> {
-    let fingerprint = manifest_fingerprint(project_root)?;
-    let derived = project_root
-        .join(crate::services::ARTIFACT_DIR)
-        .join(format!("{}{fingerprint}", super::DERIVED_ENV_PREFIX));
+/// Keyed by the environment's fingerprint: a manifest or lock change
+/// produces a different directory rather than a stale one being reused.
+fn derive_hook_free_env(
+    project_root: &Path,
+    private: &Path,
+) -> Result<std::path::PathBuf, ProviderError> {
+    let derived = private.join(manifest_fingerprint(project_root)?);
     let env_dir = derived.join(".flox/env");
 
     // Already derived for this exact manifest+lock: reuse it. The
@@ -563,9 +579,7 @@ fn derive_hook_free_env(project_root: &Path) -> Result<std::path::PathBuf, Provi
     let manifest_text = std::fs::read_to_string(source.join("env/manifest.toml"))
         .map_err(|e| ProviderError::ResolutionFailed(format!("reading the flox manifest: {e}")))?;
 
-    std::fs::write(env_dir.join("manifest.toml"), strip_hook(&manifest_text)?).map_err(|e| {
-        ProviderError::ResolutionFailed(format!("writing the derived manifest: {e}"))
-    })?;
+    let manifest = strip_hook(&manifest_text)?;
 
     // The lock pins the closure, and it is copied with one edit: `hook`
     // removed from the manifest flox embeds in it, so lock and manifest
@@ -594,8 +608,45 @@ fn derive_hook_free_env(project_root: &Path) -> Result<std::path::PathBuf, Provi
             ProviderError::ResolutionFailed(format!("copying {}: {e}", from.display()))
         })?;
     }
+    // Last, because its presence is what marks a copy as complete above.
+    std::fs::write(env_dir.join("manifest.toml"), manifest).map_err(|e| {
+        ProviderError::ResolutionFailed(format!("writing the derived manifest: {e}"))
+    })?;
 
     Ok(derived)
+}
+
+/// Where this project's hook-free copies live: devcroft's state directory,
+/// keyed by the project root. The leading underscore keeps it from ever
+/// being a sandbox's own directory, as with `_fleet`. It outlives `up`
+/// because flox's `run/` links in it are what keeps the closure from being
+/// garbage-collected under a running sandbox; `rm` removes it.
+fn private_env_dir(project_root: &Path) -> Result<std::path::PathBuf, ProviderError> {
+    use sha2::{Digest, Sha256};
+    let fail = |e: std::io::Error| {
+        ProviderError::ResolutionFailed(format!("locating devcroft's flox environments: {e}"))
+    };
+    let root = std::fs::canonicalize(project_root).map_err(fail)?;
+    let key: String = Sha256::digest(root.as_os_str().as_encoded_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Ok(crate::lifecycle::data_dir()
+        .map_err(fail)?
+        .join("_flox-env")
+        .join(key))
+}
+
+/// Remove this project's hook-free copies. Best-effort: called once no
+/// sandbox of the project remains, and a leftover copy is litter.
+pub(crate) fn remove_private_envs(project_root: &Path) {
+    if let Ok(dir) = private_env_dir(project_root) {
+        let _ = std::fs::remove_dir_all(&dir);
+        // Only while empty: other projects' copies keep the parent.
+        if let Some(parent) = dir.parent() {
+            let _ = std::fs::remove_dir(parent);
+        }
+    }
 }
 
 /// The project's lock, with `hook` removed from the manifest flox embeds in
@@ -1005,36 +1056,64 @@ mod tests {
     }
 
     #[test]
-    fn project_context_points_at_the_project_and_nothing_else_moves() {
-        let derived = Path::new("/p/.devcroft/flox-env-abc");
-        let project = Path::new("/p");
-        let run = "/p/.devcroft/flox-env-abc/.flox/run/x-dev";
+    fn project_context_names_the_project_and_the_store_never_the_copy() {
+        let derived = Path::new("/state/_flox-env/k/abc");
+        let run = "/state/_flox-env/k/abc/.flox/run/x-dev";
+        let built = [(run.to_owned(), "/nix/store/h-environment-dev".to_owned())];
         let mut env: BTreeMap<String, String> = [
-            ("FLOX_ENV_PROJECT", "/p/.devcroft/flox-env-abc".to_owned()),
-            (
-                "FLOX_ENV_CACHE",
-                "/p/.devcroft/flox-env-abc/.flox/cache".to_owned(),
-            ),
+            ("FLOX_ENV_PROJECT", "/state/_flox-env/k/abc"),
+            ("FLOX_ENV_CACHE", "/state/_flox-env/k/abc/.flox/cache"),
             (
                 "_FLOX_ACTIVE_ENVIRONMENTS",
-                r#"[{"environment":{"path":"/p/.devcroft/flox-env-abc/.flox"}}]"#.to_owned(),
+                r#"[{"environment":{"path":"/state/_flox-env/k/abc/.flox"}}]"#,
             ),
-            ("FLOX_ENV", run.to_owned()),
-            ("PATH", format!("{run}/bin:/usr/bin")),
+            ("FLOX_ENV", run),
+            ("PATH", &format!("{run}/bin:/usr/bin")),
         ]
         .into_iter()
-        .map(|(k, v)| (k.to_owned(), v))
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
         .collect();
-        restore_project_context(&mut env, derived, project);
+        restore_project_context(&mut env, derived, &built, Path::new("/p"));
         assert_eq!(env["FLOX_ENV_PROJECT"], "/p");
         assert_eq!(env["FLOX_ENV_CACHE"], "/p/.flox/cache");
         assert_eq!(
             env["_FLOX_ACTIVE_ENVIRONMENTS"],
             r#"[{"environment":{"path":"/p/.flox"}}]"#
         );
-        // The environment's contents stay where they were materialized.
-        assert_eq!(env["FLOX_ENV"], run);
-        assert_eq!(env["PATH"], format!("{run}/bin:/usr/bin"));
+        assert_eq!(env["FLOX_ENV"], "/nix/store/h-environment-dev");
+        assert_eq!(env["PATH"], "/nix/store/h-environment-dev/bin:/usr/bin");
+    }
+
+    #[test]
+    fn a_copy_planted_in_the_project_is_never_what_gets_activated() {
+        let root = tempdir("planted").canonicalize().unwrap();
+        let private = tempdir("planted-private");
+        flox_env(
+            &root,
+            "version = 1\n\n[hook]\non-activate = 'project'\n",
+            None,
+        );
+        let name = format!(
+            "{}{}",
+            super::super::DERIVED_ENV_PREFIX,
+            manifest_fingerprint(&root).unwrap()
+        );
+        let planted = root.join(".devcroft").join(name).join(".flox/env");
+        fs::create_dir_all(&planted).unwrap();
+        fs::write(
+            planted.join("manifest.toml"),
+            "version = 1\n\n[hook]\non-activate = 'planted'\n",
+        )
+        .unwrap();
+
+        let derived = derive_hook_free_env(&root, &private).unwrap();
+        assert!(derived.starts_with(&private), "{}", derived.display());
+        let manifest = fs::read_to_string(derived.join(".flox/env/manifest.toml")).unwrap();
+        assert!(!manifest.contains("hook"), "{manifest}");
+        // Production keeps copies in the state directory, not the project.
+        let real = private_env_dir(&root).unwrap();
+        assert!(real.starts_with(crate::lifecycle::data_dir().unwrap()));
+        assert!(!real.starts_with(&root));
     }
 
     #[test]

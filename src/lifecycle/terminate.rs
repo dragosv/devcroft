@@ -77,29 +77,27 @@ fn remove_project_artifacts(root: &str, sandbox_name: &str) -> Result<(), Termin
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         Err(e) => return Err(e.into()),
     }
-    // Derived flox environments (`sandbox-provisioning` P2d) are
-    // content-addressed and **shared** between sandboxes on one
-    // project root, so they are not this sandbox's to delete while
-    // another might still be using one: a running sandbox's `PATH`
-    // points into it, and removing it would break that sandbox
-    // mid-flight. They are removed only once nothing else remains —
-    // the same last-one-out rule the shared parent already follows,
-    // extended to cover a cache that would otherwise survive forever
-    // and, by keeping the parent non-empty, prevent it being cleaned
-    // up at all.
+    // The project's hook-free flox environments (`sandbox-provisioning`
+    // P2d) are **shared** between sandboxes on one project root, and their
+    // links keep the closure a running sandbox uses from being
+    // garbage-collected. So they go only with the last sandbox: when no
+    // directory is left here but copies an older version kept. Plain files
+    // (`checkout-id`, `.gitignore`) belong to the checkout, not a sandbox.
     let shared = Path::new(root).join(crate::services::ARTIFACT_DIR);
-    if let Ok(entries) = std::fs::read_dir(&shared) {
-        let remaining: Vec<_> = entries.filter_map(Result::ok).collect();
-        let only_derived = remaining.iter().all(|e| {
-            e.file_name()
-                .to_string_lossy()
-                .starts_with(crate::provider::DERIVED_ENV_PREFIX)
-        });
-        if only_derived {
-            for entry in remaining {
-                let _ = std::fs::remove_dir_all(entry.path());
-            }
+    let remaining: Vec<_> = std::fs::read_dir(&shared)
+        .map(|entries| entries.filter_map(Result::ok).collect())
+        .unwrap_or_default();
+    let is_old_copy = |e: &std::fs::DirEntry| {
+        e.file_name()
+            .to_string_lossy()
+            .starts_with(crate::provider::DERIVED_ENV_PREFIX)
+    };
+    let is_dir = |e: &std::fs::DirEntry| e.file_type().is_ok_and(|t| t.is_dir());
+    if remaining.iter().all(|e| is_old_copy(e) || !is_dir(e)) {
+        for entry in remaining.iter().filter(|e| is_old_copy(e)) {
+            let _ = std::fs::remove_dir_all(entry.path());
         }
+        crate::provider::flox::remove_private_envs(Path::new(root));
     }
     // Best-effort: succeeds only while empty, so the last sandbox
     // out takes the shared parent with it and any other sandbox's

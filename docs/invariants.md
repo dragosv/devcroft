@@ -51,7 +51,12 @@ Measured per provider:
   (`flox::derive_hook_free_env`, `hooks::run_activation_script`). Stripping
   `[hook]` yields a byte-identical locked package set and the same store path,
   because a hook isn't a package input. `tests/flox_derived_env.rs` asserts
-  this. As a consequence, a flox hook runs under the manifest's own policy, so a
+  this. The copy lives in devcroft's state directory, which every sandbox is
+  denied, because flox runs whatever hook the copy holds on the host. It used to
+  live in the project's `.devcroft/`, where a workload could add a hook to it
+  that ran unconfined at the next `up` (reproduced and fixed 2027-01-01). Never
+  move it back under the project. Sessions see the store paths its links resolve
+  to. As a consequence, a flox hook runs under the manifest's own policy, so a
   hook that reaches for host tooling is denied where it used to succeed. That's
   `own-policy-baseline` working as designed.
 - **devenv:** the only provider that exposes both a hook-free environment
