@@ -1670,6 +1670,7 @@ created a file that the same process had been refused. flox then re-locked the
 copy and devcroft refused the drift, but only after the hook had run. Only
 projects that declare a hook had a copy. The copy is now in devcroft's state
 directory, which every sandbox is denied, and the captured environment names
-store paths instead of the copy's links. Two related routes were measured with
-flox 1.14.1 and run nothing on the host: a hook present only in the manifest
-embedded in the lock, and `BASH_ENV` set through `[vars]`.
+store paths instead of the copy's links. VM mode was never affected, because it
+builds its copy in memory. Two related routes were measured with flox 1.14.1
+and run nothing on the host: a hook present only in the manifest embedded in
+the lock, and `BASH_ENV` set through `[vars]`.

@@ -622,6 +622,39 @@ fn derive_hook_free_env(
     Ok(derived)
 }
 
+/// Where this project's hook-free copies live: devcroft's state directory,
+/// keyed by the project root. The leading underscore keeps it from ever
+/// being a sandbox's own directory, as with `_fleet`. It outlives `up`
+/// because flox's `run/` links in it are what keeps the closure from being
+/// garbage-collected under a running sandbox; `rm` removes it.
+fn private_env_dir(project_root: &Path) -> Result<std::path::PathBuf, ProviderError> {
+    use sha2::{Digest, Sha256};
+    let fail = |e: std::io::Error| {
+        ProviderError::ResolutionFailed(format!("locating devcroft's flox environments: {e}"))
+    };
+    let root = std::fs::canonicalize(project_root).map_err(fail)?;
+    let key: String = Sha256::digest(root.as_os_str().as_encoded_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    Ok(crate::lifecycle::data_dir()
+        .map_err(fail)?
+        .join("_flox-env")
+        .join(key))
+}
+
+/// Remove this project's hook-free copies. Best-effort: called once no
+/// sandbox of the project remains, and a leftover copy is litter.
+pub(crate) fn remove_private_envs(project_root: &Path) {
+    if let Ok(dir) = private_env_dir(project_root) {
+        let _ = std::fs::remove_dir_all(&dir);
+        // Only while empty: other projects' copies keep the parent.
+        if let Some(parent) = dir.parent() {
+            let _ = std::fs::remove_dir(parent);
+        }
+    }
+}
+
 /// What a VM-mode preparation VM activates for its Linux guest: the project's
 /// environment without its hook, as `derive_hook_free_env` writes it. Kept in
 /// memory, so nothing a workload can edit sits between the two.
