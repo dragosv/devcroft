@@ -27,6 +27,8 @@ pub enum AuthorityOrigin {
     UserGrant,
     RuntimeHardLimit,
     ProjectRequest,
+    /// A host an artifact provider's lock names, for its preparation only.
+    ProviderLock,
 }
 
 impl AuthorityOrigin {
@@ -36,6 +38,7 @@ impl AuthorityOrigin {
             AuthorityOrigin::UserGrant => "user:grant",
             AuthorityOrigin::RuntimeHardLimit => "runtime:hard-limit",
             AuthorityOrigin::ProjectRequest => "project:request",
+            AuthorityOrigin::ProviderLock => "provider:lock",
         }
     }
 }

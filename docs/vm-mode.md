@@ -52,7 +52,7 @@ In `devcroft.toml`:
 name = "my-agent"
 
 [env]
-provider = "nix"   # or "devbox", "devenv"
+provider = "nix"   # or "devbox", "devenv", "mise", "pixi"
 
 [network]
 default = "deny"
@@ -123,8 +123,9 @@ devcroft rm --yes
 
 - **Opt-in only**: `devcroft up` continues to use the native `process` tier by default; VM mode requires `--vm` (or `--runtime vm`).
 - **Platform qualification**: only `macos-arm64` (`macOS 14+` with `libkrun` 2.0) is currently qualified; Linux ARM64/x86_64 and macOS x86_64 fail closed until native qualification completes.
-- **Prepared providers**: `nix`, `devbox` and `devenv` environments are resolved for `aarch64-linux` in a preparation VM. VM mode doesn't run devbox's `shell.init_hook`, devenv's `enterShell` or either one's services yet; `up --vm` says so in one warning.
-- **Refused providers**: `up --vm` refuses `flox`, `mise` and `pixi` as not yet supported, and a lock or flake without `aarch64-linux`, before the project's VM starts. It never substitutes the bundle's own tools.
+- **Prepared providers**: `nix`, `devbox`, `devenv`, `mise` and `pixi` environments are resolved for `aarch64-linux` in a preparation VM. VM mode doesn't run devbox's `shell.init_hook`, devenv's `enterShell`, mise's `_.source` scripts, pixi's `[activation] scripts` or any provider's services yet; `up --vm` says so in one warning.
+- **Artifact providers**: `mise` and `pixi` keep their weaker guarantee, and `up` and `status` label them `(artifact)`. Their preparation also reaches the hosts the lock names, which `policy --render --vm` lists with origin `provider:lock`. Their Linux binaries run on a glibc 2.42 and libstdc++ from cache.nixos.org. A pixi package built at install, in the project or from git, is refused.
+- **Refused providers**: `up --vm` refuses `flox` as not yet supported, and a lock or flake without `aarch64-linux`, before the project's VM starts. It never substitutes the bundle's own tools.
 - **Reused environments**: a prepared environment is reused until the provider's definition and lock files change, or any `.nix` file in a `nix` or `devenv` project. A definition that reads another kind of file, such as `rust-toolchain.toml`, isn't prepared again when only that file changes.
 - **Darwin-only providers**: `provider = "swift"` refuses VM execution rather than silently falling back to native.
 - **Open items before default migration (`add-vm-project-runtime` Task 4.5)**: in-VM preparation execution, host sleep/suspend qualification, native Linux qualification, and cross-spec reconciliation remain open.

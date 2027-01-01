@@ -302,6 +302,7 @@ const NATIVE_OWNED: [&str; 13] = [
 /// (`align-vm-runtime-with-native` 5.2-5.3). Runs single-threaded, before
 /// any thread or restriction.
 fn adopt_provider_environment() -> io::Result<()> {
+    link_foreign_loader()?;
     let runtime_dir = std::path::Path::new("/runtime");
     let mut path = String::new();
     if let Ok(raw) = std::fs::read("/nix/.devcroft-env.json") {
@@ -343,7 +344,9 @@ fn adopt_provider_environment() -> io::Result<()> {
             .map(|dir| std::path::Path::new(dir).join("sh"))
             .find(|candidate| {
                 std::fs::canonicalize(candidate).is_ok_and(|real| {
-                    real.starts_with("/nix/store") || candidate.starts_with(runtime_dir)
+                    real.starts_with("/nix/store")
+                        || real.starts_with("/nix/artifacts")
+                        || candidate.starts_with(runtime_dir)
                 })
             })
             .unwrap_or_else(|| runtime_dir.join("sh"));
@@ -364,6 +367,39 @@ fn adopt_provider_environment() -> io::Result<()> {
     Ok(())
 }
 
+/// Where an ordinary Linux binary, which mise and pixi install, looks for its
+/// loader, and where that loader (nix-ld) looks for glibc and libstdc++. The
+/// preparation VM fills both from cache.nixos.org, so the links dangle until
+/// it has, and in a VM whose provider needs neither.
+fn link_foreign_loader() -> io::Result<()> {
+    use std::path::Path;
+    // Only beside a project's own store: a bundle toolchain brings its loader,
+    // and its `/lib` is read-only.
+    if !store_mounts()?
+        .iter()
+        .any(|(path, _)| path == Path::new("/nix"))
+    {
+        return Ok(());
+    }
+    for (at, target) in [
+        ("/lib/ld-linux-aarch64.so.1", "/nix/artifacts/host/loader"),
+        (
+            "/run/current-system/sw/share/nix-ld/lib",
+            "/nix/artifacts/host/lib",
+        ),
+    ] {
+        let at = Path::new(at);
+        if std::fs::symlink_metadata(at).is_ok() {
+            continue;
+        }
+        if let Some(parent) = at.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::os::unix::fs::symlink(target, at)?;
+    }
+    Ok(())
+}
+
 /// Rule B in the guest (`add-own-userland` D4), as a native view writes it
 /// (`runtime::namespace`): `/bin/<name>` and `/usr/bin/<name>` for every base
 /// name are the target its bare name resolves to on the session `PATH` (the
@@ -374,7 +410,11 @@ fn adopt_provider_environment() -> io::Result<()> {
 fn link_absolute_names(path: &str, shell: &std::path::Path) -> io::Result<()> {
     use std::path::{Path, PathBuf};
     let runtime_dir = Path::new("/runtime");
-    let grants = [PathBuf::from("/nix/store"), runtime_dir.to_path_buf()];
+    let grants = [
+        PathBuf::from("/nix/store"),
+        PathBuf::from("/nix/artifacts"),
+        runtime_dir.to_path_buf(),
+    ];
     let targets: std::collections::BTreeMap<String, PathBuf> = crate::runtime_targets::compute(
         crate::runtime_names::BASE_NAMES,
         path,

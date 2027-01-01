@@ -34,6 +34,8 @@ pub(crate) const PROVIDER: &str = "pixi";
 pub(crate) const ADAPTER: &str = "pixi-confined-1";
 pub(crate) const QUALIFIED_VERSION: &str = "0.84.2";
 const LOCK_VERSION: i64 = 7;
+/// The glibc a VM-mode guest gets (`vm::prepare_vm`).
+pub(crate) const GUEST_GLIBC: &str = "2.42";
 /// `.pixi/config.toml` keys that change neither the bytes installed, nor what
 /// executes, nor network authority (Group 0, from pixi's `Config` struct).
 const ADMITTED_CONFIG: &[&str] = &[
@@ -449,6 +451,12 @@ pub(crate) struct Input {
     lock: Option<Vec<u8>>,
     config: Option<Vec<u8>>,
     scripts: Vec<PathBuf>,
+    /// The conda subdir this resolves for, when it is qualified: the host's,
+    /// or a VM guest's.
+    target: Option<&'static str>,
+    /// Whether that system is a VM guest, whose glibc and kernel are not
+    /// this host's.
+    guest: bool,
 }
 
 impl Input {
@@ -514,6 +522,8 @@ impl Input {
             lock,
             config,
             scripts,
+            target: target(),
+            guest: false,
         };
         if strict {
             input.check_lock()?;
@@ -540,7 +550,9 @@ impl Input {
     /// The hosts of the selected solution's packages of `kinds` (`conda`,
     /// `pypi`).
     fn hosts_of(&self, kinds: &[&str]) -> Result<Vec<String>, ProviderError> {
-        let target = target().ok_or_else(|| fail("this platform has not been qualified"))?;
+        let target = self
+            .target
+            .ok_or_else(|| fail("this platform has not been qualified"))?;
         let lock: Yaml =
             serde_norway::from_slice(self.lock()?).map_err(|e| fail(format!("pixi.lock: {e}")))?;
         let mut hosts: Vec<String> = Vec::new();
@@ -580,7 +592,9 @@ impl Input {
     /// The selected solution's PyPI sources, for what the installer needs
     /// beyond the lock (C3, C5).
     fn pypi_sources(&self) -> Result<Vec<PypiSource>, ProviderError> {
-        let target = target().ok_or_else(|| fail("this platform has not been qualified"))?;
+        let target = self
+            .target
+            .ok_or_else(|| fail("this platform has not been qualified"))?;
         let lock: Yaml =
             serde_norway::from_slice(self.lock()?).map_err(|e| fail(format!("pixi.lock: {e}")))?;
         lock.get("environments")
@@ -600,7 +614,9 @@ impl Input {
     /// by URL and hash (`bytes`); an in-tree or VCS dependency is built at
     /// install with a backend the lock doesn't pin (`version`).
     fn pins(&self) -> Result<Vec<(String, super::Pin)>, ProviderError> {
-        let target = target().ok_or_else(|| fail("this platform has not been qualified"))?;
+        let target = self
+            .target
+            .ok_or_else(|| fail("this platform has not been qualified"))?;
         let lock: Yaml =
             serde_norway::from_slice(self.lock()?).map_err(|e| fail(format!("pixi.lock: {e}")))?;
         // A package's name, from the lock's own record of it when there is
@@ -646,7 +662,7 @@ impl Input {
 
     /// Everything about the lock that can be refused before pixi runs.
     fn check_lock(&self) -> Result<(), ProviderError> {
-        let target = target().ok_or_else(|| {
+        let target = self.target.ok_or_else(|| {
             fail("this platform has not been qualified; native osx-arm64 and linux-aarch64 (glibc) are")
         })?;
         let lock: Yaml =
@@ -658,7 +674,7 @@ impl Input {
                  re-lock with pixi {QUALIFIED_VERSION}"
             )));
         }
-        check_virtual_packages(&lock, target)?;
+        check_virtual_packages(&lock, target, self.guest)?;
         let env = &self.environment;
         let packages = lock
             .get("environments")
@@ -879,7 +895,7 @@ fn check_conda_url(url: &str) -> Result<(), ProviderError> {
 }
 
 /// The lock's recorded system requirements for this platform, against the host.
-fn check_virtual_packages(lock: &Yaml, target: &str) -> Result<(), ProviderError> {
+fn check_virtual_packages(lock: &Yaml, target: &str, guest: bool) -> Result<(), ProviderError> {
     let Some(platforms) = lock.get("platforms").and_then(Yaml::as_sequence) else {
         return Ok(());
     };
@@ -900,6 +916,9 @@ fn check_virtual_packages(lock: &Yaml, target: &str) -> Result<(), ProviderError
         let version = version.split('=').next().unwrap_or("");
         let host = match name {
             "__unix" | "__archspec" => continue,
+            "__glibc" if guest => Some(GUEST_GLIBC.to_owned()),
+            // pixi compares this one itself, in the guest.
+            "__linux" if guest => continue,
             "__glibc" => host_glibc(),
             "__linux" => host_kernel(),
             "__osx" => host_macos(),
@@ -1007,6 +1026,58 @@ pub(crate) fn fingerprint(root: &Path) -> Result<String, ProviderError> {
     }
     let parts: Vec<_> = parts.iter().map(Vec::as_slice).collect();
     Ok(capture::fingerprint(&parts))
+}
+
+/// What a VM-mode preparation VM installs for its Linux guest.
+pub(crate) struct GuestInstall {
+    /// The workspace file, relative to the project.
+    pub manifest: String,
+    pub environment: String,
+    /// Whether the project has a `.pixi/config.toml`, already checked.
+    pub config: bool,
+    /// The project's own activation scripts that exist.
+    pub scripts: Vec<PathBuf>,
+    pub hosts: Vec<String>,
+}
+
+pub(crate) fn guest_install(
+    root: &Path,
+    target: &'static str,
+) -> Result<GuestInstall, ProviderError> {
+    let mut input = Input::load(root, false)?;
+    input.target = Some(target);
+    input.guest = true;
+    input.check_lock()?;
+    if input.macos_sdk.as_ref().is_some_and(|s| s.is_enabled()) {
+        return Err(fail(
+            "`env.pixi.macos_sdk` is for macOS, and a VM-mode guest is Linux",
+        ));
+    }
+    let built: Vec<String> = input
+        .pins()?
+        .into_iter()
+        .filter(|(_, pin)| *pin == super::Pin::Version)
+        .map(|(name, _)| name)
+        .collect();
+    if !built.is_empty() {
+        return Err(fail(format!(
+            "{}: packages built at install (in-project or git dependencies) are not yet \
+             supported in VM mode",
+            built.join(", ")
+        )));
+    }
+    Ok(GuestInstall {
+        hosts: input.lock_hosts()?,
+        scripts: input
+            .scripts
+            .iter()
+            .filter(|s| input.root.join(s).is_file())
+            .cloned()
+            .collect(),
+        config: input.config.is_some(),
+        manifest: input.manifest,
+        environment: input.environment,
+    })
 }
 
 /// The environment host-side pixi runs under: built, never inherited.

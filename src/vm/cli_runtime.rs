@@ -170,7 +170,7 @@ fn classify_guest_resolution(path: &str, real: &str) -> String {
     if path.is_empty() {
         return "absent (not present)".to_owned();
     }
-    if real.starts_with("/nix/store/") {
+    if real.starts_with("/nix/store/") || real.starts_with("/nix/artifacts/") {
         return format!("closure:{real}");
     }
     if real == "/guest-runtime" {
@@ -880,7 +880,7 @@ pub(crate) fn cleanup_stale_sockets(instance_dir: &Path) {
     }
 }
 
-fn validate_vm_egress_allow(allow: &[String]) -> Result<(), VmCliError> {
+pub(super) fn validate_vm_egress_allow(allow: &[String]) -> Result<(), VmCliError> {
     for entry in allow {
         let trimmed = entry.trim();
         let host = trimmed.trim_end_matches('.');
@@ -1059,7 +1059,7 @@ fn plan_vm_authority_with(
         log_bytes_cap: 1024 * 1024,
         readiness_timeout_secs: 30,
     };
-    let compiled = compile_effective_authority(
+    let mut compiled = compile_effective_authority(
         &req,
         Some(&grants),
         &ExplorationProfileV1::default_profile(),
@@ -1068,6 +1068,25 @@ fn plan_vm_authority_with(
         current_host_platform(),
     )
     .map_err(|e| VmCliError::layered(e.layer(), e.to_string()))?;
+    // What the preparation VM of a mise or pixi project also reaches. A lock
+    // that can't be read adds nothing here, and `up` refuses it by name.
+    let provider = fs::read_to_string(project_root.join("devcroft.toml"))
+        .ok()
+        .and_then(|text| crate::config::parse(&text).ok())
+        .map(|(manifest, _)| manifest.env.provider);
+    for host in provider
+        .and_then(|p| super::prepare_vm::lock_egress(&p, project_root).ok())
+        .unwrap_or_default()
+    {
+        if !compiled.preparation_egress.iter().any(|g| g.host == host) {
+            compiled
+                .preparation_egress
+                .push(super::authority::EffectiveEgressGrant {
+                    host,
+                    origin: super::authority::AuthorityOrigin::ProviderLock,
+                });
+        }
+    }
     // Keep the manifest's spelling and order for the proxy allowlist.
     let granted_egress = egress_allow
         .iter()
@@ -1156,6 +1175,25 @@ pub(crate) fn terminate_owned_helper_group(id: &HostProcessIdentity, grace: Dura
         let kill_deadline = Instant::now() + Duration::from_millis(500);
         while is_owned_helper_alive(id) && Instant::now() < kill_deadline {
             thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+/// The helper and proxy an `up` has started. Until `up` has recorded them, an
+/// error must stop them: nothing else could find them to do it.
+#[derive(Default)]
+struct StartedProcesses(Vec<HostProcessIdentity>);
+
+impl StartedProcesses {
+    fn recorded(&mut self) {
+        self.0.clear();
+    }
+}
+
+impl Drop for StartedProcesses {
+    fn drop(&mut self) {
+        for id in self.0.iter().rev() {
+            terminate_owned_helper_group(id, Duration::from_secs(1));
         }
     }
 }
@@ -1440,15 +1478,7 @@ pub fn up_vm_instance(
             prep_started.elapsed().as_secs_f64()
         );
         // One warning for what the native tier would also have run.
-        let hook = match prepared_provider {
-            super::prepare_vm::PreparedProvider::Nix => None,
-            super::prepare_vm::PreparedProvider::Devbox => {
-                crate::provider::devbox::declares_init_hook(project_root)
-                    .map_err(|e| VmCliError::layered(ErrorLayer::Provider, e.to_string()))?
-                    .then_some("`shell.init_hook`")
-            }
-            super::prepare_vm::PreparedProvider::Devenv => Some("`enterShell`"),
-        };
+        let hook = super::prepare_vm::skipped_scripts(prepared_provider, project_root)?;
         let services = (!store.services.is_empty())
             .then(|| format!("the {provider} services ({})", store.services.join(", ")));
         let missing: Vec<String> = hook
@@ -1677,6 +1707,9 @@ pub fn up_vm_instance(
             )
         };
 
+    let mut started = StartedProcesses::default();
+    started.0.extend(proxy_proc.clone());
+
     let shares = native_share_set(sandbox_name, project_root, &state_paths.root)?;
     let launch = HelperLaunchFileV1 {
         schema: 1,
@@ -1740,6 +1773,8 @@ pub fn up_vm_instance(
             return Err(VmCliError::layered(e.layer(), e.to_string()));
         }
     };
+
+    started.0.push(host_proc.clone());
 
     let deadline = Instant::now() + READY_POLL_TIMEOUT;
     let observed_guest_state = loop {
@@ -1853,6 +1888,7 @@ pub fn up_vm_instance(
 
     save_vm_state(&vm_state_path(&endpoints.controller_dir), &state)?;
     save_cli_metadata(&cli_meta_path(&endpoints.controller_dir), &cli_meta)?;
+    started.recorded();
 
     Ok(VmUpOutcome {
         instance: VmCliInstance {
@@ -2877,6 +2913,31 @@ pub fn explain_vm_why_path(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_up_that_fails_stops_what_it_started_and_a_recorded_one_does_not() {
+        let dir = std::env::temp_dir().join(format!("dc-vm-started-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let sleeper = || {
+            spawn_detached_helper(
+                Path::new("/bin/sleep"),
+                &[OsStr::new("30")],
+                &dir.join("log"),
+            )
+            .unwrap()
+        };
+        let (failed, recorded) = (sleeper(), sleeper());
+        assert!(is_owned_helper_alive(&failed));
+        drop(StartedProcesses(vec![failed.clone()]));
+        assert!(!is_owned_helper_alive(&failed));
+
+        let mut started = StartedProcesses(vec![recorded.clone()]);
+        started.recorded();
+        drop(started);
+        assert!(is_owned_helper_alive(&recorded));
+        terminate_owned_helper_group(&recorded, Duration::from_secs(1));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn guest_resolutions_are_classified_as_native_classifies_them() {
         let raw = "sh\tby-name\t/nix/store/abc-bash/bin/sh\t/nix/store/abc-bash/bin/bash\n\

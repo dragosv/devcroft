@@ -51,12 +51,27 @@ const DEVBOX_LINUX_ARM64: &str = "/nix/store/s7wm5m22a393yax3sfsb5zpx5i0fgyhn-de
 /// The Linux devenv, from the same revision and cache.
 const DEVENV_LINUX_ARM64: &str = "/nix/store/m2baalxr0lijdljn4rigjv9mdsr240m1-devenv-2.2.1";
 
+/// What lets an ordinary Linux binary run in a guest that has no glibc of its
+/// own, from the same revision and cache: glibc, libstdc++ and libgcc, and
+/// nix-ld, which stands at `/lib/ld-linux-aarch64.so.1` and finds them.
+const GLIBC_LINUX_ARM64: &str = "/nix/store/f8q4w2hbjvwy7qqwpnvbf5f4qwyww6cp-glibc-2.42-67";
+const GCC_LIB_LINUX_ARM64: &str = "/nix/store/ylzalvsf8nxhidm1p72k6ckxckpj1wd3-gcc-15.3.0-lib";
+const NIX_LD_LINUX_ARM64: &str = "/nix/store/rl0qlsr17kai5mk1qq1kfgjnml2x7q28-nix-ld-2.0.6";
+/// Evaluates pixi's hook, which is bash.
+const BASH_LINUX_ARM64: &str = "/nix/store/3kaakrwd1jia637aa3cpj3lkgfxwg3k3-bash-5.3p15";
+
+/// The guest's platform, as mise and as conda name it.
+const MISE_TARGET: &str = "linux-arm64";
+const CONDA_TARGET: &str = "linux-aarch64";
+
 /// The providers a preparation VM can resolve for the guest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreparedProvider {
     Nix,
     Devbox,
     Devenv,
+    Mise,
+    Pixi,
 }
 
 impl PreparedProvider {
@@ -65,6 +80,8 @@ impl PreparedProvider {
             "nix" => Some(Self::Nix),
             "devbox" => Some(Self::Devbox),
             "devenv" => Some(Self::Devenv),
+            "mise" => Some(Self::Mise),
+            "pixi" => Some(Self::Pixi),
             _ => None,
         }
     }
@@ -74,6 +91,8 @@ impl PreparedProvider {
             Self::Nix => "nix",
             Self::Devbox => "devbox",
             Self::Devenv => "devenv",
+            Self::Mise => "mise",
+            Self::Pixi => "pixi",
         }
     }
 
@@ -83,6 +102,10 @@ impl PreparedProvider {
             Self::Nix => "nix flake",
             Self::Devbox => "devbox",
             Self::Devenv => "devenv",
+            // Pinned by URL and checksum, not by closure: the weaker label
+            // these two carry natively.
+            Self::Mise => "mise (artifact)",
+            Self::Pixi => "pixi (artifact)",
         }
     }
 }
@@ -169,7 +192,7 @@ fn nix_sources_digest(project_root: &Path) -> Result<String, VmCliError> {
 
 fn recipe(p: &NixPreparation<'_>) -> Result<String, VmCliError> {
     let sources = match p.provider {
-        PreparedProvider::Devbox => String::new(),
+        PreparedProvider::Devbox | PreparedProvider::Mise | PreparedProvider::Pixi => String::new(),
         PreparedProvider::Nix | PreparedProvider::Devenv => nix_sources_digest(p.project_root)?,
     };
     let recipe = match p.provider {
@@ -187,6 +210,18 @@ fn recipe(p: &NixPreparation<'_>) -> Result<String, VmCliError> {
                     p.temp.display()
                 )
             }),
+        PreparedProvider::Mise => crate::provider::mise::fingerprint(p.project_root).map(|f| {
+            format!(
+                "mise:1:{MISE_TARGET}:{}:{f}",
+                crate::provider::mise::QUALIFIED_VERSION
+            )
+        }),
+        PreparedProvider::Pixi => crate::provider::pixi::fingerprint(p.project_root).map(|f| {
+            format!(
+                "pixi:1:{CONDA_TARGET}:{}:{f}",
+                crate::provider::pixi::QUALIFIED_VERSION
+            )
+        }),
     }
     .map_err(|e| layered(ErrorLayer::Provider, e.to_string()))?;
     Ok(sha256_hex(recipe.as_bytes()))
@@ -267,8 +302,10 @@ fn preparation_script(
     project_root: &Path,
     home: &Path,
     temp: &Path,
-) -> String {
+) -> Result<String, VmCliError> {
     let project = single_quoted(project_root);
+    let provider_error =
+        |e: crate::provider::ProviderError| layered(ErrorLayer::Provider, e.to_string());
     let resolve = match provider {
         // The command native `up` runs.
         PreparedProvider::Nix => format!(
@@ -278,8 +315,18 @@ fn preparation_script(
         ),
         PreparedProvider::Devbox => devbox_resolution(&project),
         PreparedProvider::Devenv => devenv_resolution(&project, home, temp),
+        PreparedProvider::Mise => mise_resolution(
+            &project,
+            &crate::provider::mise::guest_install(project_root, MISE_TARGET)
+                .map_err(provider_error)?,
+        ),
+        PreparedProvider::Pixi => pixi_resolution(
+            &project,
+            &crate::provider::pixi::guest_install(project_root, CONDA_TARGET)
+                .map_err(provider_error)?,
+        ),
     };
-    format!(
+    Ok(format!(
         r#"set -eu
 export HOME=/tmp/prep-home USER=root LOGNAME=root
 mkdir -p "$HOME" /nix/store /nix/var/nix
@@ -298,7 +345,7 @@ substituters = https://cache.nixos.org'
 {resolve}# Kept beside the store: the runtime VM's keeper adopts it at boot.
 /bin/busybox cat /nix/.devcroft-env.json
 "#
-    )
+    ))
 }
 
 /// `devbox shellenv --pure`, as native `up` captures it: its status is checked
@@ -399,6 +446,202 @@ fi
     )
 }
 
+/// Puts the loader and libraries an ordinary Linux binary needs where the guest
+/// keeper's links name them (`link_foreign_loader`).
+fn foreign_loader() -> String {
+    format!(
+        r#""$NIXDIR/bin/nix-store" --realise {GLIBC_LINUX_ARM64} {GCC_LIB_LINUX_ARM64} {NIX_LD_LINUX_ARM64} > /dev/null
+mkdir -p /nix/artifacts/host/lib
+/bin/busybox ln -s {NIX_LD_LINUX_ARM64}/bin/nix-ld /nix/artifacts/host/loader
+/bin/busybox ln -s {GLIBC_LINUX_ARM64}/lib/ld-linux-aarch64.so.1 /nix/artifacts/host/lib/ld.so
+for lib in {GCC_LIB_LINUX_ARM64}/lib/lib*.so*; do
+  /bin/busybox ln -s "$lib" /nix/artifacts/host/lib/
+done
+"#
+    )
+}
+
+/// `mise install --locked` and `mise env --json`, with the derived tools-only
+/// configuration native `up` installs from. It installs on the store disk, at
+/// the path the runtime VM sees it. Nothing of mise's own environment is kept
+/// but the installed tools' `PATH`, as natively.
+fn mise_resolution(project: &str, install: &crate::provider::mise::GuestInstall) -> String {
+    let loader = foreign_loader();
+    let quote = |text: &str| single_quoted(Path::new(text));
+    let config = quote(&install.config);
+    let activation = quote(&install.activation);
+    let sidecars: String = install
+        .sidecars
+        .iter()
+        .map(|dir| {
+            let dir = single_quoted(dir);
+            format!(
+                "mkdir -p \"$OBJECT\"/{dir}\n/bin/busybox cp -r \"$SRC\"/{dir}/. \"$OBJECT\"/{dir}/\n"
+            )
+        })
+        .collect();
+    let encode = encode_environment("[ ]", "[ ]", &[]);
+    format!(
+        r#"SRC={project}
+PROFILE=
+{loader}OBJECT=/nix/artifacts/mise
+for dir in home data/installs system-installs config state cache system-config system-data tmp; do
+  mkdir -p "$OBJECT/$dir"
+done
+printf '%s' {config} > "$OBJECT/mise.toml"
+/bin/busybox cp "$SRC/mise.lock" "$OBJECT/mise.lock"
+{sidecars}: > "$OBJECT/empty.toml"
+cd "$OBJECT"
+# The environment of a native confined install (`provider::mise`). This mise is
+# the static musl build, and the guest's tools are the glibc ones.
+run_mise() {{
+  /bin/busybox env -i PATH=/bin HOME="$OBJECT/home" TMPDIR="$OBJECT/tmp" \
+    MISE_DATA_DIR="$OBJECT/data" MISE_INSTALLS_DIR="$OBJECT/data/installs" \
+    MISE_SYSTEM_INSTALLS_DIR="$OBJECT/system-installs" MISE_CONFIG_DIR="$OBJECT/config" \
+    MISE_STATE_DIR="$OBJECT/state" MISE_CACHE_DIR="$OBJECT/cache" \
+    MISE_SYSTEM_CONFIG_DIR="$OBJECT/system-config" MISE_SYSTEM_DATA_DIR="$OBJECT/system-data" \
+    MISE_TMP_DIR="$OBJECT/tmp" MISE_GLOBAL_CONFIG_FILE="$OBJECT/empty.toml" \
+    MISE_SYSTEM_CONFIG_FILE="$OBJECT/empty.toml" MISE_CEILING_PATHS=/nix/artifacts \
+    MISE_TRUSTED_CONFIG_PATHS="$OBJECT" MISE_LOCKED=1 MISE_LOCKED_REQUIRE_CHECKSUM=1 \
+    MISE_USE_VERSIONS_HOST=0 MISE_COLOR=0 MISE_YES=1 MISE_NODE_NPM_SHIM=false MISE_LIBC=glibc \
+    MISE_PYTHON_GITHUB_ATTESTATIONS=false MISE_GITHUB_GITHUB_ATTESTATIONS=false \
+    MISE_GITHUB_SLSA=false MISE_AQUA_GITHUB_ATTESTATIONS=false MISE_AQUA_SLSA=false \
+    MISE_AQUA_COSIGN=false MISE_AQUA_MINISIGN=false \
+    HTTPS_PROXY="$HTTPS_PROXY" HTTP_PROXY="$HTTP_PROXY" SSL_CERT_FILE="$NIX_SSL_CERT_FILE" \
+    /prep/bin/mise "$@"
+}}
+run_mise install --locked >&2
+run_mise env --json > /tmp/mise.env.json
+if ! /bin/busybox cmp -s "$SRC/mise.lock" mise.lock; then
+  echo 'locked installation rewrote mise.lock; run `mise lock` and commit the result' >&2
+  exit 1
+fi
+TOOLS=$("$NIXDIR/bin/nix" eval --impure --raw --expr '
+  let
+    under = "/nix/artifacts/mise/data/installs/";
+    keep = p: builtins.isString p
+      && builtins.substring 0 (builtins.stringLength under) p == under;
+    path = (builtins.fromJSON (builtins.readFile /tmp/mise.env.json)).PATH;
+  in builtins.concatStringsSep ":" (builtins.filter keep (builtins.split ":" path))')
+if [ -z "$TOOLS" ]; then
+  echo 'mise produced no installed tool PATH' >&2
+  exit 1
+fi
+for dir in home cache state tmp; do /bin/busybox rm -rf "$OBJECT/$dir"; done
+/bin/busybox chmod -R a+rX "$OBJECT"
+: > /tmp/devcroft.services
+# Go's toolchain chooser must not fetch a compiler in a locked session.
+CAPTURED="export GOTOOLCHAIN=local PATH='$TOOLS'
+"{activation}
+CAPTURE_SHELL=/bin/sh
+{encode}"#
+    )
+}
+
+/// `pixi install --locked` and `pixi shell-hook`, on a copy of the manifest and
+/// lock. The prefix is on the store disk, at the path the runtime VM sees it,
+/// because conda writes the prefix into what it installs. pixi leaves an
+/// activation script it can't find out of the hook, so the project's own never
+/// run here; the packages' do.
+fn pixi_resolution(project: &str, install: &crate::provider::pixi::GuestInstall) -> String {
+    let loader = foreign_loader();
+    let manifest = single_quoted(Path::new(&install.manifest));
+    let parent = single_quoted(
+        Path::new(&install.manifest)
+            .parent()
+            .unwrap_or(Path::new("")),
+    );
+    let environment = single_quoted(Path::new(&install.environment));
+    let glibc = crate::provider::pixi::GUEST_GLIBC;
+    let config = if install.config {
+        "mkdir -p \"$OBJECT/.pixi\"\n/bin/busybox cp \"$SRC/.pixi/config.toml\" \"$OBJECT/.pixi/config.toml\"\n"
+    } else {
+        ""
+    };
+    // Everything the hook names beside the prefix is the project's own.
+    let encode = encode_environment(
+        r#"[ "/nix/artifacts/pixi/.pixi" "/nix/artifacts/pixi/" ":/bin/." "/nix/artifacts/pixi" ]"#,
+        r#"[ "/nix/artifacts/pixi/.pixi" (builtins.getEnv "DEVCROFT_SRC" + "/") "" (builtins.getEnv "DEVCROFT_SRC") ]"#,
+        &["PIXI_EXE"],
+    );
+    format!(
+        r#"SRC={project}
+PROFILE=
+{loader}OBJECT=/nix/artifacts/pixi
+mkdir -p "$OBJECT"/{parent} "$OBJECT/.state/home" "$OBJECT/.state/tmp" "$OBJECT/.cache"
+/bin/busybox cp "$SRC"/{manifest} "$OBJECT"/{manifest}
+/bin/busybox cp "$SRC/pixi.lock" "$OBJECT/pixi.lock"
+{config}cd "$OBJECT"
+run_pixi() {{
+  /bin/busybox env -i PATH=/bin/. HOME="$OBJECT/.state/home" TMPDIR="$OBJECT/.state/tmp" \
+    PIXI_HOME="$OBJECT/.state/pixi-home" PIXI_CACHE_DIR="$OBJECT/.cache" \
+    RATTLER_CACHE_DIR="$OBJECT/.cache" PIXI_NO_CONFIG=true PIXI_COLOR=never \
+    PIXI_NO_PROGRESS=true CONDA_OVERRIDE_GLIBC={glibc} \
+    HTTPS_PROXY="$HTTPS_PROXY" HTTP_PROXY="$HTTP_PROXY" SSL_CERT_FILE="$NIX_SSL_CERT_FILE" \
+    /prep/bin/pixi "$@"
+}}
+run_pixi install --locked --environment {environment} --manifest-path "$OBJECT"/{manifest} >&2
+CAPTURED=$(run_pixi shell-hook --shell bash --as-is --no-completions --change-ps1 false \
+  --environment {environment} --manifest-path "$OBJECT"/{manifest})
+if [ -z "$CAPTURED" ]; then
+  echo '`pixi shell-hook` printed no environment' >&2
+  exit 1
+fi
+/bin/busybox rm -rf "$OBJECT/.cache" "$OBJECT/.state"
+/bin/busybox chmod -R a+rX "$OBJECT"
+# A prefix with bash and no `sh` still supplies the sandbox's shell.
+BIN="$OBJECT/.pixi/envs/"{environment}/bin
+if [ ! -e "$BIN/sh" ] && [ -x "$BIN/bash" ]; then
+  mkdir -p /nix/artifacts/shell
+  /bin/busybox ln -s "$BIN/bash" /nix/artifacts/shell/sh
+  CAPTURED="$CAPTURED
+export PATH=\"\$PATH:/nix/artifacts/shell\""
+fi
+: > /tmp/devcroft.services
+"$NIXDIR/bin/nix-store" --realise {BASH_LINUX_ARM64} > /dev/null
+CAPTURE_SHELL={BASH_LINUX_ARM64}/bin/bash
+{encode}"#
+    )
+}
+
+/// The hosts a preparation reaches beyond the exploration profile: for mise
+/// and pixi, those the project's lock names, as a native install. Private and
+/// local addresses are refused. Empty for a provider that adds none.
+pub fn lock_egress(provider: &str, project_root: &Path) -> Result<Vec<String>, VmCliError> {
+    let hosts = match PreparedProvider::from_name(provider) {
+        Some(PreparedProvider::Mise) => {
+            crate::provider::mise::guest_install(project_root, MISE_TARGET).map(|i| i.hosts)
+        }
+        Some(PreparedProvider::Pixi) => {
+            crate::provider::pixi::guest_install(project_root, CONDA_TARGET).map(|i| i.hosts)
+        }
+        _ => return Ok(Vec::new()),
+    }
+    .map_err(|e| layered(ErrorLayer::Provider, e.to_string()))?;
+    super::cli_runtime::validate_vm_egress_allow(&hosts)
+        .map_err(|e| layered(ErrorLayer::Provider, format!("{provider} lock: {e}")))?;
+    Ok(hosts)
+}
+
+/// The project scripts a native `up` would run to finish the environment and a
+/// preparation leaves out.
+pub(super) fn skipped_scripts(
+    provider: PreparedProvider,
+    project_root: &Path,
+) -> Result<Option<&'static str>, VmCliError> {
+    let skipped = match provider {
+        PreparedProvider::Nix => Ok(None),
+        PreparedProvider::Devbox => crate::provider::devbox::declares_init_hook(project_root)
+            .map(|declared| declared.then_some("`shell.init_hook`")),
+        PreparedProvider::Devenv => Ok(Some("`enterShell`")),
+        PreparedProvider::Mise => crate::provider::mise::guest_install(project_root, MISE_TARGET)
+            .map(|i| i.sources_scripts.then_some("the `[env] _.source` scripts")),
+        PreparedProvider::Pixi => crate::provider::pixi::guest_install(project_root, CONDA_TARGET)
+            .map(|i| (!i.scripts.is_empty()).then_some("the `[activation] scripts`")),
+    };
+    skipped.map_err(|e| layered(ErrorLayer::Provider, e.to_string()))
+}
+
 /// Evaluates `$CAPTURED` in `$CAPTURE_SHELL` from a clean base, so that nothing
 /// of the script's own reaches the sessions, and writes the document the guest
 /// keeper reads, with `$WORK` replaced by the project. `from` and `to` are Nix
@@ -452,6 +695,9 @@ pub(super) fn check_provider(
         Err(PreparationError::DarwinOnlyProvider(provider.to_owned()))
     } else if PreparedProvider::from_name(provider).is_none() {
         Err(PreparationError::UnsupportedProvider(provider.to_owned()))
+    } else if matches!(provider, "mise" | "pixi") {
+        // Their own lock checks, for the guest's platform.
+        return lock_egress(provider, project_root).map(|_| ());
     } else {
         super::preparation::requalify_provider_for_linux(provider, project_root, target).map(|_| ())
     };
@@ -507,7 +753,12 @@ pub fn prepare_nix_store(p: &NixPreparation<'_>) -> Result<PreparedStore, VmCliE
     let exe = std::env::current_exe().map_err(io)?;
     let proxy_socket = endpoints.instance_dir.join("proxy.sock");
     // The exploration profile `policy --render` shows as preparation egress.
-    let allow = super::authority::ExplorationProfileV1::default_profile().allowed_registries;
+    let mut allow = super::authority::ExplorationProfileV1::default_profile().allowed_registries;
+    for host in lock_egress(p.provider.name(), p.project_root)? {
+        if !allow.contains(&host) {
+            allow.push(host);
+        }
+    }
     let (proxy_pid, _port, token) = crate::proxy::spawn_at(
         &exe,
         &proxy_socket,
@@ -660,7 +911,7 @@ fn drive(
             cmd: "/bin/sh".to_owned(),
             args: vec![
                 "-c".to_owned(),
-                preparation_script(p.provider, p.project_root, p.home, p.temp),
+                preparation_script(p.provider, p.project_root, p.home, p.temp)?,
             ],
             cwd: p.project_root.to_string_lossy().into_owned(),
             env,
@@ -814,6 +1065,7 @@ mod tests {
             Path::new("/Users/me/it's here/.devcroft/x/home"),
             Path::new("/private/tmp/dc-501/x"),
         )
+        .unwrap()
     }
 
     #[test]
@@ -859,6 +1111,119 @@ mod tests {
         fs::write(root.join("nix/extra.nix"), "{ a = 1; }").unwrap();
         assert_ne!(nix_sources_digest(&root).unwrap(), first);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// A project of `files` under a directory named `name`.
+    fn project(name: &str, files: &[(&str, &str)]) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("dc-vm-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        for (file, text) in files {
+            fs::write(root.join(file), text).unwrap();
+        }
+        root
+    }
+
+    fn mise_lock(platform: &str) -> String {
+        format!(
+            "lockfile_version = 4\n[[tools.\"http:probe\"]]\nversion = \"1.0.0\"\n\
+             backend = \"http:probe\"\nspecifiers = [\"1.0.0\"]\n\
+             [tools.\"http:probe\".\"platforms.{platform}\"]\n\
+             url = \"https://example.com/probe.tar.gz\"\nchecksum = \"sha256:{}\"\n",
+            "0".repeat(64)
+        )
+    }
+
+    const MISE_PROBE: &str = "[tools]\n\"http:probe\" = { version = \"1.0.0\", \
+        url = \"https://example.com/probe.tar.gz\" }\n[env]\nA = \"1\"\n\
+        _.source = \"setup.sh\"\n";
+
+    #[test]
+    fn a_mise_lock_resolves_for_the_guest_and_not_the_host() {
+        let target = crate::vm::contract::GuestTarget::LinuxArm64;
+        let linux = project(
+            "mise-linux",
+            &[
+                ("mise.toml", MISE_PROBE),
+                ("mise.lock", &mise_lock("linux-arm64")),
+                ("setup.sh", "exit 1\n"),
+            ],
+        );
+        check_provider("mise", &linux, target).unwrap();
+        assert_eq!(lock_egress("mise", &linux).unwrap(), ["example.com"]);
+        // The script isn't run, and `up` says so; the plain export stays.
+        let script = preparation_script(PreparedProvider::Mise, &linux, &linux, &linux).unwrap();
+        assert!(script.contains("export A="));
+        assert!(!script.contains("setup.sh"));
+        assert!(
+            skipped_scripts(PreparedProvider::Mise, &linux)
+                .unwrap()
+                .is_some()
+        );
+
+        let mac = project(
+            "mise-mac",
+            &[
+                ("mise.toml", MISE_PROBE),
+                ("mise.lock", &mise_lock("macos-arm64")),
+                ("setup.sh", ""),
+            ],
+        );
+        let refused = check_provider("mise", &mac, target)
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("linux-arm64"), "{refused}");
+        for root in [linux, mac] {
+            let _ = fs::remove_dir_all(root);
+        }
+    }
+
+    #[test]
+    fn a_lock_cannot_send_a_preparation_to_a_local_address() {
+        let root = project(
+            "mise-local",
+            &[
+                (
+                    "mise.toml",
+                    &MISE_PROBE.replace("example.com", "169.254.169.254"),
+                ),
+                (
+                    "mise.lock",
+                    &mise_lock("linux-arm64").replace("example.com", "169.254.169.254"),
+                ),
+                ("setup.sh", ""),
+            ],
+        );
+        let refused = lock_egress("mise", &root).unwrap_err().to_string();
+        assert!(refused.contains("169.254.169.254"), "{refused}");
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn a_pixi_lock_without_the_guest_platform_is_refused_by_name() {
+        let target = crate::vm::contract::GuestTarget::LinuxArm64;
+        let sample = Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/pixi-sample");
+        let read = |file: &str| fs::read_to_string(sample.join(file)).unwrap();
+        let root = project(
+            "pixi",
+            &[
+                ("devcroft.toml", &read("devcroft.toml")),
+                ("pixi.toml", &read("pixi.toml")),
+                ("pixi.lock", &read("pixi.lock")),
+            ],
+        );
+        check_provider("pixi", &root, target).unwrap();
+        assert_eq!(lock_egress("pixi", &root).unwrap(), ["conda.anaconda.org"]);
+        fs::write(
+            root.join("pixi.lock"),
+            read("pixi.lock").replace("linux-aarch64:", "linux-64:"),
+        )
+        .unwrap();
+        let refused = check_provider("pixi", &root, target)
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("linux-aarch64"), "{refused}");
+        let _ = fs::remove_dir_all(root);
     }
 
     #[test]

@@ -1,0 +1,19 @@
+{
+  "schema": 1,
+  "system": "aarch64-linux",
+  "tools": [
+    {
+      "name": "mise",
+      "version": "2026.11.9",
+      "url": "https://github.com/jdx/mise/releases/download/v2026.11.9/mise-v2026.11.9-linux-arm64-musl",
+      "sha256": "b15e52c9285a07854f4e81ec7e281625b56b0c23e4c0e8a553eb0e06fe4ae0a3"
+    },
+    {
+      "name": "pixi",
+      "version": "0.84.2",
+      "url": "https://github.com/prefix-dev/pixi/releases/download/v0.84.2/pixi-aarch64-unknown-linux-musl",
+      "sha256": "68995ac4a33d821f0080c1af4fb6fec4efd6dc3022c490d9dd904a2a7065610c"
+    }
+  ],
+  "scope": "installers a preparation VM runs for artifact-tier providers; the versions native devcroft qualifies"
+}

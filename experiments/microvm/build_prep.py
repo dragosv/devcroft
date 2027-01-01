@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Build the VM-mode preparation image and blank store seed in the pinned Linux builder.
 
-`prep.img` holds only the pinned Nix bootstrap archive and the builder's CA
-bundle; it never holds a project's tools. `store.seed.img` is an empty ext4
+`prep.img` holds only the pinned Nix bootstrap archive, the pinned static mise
+and pixi (`fixtures/prep-tools-aarch64.json`) and the builder's CA bundle; it never holds a project's tools. `store.seed.img` is an empty ext4
 filesystem that `devcroft up --vm` copies per project, mounts at `/nix` in a
 preparation VM, fills by resolving the project's own flake, and then attaches
 read-only to that project's runtime VM (`align-vm-runtime-with-native` 4.2-4.3).
@@ -17,9 +17,11 @@ from pathlib import Path
 import platform
 import subprocess
 import tempfile
+import urllib.request
 
 ROOT = Path(__file__).resolve().parent
 PIN = json.loads((ROOT / "fixtures/nix-bootstrap-aarch64.json").read_text())
+TOOLS = json.loads((ROOT / "fixtures/prep-tools-aarch64.json").read_text())["tools"]
 REMOTE = "/tmp/devcroft-prep"
 SEED_BYTES = 6 * 1024**3
 
@@ -27,6 +29,20 @@ SEED_BYTES = 6 * 1024**3
 def digest(path):
     with open(path, "rb") as f:
         return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def fetch_tool(tool):
+    """The pinned release binary, downloaded once and checked on every build."""
+    path = ROOT / "artifacts/minimal-inputs" / f"{tool['name']}-{tool['version']}"
+    if not path.is_file():
+        partial = path.with_suffix(".partial")
+        with urllib.request.urlopen(tool["url"]) as src, open(partial, "wb") as dst:
+            while chunk := src.read(1 << 20):
+                dst.write(chunk)
+        partial.rename(path)
+    if digest(path) != tool["sha256"]:
+        raise RuntimeError(f"{path} does not match fixtures/prep-tools-aarch64.json")
+    return path
 
 
 def main():
@@ -40,6 +56,7 @@ def main():
         parser.error("this builder profile requires macOS ARM64")
     if digest(args.bootstrap) != PIN["sha256"]:
         raise RuntimeError("Nix bootstrap archive does not match fixtures/nix-bootstrap-aarch64.json")
+    tools = {t["name"]: fetch_tool(t) for t in TOOLS}
     env = dict(os.environ, LIMA_HOME=str(args.lima_home.resolve()))
 
     def lima(*cmd, capture=False):
@@ -55,7 +72,9 @@ cp {REMOTE}/nix.tar.xz {REMOTE}/root/bootstrap/nix.tar.xz
 mkdir -p {REMOTE}/root/bootstrap/nix
 tar -xJf {REMOTE}/nix.tar.xz --strip-components=1 -C {REMOTE}/root/bootstrap/nix
 cp /etc/ssl/certs/ca-certificates.crt {REMOTE}/root/etc/ssl/certs/ca-bundle.crt
-truncate -s 512M {REMOTE}/out/prep.img
+mkdir -p {REMOTE}/root/bin
+for tool in {" ".join(tools)}; do install -m 0755 {REMOTE}/$tool {REMOTE}/root/bin/$tool; done
+truncate -s 1G {REMOTE}/out/prep.img
 mkfs.ext4 -F -q -m 0 -O ^orphan_file -U d31c0005-0000-4000-8000-000000000005 -d {REMOTE}/root {REMOTE}/out/prep.img
 truncate -s {SEED_BYTES} {REMOTE}/out/store.seed.img
 mkfs.ext4 -F -q -m 0 -O ^orphan_file -E lazy_itable_init=1,lazy_journal_init=1 -U d31c0006-0000-4000-8000-000000000006 {REMOTE}/out/store.seed.img
@@ -74,6 +93,8 @@ apk info -v ca-certificates-bundle e2fsprogs > packages.txt 2>/dev/null || true
         lima("shell", args.name, "sudo", "apk", "add", "--no-cache", "e2fsprogs", "ca-certificates-bundle", "tar")
         lima("shell", args.name, "mkdir", "-p", REMOTE)
         lima("copy", args.bootstrap, f"{args.name}:{REMOTE}/nix.tar.xz")
+        for name, path in tools.items():
+            lima("copy", path, f"{args.name}:{REMOTE}/{name}")
         lima("copy", script.name, f"{args.name}:{REMOTE}/build.sh")
         lima("shell", args.name, "sh", f"{REMOTE}/build.sh")
         for name in ("images.tar", "ca.sha256", "packages.txt"):
@@ -83,10 +104,11 @@ apk info -v ca-certificates-bundle e2fsprogs > packages.txt 2>/dev/null || true
         receipt = {"schema": 1, "builder": args.name,
                    "builder_image": "alpine-3.23.3-aarch64-uefi-cloudinit-r0",
                    "bootstrap": {**PIN, "archive_sha256": digest(args.bootstrap)},
+                   "tools": TOOLS,
                    "ca_bundle_sha256": (args.out / "ca.sha256").read_text().strip(),
                    "builder_packages": (args.out / "packages.txt").read_text().splitlines(),
                    "store_seed_bytes": SEED_BYTES,
-                   "contents": "prep.img: bootstrap/nix.tar.xz, the same archive unpacked at bootstrap/nix (the guest busybox has no xz), and etc/ssl/certs/ca-bundle.crt; store.seed.img: empty ext4",
+                   "contents": "prep.img: bootstrap/nix.tar.xz, the same archive unpacked at bootstrap/nix (the guest busybox has no xz), bin/mise, bin/pixi, and etc/ssl/certs/ca-bundle.crt; store.seed.img: empty ext4",
                    "build_script_sha256": digest(Path(__file__))}
         for name in ("prep.img", "store.seed.img"):
             f = args.out / name

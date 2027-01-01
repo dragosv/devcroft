@@ -192,14 +192,23 @@ pub(crate) struct Input {
     pub activation: String,
     pub files: Vec<PathBuf>,
     pub min_version: Option<String>,
+    /// The lines of `activation` that run a project script (`_.source`).
+    pub sourced: Vec<String>,
+    /// The lock platform this resolves for: the host's, or a VM guest's.
+    pub target: &'static str,
 }
 
 impl Input {
     pub fn load(root: &Path, skip_hooks: bool) -> Result<Self, ProviderError> {
-        Self::load_inner(root, skip_hooks, true)
+        Self::load_inner(root, skip_hooks, true, target())
     }
 
-    fn load_inner(root: &Path, skip_hooks: bool, strict: bool) -> Result<Self, ProviderError> {
+    fn load_inner(
+        root: &Path,
+        skip_hooks: bool,
+        strict: bool,
+        target: &'static str,
+    ) -> Result<Self, ProviderError> {
         let root = root.canonicalize().map_err(|e| fail(e.to_string()))?;
         let definition = manifest_path(&root)?;
         check_other_config(&root, &definition)?;
@@ -311,7 +320,8 @@ impl Input {
             }
         }
         let mut files = vec![];
-        let activation = environment(text, &root, &mut files)?;
+        let mut sourced = vec![];
+        let activation = environment(text, &root, &mut files, &mut sourced)?;
         let min_version = value
             .get("min_version")
             .map(|v| {
@@ -343,6 +353,8 @@ impl Input {
             activation,
             files,
             min_version,
+            sourced,
+            target,
         };
         if strict {
             input.check_lock()?;
@@ -407,7 +419,7 @@ impl Input {
             if tool.contains(':') && backend != tool {
                 return Err(fail(format!("mise.lock: {tool} backend does not match")));
             }
-            let platform = entry.get(format!("platforms.{}", target()));
+            let platform = entry.get(format!("platforms.{}", self.target));
             let mut urls = Vec::new();
             if let Some(platform) = platform {
                 for key in ["url", "url_api"] {
@@ -437,7 +449,7 @@ impl Input {
                     if !valid {
                         return Err(fail(format!(
                             "mise.lock: {tool}: {} needs a checksum beside its URL",
-                            target()
+                            self.target
                         )));
                     }
                 }
@@ -447,7 +459,7 @@ impl Input {
                 if platform.is_none() {
                     return Err(fail(format!(
                         "mise.lock: {tool}: missing platform {}",
-                        target()
+                        self.target
                     )));
                 }
                 if platform.and_then(|p| p.get("url")).and_then(Value::as_str) != declared {
@@ -723,7 +735,12 @@ fn project_path(root: &Path, text: &str) -> Result<PathBuf, ProviderError> {
     Ok(path)
 }
 
-fn environment(text: &str, root: &Path, files: &mut Vec<PathBuf>) -> Result<String, ProviderError> {
+fn environment(
+    text: &str,
+    root: &Path,
+    files: &mut Vec<PathBuf>,
+    sourced: &mut Vec<String>,
+) -> Result<String, ProviderError> {
     let doc = toml_edit::Document::parse(text).map_err(|e| fail(e.to_string()))?;
     let Some(env) = doc.get("env") else {
         return Ok(String::new());
@@ -792,7 +809,9 @@ fn environment(text: &str, root: &Path, files: &mut Vec<PathBuf>) -> Result<Stri
                     )),
                     "_.source" => {
                         files.push(path.clone());
-                        script.push_str(&format!(". {}\n", quote(&path.to_string_lossy())));
+                        let line = format!(". {}\n", quote(&path.to_string_lossy()));
+                        script.push_str(&line);
+                        sourced.push(line);
                     }
                     "_.file" => {
                         // mise reads JSON, YAML and TOML here as well. Parsing
@@ -886,7 +905,7 @@ fn environment(text: &str, root: &Path, files: &mut Vec<PathBuf>) -> Result<Stri
 }
 
 pub(crate) fn fingerprint(root: &Path) -> Result<String, ProviderError> {
-    let input = Input::load_inner(root, true, false)?;
+    let input = Input::load_inner(root, true, false, target())?;
     let mut parts = vec![
         read(&input.definition)?,
         capture::optional_file_part(&root.join("mise.lock")),
@@ -1202,6 +1221,80 @@ pub(crate) fn resolve(
         activation_script: (!input.activation.is_empty()).then_some(input.activation),
         services: ServiceSupport::Unsupported,
         ran_activation_hook: false,
+    })
+}
+
+/// What a VM-mode preparation VM installs for its Linux guest: the same
+/// tools-only configuration, lock and hosts as a native install.
+pub(crate) struct GuestInstall {
+    /// The derived `mise.toml`.
+    pub config: String,
+    /// The project's `[env]` as shell exports, without its `_.source` scripts.
+    pub activation: String,
+    /// Whether `_.source` lines were left out.
+    pub sources_scripts: bool,
+    pub hosts: Vec<String>,
+    /// Lock sidecar directories, relative to the project.
+    pub sidecars: Vec<PathBuf>,
+}
+
+pub(crate) fn guest_install(
+    root: &Path,
+    target: &'static str,
+) -> Result<GuestInstall, ProviderError> {
+    let input = Input::load_inner(root, false, true, target)?;
+    if let Some(min) = &input.min_version
+        && version(QUALIFIED_VERSION)? < version(min)?
+    {
+        return Err(fail(format!(
+            "project requires mise {min}; VM mode installs with {QUALIFIED_VERSION}"
+        )));
+    }
+    for path in &input.files {
+        if !path.is_file() {
+            return Err(fail(format!(
+                "activation input {} is missing",
+                path.display()
+            )));
+        }
+    }
+    // A tool locked by URL for other platforms only has nothing for this one;
+    // one that records no platform is pinned by version on every platform.
+    let lock: toml::Table = toml::from_str(&String::from_utf8_lossy(&input.lock))
+        .map_err(|e| fail(format!("mise.lock: {e}")))?;
+    let locked = input.locked()?;
+    for tool in locked.iter().filter(|l| l.pin == Pin::Version) {
+        let elsewhere = lock["tools"][&tool.tool]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_table)
+            .flat_map(toml::Table::keys)
+            .any(|k| k.starts_with("platforms."));
+        if elsewhere {
+            return Err(fail(format!(
+                "mise.lock: {} has no {target} artifact; run `mise lock --platform {target}`",
+                tool.tool
+            )));
+        }
+    }
+    let (mut hosts, extra) = hosts(&locked);
+    hosts.extend(extra.into_iter().map(|(_, h)| h));
+    let mut activation = input.activation.clone();
+    for line in &input.sourced {
+        activation = activation.replacen(line, "", 1);
+    }
+    Ok(GuestInstall {
+        config: toml::to_string(&BTreeMap::from([("tools", &input.tools)]))
+            .map_err(|e| fail(e.to_string()))?,
+        activation,
+        sources_scripts: !input.sourced.is_empty(),
+        hosts,
+        sidecars: locked
+            .into_iter()
+            .flat_map(|l| l.sidecars)
+            .map(|c| c.path)
+            .collect(),
     })
 }
 

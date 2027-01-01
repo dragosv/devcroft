@@ -246,8 +246,8 @@ fn up_vm_refuses_unprepared_providers_and_darwin_only_locks_by_name() {
         assert!(text.contains(&format!("provider `{provider}`")), "{text}");
         text
     };
-    for provider in ["flox", "mise", "pixi"] {
-        let text = refused(&format!("{provider}vm"), provider, &[]);
+    {
+        let text = refused("floxvm", "flox", &[]);
         assert!(text.contains("not yet supported in VM mode"), "{text}");
         assert!(!text.contains("out of scope"), "{text}");
     }
@@ -2887,6 +2887,152 @@ fn real_libkrun_vm_devbox_refuses_a_lock_it_would_rewrite_e2e() {
     assert!(text.contains("devbox.lock does not pin"), "{text}");
     let lock = fs::read_to_string(proj.join("devbox.lock")).unwrap();
     assert!(!lock.contains("github:NixOS/nixpkgs/nixpkgs-unstable"));
+}
+
+/// `align-vm-runtime-with-native` 4.7, mise: the Linux sample's locked Go is
+/// installed for the guest and builds the project there, offline. Node is added
+/// because, unlike Go, it needs the guest's glibc and libstdc++, and its npm
+/// starts through `/usr/bin/env`.
+#[test]
+fn real_libkrun_vm_mise_sample_builds_and_runs_e2e() {
+    let name = "real_libkrun_vm_mise_sample_builds_and_runs_e2e";
+    let Some((h, proj, up)) = vm_sample_attempt(
+        name,
+        "mise-sample",
+        &["go.mod", "main.go", "mise.lock", "mise.toml"],
+        "",
+        |proj| {
+            let toml = fs::read_to_string(proj.join("mise.toml")).unwrap();
+            fs::write(
+                proj.join("mise.toml"),
+                toml.replacen("[tools]\n", "[tools]\nnode = \"24.0.0\"\n", 1),
+            )
+            .unwrap();
+            let lock = fs::read_to_string(proj.join("mise.lock")).unwrap();
+            fs::write(
+                proj.join("mise.lock"),
+                lock + r#"
+[[tools.node]]
+version = "24.0.0"
+backend = "core:node"
+specifiers = ["24.0.0"]
+
+[tools.node."platforms.linux-arm64"]
+url = "https://nodejs.org/dist/v24.0.0/node-v24.0.0-linux-arm64.tar.gz"
+checksum = "sha256:4104136ddd3d2f167d799f1b21bac72ccf500d80c24be849195f831df6371b83"
+"#,
+            )
+            .unwrap();
+        },
+    ) else {
+        return;
+    };
+    let text = stdout_and_stderr(&up);
+    assert_eq!(up.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains("environment: mise (artifact), store "),
+        "{text}"
+    );
+    let plan = h.run_in(&proj, &["policy", "--render", "--vm"], &[]);
+    let plan = stdout_and_stderr(&plan);
+    assert!(
+        plan.contains("egress[preparation]: dl.google.com (origin: provider:lock)"),
+        "{plan}"
+    );
+    let out = h.run_in(
+        &proj,
+        &[
+            "exec",
+            "--",
+            "sh",
+            "-c",
+            "command -v go && go version && go build -buildvcs=false -o hello . && ./hello && env",
+        ],
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stdout_and_stderr(&out));
+    let out = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.starts_with("/nix/artifacts/mise/data/installs/"),
+        "{out}"
+    );
+    assert!(out.contains("go1.24.0 linux/arm64"), "{out}");
+    let root = fs::canonicalize(&proj).unwrap();
+    for expected in [
+        format!("GOCACHE={}/.cache/go", root.display()),
+        "GOENV=off".to_owned(),
+        "GOTOOLCHAIN=local".to_owned(),
+    ] {
+        assert!(out.lines().any(|l| l == expected), "{expected}: {out}");
+    }
+    assert!(!out.contains("MISE_"), "{out}");
+    let node = h.run_in(
+        &proj,
+        &[
+            "exec",
+            "--",
+            "sh",
+            "-c",
+            "node -p 'process.version + process.arch' && npm --version",
+        ],
+        &[],
+    );
+    assert_eq!(node.status.code(), Some(0), "{}", stdout_and_stderr(&node));
+    let node = String::from_utf8_lossy(&node.stdout).into_owned();
+    assert!(node.starts_with("v24.0.0arm64\n"), "{node}");
+}
+
+/// 4.7, pixi: the sample's locked Python and numpy, ordinary glibc binaries,
+/// run in the guest, and `[activation] env` arrives without its script.
+#[test]
+fn real_libkrun_vm_pixi_sample_runs_python_and_numpy_e2e() {
+    let name = "real_libkrun_vm_pixi_sample_runs_python_and_numpy_e2e";
+    let Some((h, proj, up)) = vm_sample_attempt(
+        name,
+        "pixi-sample",
+        &["check.py", "pixi.lock", "pixi.toml", "scripts/activate.sh"],
+        "",
+        |_| {},
+    ) else {
+        return;
+    };
+    let text = stdout_and_stderr(&up);
+    assert_eq!(up.status.code(), Some(0), "{text}");
+    assert!(
+        text.contains("environment: pixi (artifact), store "),
+        "{text}"
+    );
+    assert!(text.contains("the `[activation] scripts`"), "{text}");
+    assert!(!proj.join(".pixi").exists());
+    let out = h.run_in(
+        &proj,
+        &[
+            "exec",
+            "--",
+            "sh",
+            "-c",
+            "command -v python && python -c 'import numpy, ssl, sqlite3; print(numpy.arange(4).sum())' && env",
+        ],
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stdout_and_stderr(&out));
+    let out = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        out.starts_with("/nix/artifacts/pixi/.pixi/envs/default/bin/python\n6\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("SAMPLE_GREETING=hello from [activation].env"),
+        "{out}"
+    );
+    let root = fs::canonicalize(&proj).unwrap();
+    assert!(
+        out.contains(&format!("PIXI_PROJECT_ROOT={}\n", root.display())),
+        "{out}"
+    );
+    for absent in ["/bin/.", "PIXI_EXE", "DEVCROFT_SRC"] {
+        assert!(!out.contains(absent), "{absent}: {out}");
+    }
 }
 
 /// Brings up a sample that must start.
