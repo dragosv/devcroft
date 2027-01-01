@@ -438,14 +438,28 @@ fn encode_environment(from: &str, to: &str, drop: &[&str]) -> String {
     )
 }
 
+/// Whether VM mode can resolve this project's environment, checked before
+/// anything starts: the provider is one a preparation VM runs, and its lock
+/// covers the guest (`align-vm-runtime-with-native` 4.4). The bundle's own
+/// toolchain is never a substitute for the project's.
+pub(super) fn check_provider(
+    provider: &str,
+    project_root: &Path,
+    target: super::contract::GuestTarget,
+) -> Result<(), VmCliError> {
+    use super::preparation::PreparationError;
+    let checked = if provider == "swift" {
+        Err(PreparationError::DarwinOnlyProvider(provider.to_owned()))
+    } else if PreparedProvider::from_name(provider).is_none() {
+        Err(PreparationError::UnsupportedProvider(provider.to_owned()))
+    } else {
+        super::preparation::requalify_provider_for_linux(provider, project_root, target).map(|_| ())
+    };
+    checked.map_err(|e| layered(e.layer(), e.to_string()))
+}
+
 /// Prepare (or reuse) the project's store for the current recipe.
 pub fn prepare_nix_store(p: &NixPreparation<'_>) -> Result<PreparedStore, VmCliError> {
-    super::preparation::requalify_provider_for_linux(
-        p.provider.name(),
-        p.project_root,
-        super::contract::GuestTarget::LinuxArm64,
-    )
-    .map_err(|e| layered(e.layer(), e.to_string()))?;
     let recipe = recipe(p)?;
     let disk = p
         .controller_dir
@@ -695,6 +709,14 @@ fn drive(
         }
     };
     if exit.code != Some(0) {
+        if p.provider == PreparedProvider::Nix
+            && String::from_utf8_lossy(&stderr).contains("does not provide attribute")
+        {
+            return Err(layered(
+                ErrorLayer::Provider,
+                "flake.nix has no `devShells.aarch64-linux.default`, which VM mode's Linux guest needs; add `aarch64-linux` to its systems",
+            ));
+        }
         return Err(layered(
             ErrorLayer::Provider,
             format!(

@@ -1160,6 +1160,21 @@ pub(crate) fn terminate_owned_helper_group(id: &HostProcessIdentity, grace: Dura
     }
 }
 
+/// Whether a test that is about the VM itself runs an unprepared provider on
+/// the bundle's toolchain. A default build has no such path.
+fn uses_bundle_toolchain(provider: &str) -> bool {
+    #[cfg(feature = "test-support")]
+    {
+        super::prepare_vm::PreparedProvider::from_name(provider).is_none()
+            && std::env::var_os("DEVCROFT_TEST_VM_BUNDLE_TOOLCHAIN").is_some_and(|v| v == "1")
+    }
+    #[cfg(not(feature = "test-support"))]
+    {
+        let _ = provider;
+        false
+    }
+}
+
 /// Brings up or cold-restarts an opt-in VM sandbox on a qualified host.
 pub fn up_vm_instance(
     sandbox_name: &str,
@@ -1269,6 +1284,10 @@ pub fn up_vm_instance(
             ));
         }
     };
+
+    if !uses_bundle_toolchain(provider) {
+        super::prepare_vm::check_provider(provider, project_root, guest_target)?;
+    }
 
     let _lock = acquire_lifecycle_lock(&state_paths.lifecycle_lock)
         .map_err(|e| VmCliError::StateIo(format!("acquiring lifecycle lock: {e}")))?;

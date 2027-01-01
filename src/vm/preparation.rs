@@ -112,12 +112,12 @@ impl fmt::Display for PreparationError {
         match self {
             PreparationError::DarwinOnlyProvider(p) => write!(
                 f,
-                "provider `{p}` targets macOS/Darwin and cannot be prepared in a Linux guest"
+                "provider `{p}` is out of scope for VM mode: it targets macOS, and the guest is Linux"
             ),
             PreparationError::UnsupportedProvider(p) => {
                 write!(
                     f,
-                    "provider `{p}` is not supported for Linux VM preparation"
+                    "provider `{p}` is not yet supported in VM mode (`nix`, `devbox` and `devenv` are); `devcroft up` without `--vm` runs it natively"
                 )
             }
             PreparationError::UnlockedDefinition {

@@ -23,16 +23,16 @@
 
 ### 1. Install a local trusted VM bundle once
 
-`install-local` copies the helper binary (preserving macOS Mach-O signatures), kernel, initramfs, base runtime image, and optional paired `--workload` + `--data-seed` disks into `~/.local/share/devcroft/vm-artifacts/` with verified SHA-256 digests:
+`install-local` copies the helper binary (preserving macOS Mach-O signatures), kernel, initramfs, base runtime image, and the preparation image and empty store that a project's environment is prepared with, into `~/.local/share/devcroft/vm-artifacts/` with verified SHA-256 digests:
 
 ```sh
 devcroft runtime install-local \
   --helper experiments/microvm/libkrun/target/debug/devcroft-krun-spike \
-  --kernel experiments/microvm/artifacts/kernel-landlock/Image \
-  --initramfs experiments/microvm/artifacts/stage-b-nix-egress/initramfs.cpio \
-  --runtime experiments/microvm/artifacts/stage-b-nix-egress/runtime.img \
-  --workload experiments/microvm/artifacts/agents/toolchain.img \
-  --data-seed experiments/microvm/artifacts/agents/data.seed.img \
+  --kernel experiments/microvm/artifacts/kernel-virtiofs/Image \
+  --initramfs experiments/microvm/artifacts/stage-b-store/initramfs.cpio \
+  --runtime experiments/microvm/artifacts/stage-b-store/runtime.img \
+  --prep-image experiments/microvm/artifacts/prep/prep.img \
+  --store-seed experiments/microvm/artifacts/prep/store.seed.img \
   --version local-agents-1
 ```
 
@@ -52,7 +52,7 @@ In `devcroft.toml`:
 name = "my-agent"
 
 [env]
-provider = "flox"
+provider = "nix"   # or "devbox", "devenv"
 
 [network]
 default = "deny"
@@ -124,6 +124,7 @@ devcroft rm --yes
 - **Opt-in only**: `devcroft up` continues to use the native `process` tier by default; VM mode requires `--vm` (or `--runtime vm`).
 - **Platform qualification**: only `macos-arm64` (`macOS 14+` with `libkrun` 2.0) is currently qualified; Linux ARM64/x86_64 and macOS x86_64 fail closed until native qualification completes.
 - **Prepared providers**: `nix`, `devbox` and `devenv` environments are resolved for `aarch64-linux` in a preparation VM. VM mode doesn't run devbox's `shell.init_hook`, devenv's `enterShell` or either one's services yet; `up --vm` says so in one warning.
+- **Refused providers**: `up --vm` refuses `flox`, `mise` and `pixi` as not yet supported, and a lock or flake without `aarch64-linux`, before the project's VM starts. It never substitutes the bundle's own tools.
 - **Reused environments**: a prepared environment is reused until the provider's definition and lock files change, or any `.nix` file in a `nix` or `devenv` project. A definition that reads another kind of file, such as `rust-toolchain.toml`, isn't prepared again when only that file changes.
 - **Darwin-only providers**: `provider = "swift"` refuses VM execution rather than silently falling back to native.
 - **Open items before default migration (`add-vm-project-runtime` Task 4.5)**: in-VM preparation execution, host sleep/suspend qualification, native Linux qualification, and cross-spec reconciliation remain open.

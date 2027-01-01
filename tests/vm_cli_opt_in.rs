@@ -69,6 +69,7 @@ impl TempHarness {
             .current_dir(cwd)
             .env("HOME", &self.home)
             .env("XDG_CONFIG_HOME", &self.xdg_config)
+            .env("DEVCROFT_TEST_VM_BUNDLE_TOOLCHAIN", "1")
             .env_remove("DEVCROFT_VM_MANIFEST")
             .env_remove("DEVCROFT_VM_ROLLBACK");
         for (k, v) in extra_env {
@@ -86,6 +87,7 @@ impl TempHarness {
             .current_dir(cwd)
             .env("HOME", &self.home)
             .env("XDG_CONFIG_HOME", &self.xdg_config)
+            .env("DEVCROFT_TEST_VM_BUNDLE_TOOLCHAIN", "1")
             .env_remove("DEVCROFT_VM_MANIFEST")
             .env_remove("DEVCROFT_VM_ROLLBACK")
             .stdin(Stdio::piped())
@@ -220,6 +222,49 @@ fn runtime_grants_cli_roundtrip() {
     let ls_out = String::from_utf8_lossy(&ls.stdout);
     assert!(ls_out.contains("runtime=native"), "{ls_out}");
     assert!(ls_out.contains("trusted_editor=yes"), "{ls_out}");
+}
+
+/// `align-vm-runtime-with-native` 4.4: a provider VM mode can't prepare, or a
+/// lock without the guest's system, is refused by name before anything starts.
+#[test]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn up_vm_refuses_unprepared_providers_and_darwin_only_locks_by_name() {
+    let h = TempHarness::new("provider-refusals");
+    let refused = |name: &str, provider: &str, files: &[(&str, &str)]| {
+        let proj = h.root.join(name);
+        write_project_manifest(&proj, name, provider);
+        for (file, text) in files {
+            fs::write(proj.join(file), text).unwrap();
+        }
+        let out = h.run_in(
+            &proj,
+            &["up", "--vm"],
+            &[("DEVCROFT_TEST_VM_BUNDLE_TOOLCHAIN", "0")],
+        );
+        let text = stdout_and_stderr(&out);
+        assert_eq!(out.status.code(), Some(3), "{provider}: {text}");
+        assert!(text.contains(&format!("provider `{provider}`")), "{text}");
+        text
+    };
+    for provider in ["flox", "mise", "pixi"] {
+        let text = refused(&format!("{provider}vm"), provider, &[]);
+        assert!(text.contains("not yet supported in VM mode"), "{text}");
+        assert!(!text.contains("out of scope"), "{text}");
+    }
+    let text = refused(
+        "darwinlock",
+        "devbox",
+        &[
+            ("devbox.json", r#"{"packages": ["jq@latest"]}"#),
+            (
+                "devbox.lock",
+                r#"{"packages": {"jq@latest": {"systems": {"aarch64-darwin": {}}}}}"#,
+            ),
+        ],
+    );
+    assert!(text.contains("aarch64-linux"), "{text}");
+    let text = refused("nolock", "nix", &[("flake.nix", "{ }")]);
+    assert!(text.contains("flake.lock"), "{text}");
 }
 
 #[test]
@@ -2942,4 +2987,31 @@ fn vm_build_and_run_citytime(h: &TempHarness, proj: &Path, arg: &str) -> String 
     let elf = fs::read(proj.join("target/debug/citytime")).unwrap();
     assert_eq!(&elf[..4], b"\x7fELF");
     out
+}
+
+/// A flake that has no dev shell for the guest is refused by naming it. It has
+/// no inputs, so the preparation downloads nothing.
+#[test]
+fn real_libkrun_vm_names_a_flake_without_a_linux_dev_shell_e2e() {
+    let name = "real_libkrun_vm_names_a_flake_without_a_linux_dev_shell_e2e";
+    let Some((_h, _proj, up)) = vm_sample_attempt(name, "nix-flake-sample", &[], "", |proj| {
+        fs::write(
+            proj.join("flake.nix"),
+            "{ outputs = { self }: { devShells.aarch64-darwin.default = null; }; }\n",
+        )
+        .unwrap();
+        fs::write(
+            proj.join("flake.lock"),
+            r#"{"nodes": {"root": {}}, "root": "root", "version": 7}"#,
+        )
+        .unwrap();
+    }) else {
+        return;
+    };
+    let text = stdout_and_stderr(&up);
+    assert_eq!(up.status.code(), Some(3), "{text}");
+    assert!(
+        text.contains("flake.nix has no `devShells.aarch64-linux.default`"),
+        "{text}"
+    );
 }
