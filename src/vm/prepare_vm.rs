@@ -99,6 +99,36 @@ fn prep_instance_dir(controller_dir: &Path) -> Result<PathBuf, VmCliError> {
     )))
 }
 
+/// Removes a directory this user owns, and nothing else: the fallback path is
+/// under the shared `/tmp`. A symlink there is left alone.
+fn remove_owned_dir(dir: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    if let Ok(meta) = fs::symlink_metadata(dir)
+        && meta.is_dir()
+        && meta.uid() == unsafe { libc::geteuid() }
+    {
+        let _ = fs::remove_dir_all(dir);
+    }
+}
+
+/// Removes what an interrupted preparation left behind. A finished one, failed
+/// or not, removes its own directory.
+pub(super) fn remove_preparation_leftovers(controller_dir: &Path) {
+    if let Ok(dir) = prep_instance_dir(controller_dir) {
+        remove_owned_dir(&dir);
+    }
+}
+
+/// The preparation VM's sockets and disks, removed on every return: what is
+/// kept is published in the controller directory.
+struct PreparationScratch(PathBuf);
+
+impl Drop for PreparationScratch {
+    fn drop(&mut self) {
+        remove_owned_dir(&self.0);
+    }
+}
+
 /// The guest script: install the pinned Nix into the empty store, then print
 /// the dev shell's environment as JSON, the command native `up` runs.
 fn preparation_script(project_root: &Path) -> String {
@@ -168,6 +198,7 @@ pub fn prepare_nix_store(p: &NixPreparation<'_>) -> Result<PreparedStore, VmCliE
     }
     let endpoints = prepare_instance_layout(p.controller_dir, &inst)
         .map_err(|e| layered(e.layer(), e.to_string()))?;
+    let _scratch = PreparationScratch(endpoints.instance_dir.clone());
     let state = endpoints.instance_dir.join("state.img");
     let _ = fs::remove_file(&state);
     create_zeroed_private_disk(&state, 1024 * 1024)?;
@@ -204,13 +235,7 @@ pub fn prepare_nix_store(p: &NixPreparation<'_>) -> Result<PreparedStore, VmCliE
     let result = run_preparation(p, &endpoints, &state, &work, &proxy_socket);
     terminate_owned_helper_group(&proxy, Duration::from_secs(1));
     cleanup_stale_sockets(&endpoints.instance_dir);
-    let raw = match result {
-        Ok(raw) => raw,
-        Err(e) => {
-            let _ = fs::remove_file(&work);
-            return Err(e);
-        }
-    };
+    let raw = result?;
     let env = crate::provider::nix::exported_dev_env(&raw)
         .map_err(|e| layered(ErrorLayer::Provider, e.to_string()))?;
     // Publish: the store becomes this project's read-only artifact for this
@@ -395,7 +420,7 @@ fn drive(
 
 /// Variables native `up` sets for itself rather than taking from the dev
 /// shell: the sandbox's own HOME and scratch, and builder bookkeeping.
-const NATIVE_OWNED: [&str; 9] = [
+const NATIVE_OWNED: [&str; 13] = [
     "HOME",
     "TMPDIR",
     "TMP",
@@ -405,6 +430,13 @@ const NATIVE_OWNED: [&str; 9] = [
     "OLDPWD",
     "SHLVL",
     "NIX_BUILD_TOP",
+    // The build sandbox's, dropped by `nix develop` too. With
+    // NIX_ENFORCE_PURITY left set, nixpkgs' compiler wrappers fail for want
+    // of NIX_BUILD_TOP, and would refuse libraries in the project.
+    "NIX_ENFORCE_PURITY",
+    "NIX_LOG_FD",
+    "TERM",
+    "TZ",
 ];
 
 /// The provider environment a VM session receives.
@@ -423,6 +455,11 @@ mod tests {
     fn sessions_keep_their_own_home_and_scratch() {
         let env = BTreeMap::from([
             ("PATH".to_owned(), "/nix/store/x-gcc/bin".to_owned()),
+            (
+                "NIX_BUILD_TOP".to_owned(),
+                "/nix/var/nix/builds/x".to_owned(),
+            ),
+            ("NIX_ENFORCE_PURITY".to_owned(), "1".to_owned()),
             ("HOME".to_owned(), "/homeless-shelter".to_owned()),
             ("TMPDIR".to_owned(), "/build".to_owned()),
             ("CC".to_owned(), "gcc".to_owned()),
@@ -435,6 +472,27 @@ mod tests {
         assert_eq!(session.get("CC").map(String::as_str), Some("gcc"));
         assert!(!session.contains_key("HOME"));
         assert!(!session.contains_key("TMPDIR"));
+        // Both or neither: a purity check without its build directory fails.
+        assert!(!session.contains_key("NIX_BUILD_TOP"));
+        assert!(!session.contains_key("NIX_ENFORCE_PURITY"));
+    }
+
+    #[test]
+    fn preparation_scratch_is_removed_but_a_planted_symlink_target_is_not() {
+        let base = std::env::temp_dir().join(format!("dc-vm-scratch-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let (scratch, victim) = (base.join("scratch"), base.join("victim"));
+        for dir in [&scratch, &victim] {
+            fs::create_dir_all(dir).unwrap();
+            fs::write(dir.join("store.img"), b"x").unwrap();
+        }
+        drop(PreparationScratch(scratch.clone()));
+        assert!(!scratch.exists());
+
+        std::os::unix::fs::symlink(&victim, &scratch).unwrap();
+        remove_owned_dir(&scratch);
+        assert!(victim.join("store.img").exists());
+        let _ = fs::remove_dir_all(&base);
     }
 
     #[test]

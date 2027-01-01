@@ -2658,3 +2658,88 @@ fn real_libkrun_vm_protects_manifest_and_untrusted_git_state_e2e() {
     assert_eq!(allowed("printf %s \"${MY_TOKEN-unset}\""), "unset");
     denied("echo x >> .git/config");
 }
+
+/// `align-vm-runtime-with-native` 4.5: the committed files of
+/// `samples/nix-flake-sample` come up in a VM and its crate builds there with
+/// the flake's own toolchain. The one addition is the crates.io grant, because
+/// neither mode runs the flake's `shellHook`, which would fetch at `up`.
+#[test]
+fn real_libkrun_vm_nix_flake_sample_builds_and_runs_e2e() {
+    let name = "real_libkrun_vm_nix_flake_sample_builds_and_runs_e2e";
+    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let m = repo_root.join("experiments/microvm");
+    let artifacts = [
+        ("--helper", "libkrun/target/debug/devcroft-krun-spike"),
+        ("--kernel", "artifacts/kernel-virtiofs/Image"),
+        ("--initramfs", "artifacts/stage-b-store/initramfs.cpio"),
+        ("--runtime", "artifacts/stage-b-store/runtime.img"),
+        ("--prep-image", "artifacts/prep/prep.img"),
+        ("--store-seed", "artifacts/prep/store.seed.img"),
+    ]
+    .map(|(flag, rel)| (flag, m.join(rel).to_str().unwrap().to_owned()));
+    if !artifacts.iter().all(|(_, p)| Path::new(p).is_file()) {
+        eprintln!("skipping {name}: artifacts absent");
+        return;
+    }
+    if std::env::var_os("DEVCROFT_E2E_NETWORK").is_none() {
+        eprintln!(
+            "skipping {name}: set DEVCROFT_E2E_NETWORK=1 (downloads from cache.nixos.org and crates.io)"
+        );
+        return;
+    }
+    let mut h = TempHarness::new("nix-sample");
+    h.sandbox_to_cleanup = Some("nix-flake-sample".into());
+    let proj = h.root.join("nix-flake-sample");
+    fs::create_dir_all(proj.join("src")).unwrap();
+    let sample = repo_root.join("samples/nix-flake-sample");
+    for file in [
+        "Cargo.lock",
+        "Cargo.toml",
+        "devcroft.toml",
+        "flake.lock",
+        "flake.nix",
+        "src/main.rs",
+    ] {
+        fs::copy(sample.join(file), proj.join(file)).unwrap();
+    }
+    let manifest = fs::read_to_string(proj.join("devcroft.toml")).unwrap();
+    fs::write(
+        proj.join("devcroft.toml"),
+        format!("{manifest}\n[network]\nallow = [\"index.crates.io\", \"static.crates.io\"]\n"),
+    )
+    .unwrap();
+    h.grant(&proj);
+
+    let mut install = vec!["runtime", "install-local", "--version", "sample-e2e-1"];
+    for (flag, path) in &artifacts {
+        install.extend([*flag, path.as_str()]);
+    }
+    let inst = h.run_in(&proj, &install, &[]);
+    assert_eq!(inst.status.code(), Some(0), "{}", stdout_and_stderr(&inst));
+    let up = h.run_in(&proj, &["up", "--vm"], &[]);
+    assert_eq!(up.status.code(), Some(0), "{}", stdout_and_stderr(&up));
+    eprintln!("{}", String::from_utf8_lossy(&up.stdout));
+
+    let sh = |script: &str| {
+        let out = h.run_in(&proj, &["exec", "--", "sh", "-c", script], &[]);
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "`{script}`: {}",
+            stdout_and_stderr(&out)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    for tool in ["cargo", "rustc", "cc"] {
+        let path = sh(&format!("command -v {tool}"));
+        assert!(path.starts_with("/nix/store/"), "{tool}: {path}");
+    }
+    let started = std::time::Instant::now();
+    sh("cargo build --locked");
+    eprintln!("cargo build: {:.1}s", started.elapsed().as_secs_f64());
+    let help = sh("./target/debug/citytime --help");
+    assert!(help.contains("Usage: citytime"), "{help}");
+    // The binary is a Linux one, on the host through the share.
+    let elf = fs::read(proj.join("target/debug/citytime")).unwrap();
+    assert_eq!(&elf[..4], b"\x7fELF");
+}

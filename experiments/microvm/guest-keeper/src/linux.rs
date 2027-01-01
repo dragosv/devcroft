@@ -275,7 +275,7 @@ fn unescape_mount_path(field: &str) -> std::path::PathBuf {
 
 /// Variables native `up` sets for itself rather than taking from the dev
 /// shell: the sandbox's own HOME and scratch, and builder bookkeeping.
-const NATIVE_OWNED: [&str; 9] = [
+const NATIVE_OWNED: [&str; 13] = [
     "HOME",
     "TMPDIR",
     "TMP",
@@ -285,6 +285,13 @@ const NATIVE_OWNED: [&str; 9] = [
     "OLDPWD",
     "SHLVL",
     "NIX_BUILD_TOP",
+    // The build sandbox's, dropped by `nix develop` too. With
+    // NIX_ENFORCE_PURITY left set, nixpkgs' compiler wrappers fail for want
+    // of NIX_BUILD_TOP, and would refuse libraries in the project.
+    "NIX_ENFORCE_PURITY",
+    "NIX_LOG_FD",
+    "TERM",
+    "TZ",
 ];
 
 /// Adopt the project's environment the preparation VM captured beside its

@@ -89,9 +89,12 @@ devcroft policy --render                  # shows /nix/store with origin provide
 devcroft down
 ```
 
-`devcroft exec -- cargo build` needs no network at all — `cargo fetch`
-already ran host-side, inside the dev shell's `shellHook`, at `up`, before
-the sandbox restriction applied (same two-phase model flox-clap-sample
-uses, same reason: project code doesn't get host network access without
-an explicit `network.allow` entry, and a per-build dependency fetch is
-exactly that).
+`cargo build` downloads this crate's dependencies on its first run, so it
+needs crates.io. devcroft doesn't run a flake's `shellHook`, so the
+`cargo fetch` there only helps a plain `nix develop`. Allow the two hosts in
+`devcroft.toml`, then approve the change with `devcroft trust`:
+
+```toml
+[network]
+allow = ["index.crates.io", "static.crates.io"]
+```

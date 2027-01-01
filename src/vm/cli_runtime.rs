@@ -1997,6 +1997,7 @@ pub fn rm_vm_instance(sandbox_name: &str) -> Result<RemovalReport, VmCliError> {
         down_vm_instance_inner(&instance)?;
     }
 
+    super::prepare_vm::remove_preparation_leftovers(&instance.instance_paths().controller_dir);
     let project = ProjectIdentity::from_root(&instance.meta.project_root)
         .map_err(|e| VmCliError::layered(e.layer(), e.to_string()))?;
     let report = super::lifecycle::remove_owned_instance(
