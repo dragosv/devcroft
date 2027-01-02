@@ -32,7 +32,7 @@ pub(super) fn check_vm_listen(
         return Err(VmCliError::layered(
             ErrorLayer::Config,
             format!(
-                "network.ports: {VM_GUEST_EGRESS_PROXY_PORT} is the VM's own egress proxy port; declare another port, or drop --vm"
+                "network.ports: {VM_GUEST_EGRESS_PROXY_PORT} is the VM's own egress proxy port; declare another port, or use `--runtime process`"
             ),
         ));
     }
@@ -105,7 +105,7 @@ pub(super) fn check_vm_brokers(opts: &VmUpOptions) -> Result<(), VmCliError> {
 }
 
 /// The one compiled authority a VM instance gets, and what the project asked
-/// for that no user grant covers. `up --vm`, `policy --render` and `why` all
+/// for that no user grant covers. `up --runtime vm`, `policy --render` and `why` all
 /// read this, so what is shown is what is enforced.
 #[derive(Debug, Clone)]
 pub struct VmAuthorityPlan {
@@ -121,7 +121,7 @@ impl VmAuthorityPlan {
         &self.compiled.refused_runtime_egress
     }
 
-    /// The refusal `up --vm` prints when anything requested is not granted.
+    /// The refusal `up --runtime vm` prints when anything requested is not granted.
     pub fn refusal(&self) -> Option<String> {
         if self.refused_egress().is_empty() && self.refused_forward.is_empty() {
             return None;
@@ -140,7 +140,7 @@ impl VmAuthorityPlan {
             ));
         }
         Some(format!(
-            "this project requests {} that you have not granted for VM mode; review them with `devcroft policy --render --vm` and accept them with `devcroft runtime grant`",
+            "this project requests {} that you have not granted for VM mode; review them with `devcroft policy --render --runtime vm` and accept them with `devcroft runtime grant`",
             parts.join(" and ")
         ))
     }

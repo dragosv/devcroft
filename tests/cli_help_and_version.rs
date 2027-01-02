@@ -120,6 +120,113 @@ fn no_message_here_points_at_something_the_crate_does_not_ship() {
     }
 }
 
+/// Every option the VM code parses, read from the source so that a new one
+/// can't be left out, is in `--help` and in its command's own usage line; and
+/// each `runtime` subcommand is listed (`align-vm-runtime-with-native` 8.2).
+#[test]
+fn help_lists_every_vm_option_and_subcommand() {
+    let source = include_str!("../src/bin/devcroft.rs");
+    let body = |function: &str| {
+        let start = source
+            .find(&format!("\nfn {function}("))
+            .unwrap_or_else(|| panic!("{function} is gone; name what parses its options now"));
+        let rest = &source[start + 1..];
+        &rest[..rest.find("\n}\n").unwrap()]
+    };
+    let options = |function: &str| -> Vec<&str> {
+        body(function)
+            .split('"')
+            .map(|text| text.trim_end_matches('='))
+            .filter(|t| {
+                t.strip_prefix("--").is_some_and(|name| {
+                    !name.is_empty()
+                        && !name.ends_with('-')
+                        && name.chars().all(|c| c.is_ascii_lowercase() || c == '-')
+                })
+            })
+            .collect()
+    };
+    let (_, help, _) = run(&["--help"]);
+    let mentions = |text: &str, option: &str| {
+        text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+            .any(|word| word == option)
+    };
+
+    let usage = |args: &[&str]| {
+        let (code, _, stderr) = run(args);
+        assert_eq!(code, 2, "{args:?}: {stderr}");
+        stderr
+    };
+    let up = usage(&["up", "--no-such-option"]);
+    let found = options("take_vm_flags");
+    assert!(found.contains(&"--vm-memory"), "{found:?}");
+    for option in found.into_iter().chain(["--runtime"]) {
+        assert!(mentions(&help, option), "`--help` lacks {option}");
+        assert!(mentions(&up, option), "`up` usage lacks {option}: {up}");
+    }
+    let runtime = usage(&["runtime"]);
+    let install = usage(&["runtime", "bundle", "install"]);
+    let export = usage(&["runtime", "export-disk"]);
+    for option in [
+        "cli_runtime",
+        "cli_runtime_grant",
+        "resolve_runtime_project_arg",
+    ]
+    .into_iter()
+    .flat_map(options)
+    {
+        assert!(mentions(&help, option), "`--help` lacks {option}");
+        assert!(
+            [&runtime, &install, &export]
+                .iter()
+                .any(|text| mentions(text, option)),
+            "no `runtime` usage line has {option}"
+        );
+    }
+    for sub in [
+        "status",
+        "grant",
+        "grant list",
+        "grant native",
+        "grant trusted-editor",
+        "bundle install",
+        "export-disk",
+    ] {
+        assert!(help.contains(&format!("  runtime {sub} ")), "{sub}: {help}");
+        assert!(runtime.contains(sub), "{sub}: {runtime}");
+    }
+    // One documented spelling; the other is marked as an alias.
+    assert!(help.contains("--runtime <process|vm>"), "{help}");
+    assert!(help.contains("(alias: --vm)"), "{help}");
+    for args in [
+        &["policy", "--render", "--no-such-option"][..],
+        &["why", "--no-such-option"],
+    ] {
+        assert!(usage(args).contains("--runtime <process|vm>"), "{args:?}");
+    }
+}
+
+/// The runtime is chosen once, by one option, and never dropped in silence.
+#[test]
+fn a_contradictory_or_ignored_runtime_choice_is_refused() {
+    for (args, says) in [
+        (&["up", "--vm", "--runtime", "process"][..], "both"),
+        (&["up", "--runtime=native", "--runtime=vm"], "both"),
+        (&["policy", "--render", "--vm", "--runtime=process"], "both"),
+        (&["why", "--runtime", "firecracker"], "firecracker"),
+        (&["up", "--runtime"], "requires"),
+        (&["up", "--vm-memory", "2048"], "--vm-memory needs"),
+        (
+            &["up", "--runtime=process", "--vm-vcpus=4"],
+            "--vm-vcpus needs",
+        ),
+    ] {
+        let (code, _, stderr) = run(args);
+        assert_eq!(code, 2, "{args:?}: {stderr}");
+        assert!(stderr.contains(says), "{args:?}: {stderr}");
+    }
+}
+
 #[test]
 fn help_distinguishes_host_and_in_sandbox_agent_commands_and_flags() {
     let (code, stdout, _) = run(&["--help"]);

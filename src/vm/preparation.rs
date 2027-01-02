@@ -117,7 +117,7 @@ impl fmt::Display for PreparationError {
             PreparationError::UnsupportedProvider(p) => {
                 write!(
                     f,
-                    "provider `{p}` is not yet supported in VM mode (`nix`, `flox`, `devbox`, `devenv`, `mise` and `pixi` are); `devcroft up` without `--vm` runs it natively"
+                    "provider `{p}` is not yet supported in VM mode (`nix`, `flox`, `devbox`, `devenv`, `mise` and `pixi` are); `devcroft up` without `--runtime vm` runs it natively"
                 )
             }
             PreparationError::UnlockedDefinition {

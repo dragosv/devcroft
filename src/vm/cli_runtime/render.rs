@@ -67,7 +67,7 @@ pub fn write_vm_ssh_config_section(
 }
 
 /// Renders the VM runtime authority, egress routes, and credential brokering
-/// plan for `devcroft policy --render --vm` without exposing any secret values.
+/// plan for `devcroft policy --render --runtime vm` without exposing any secret values.
 #[allow(clippy::too_many_arguments)]
 pub fn render_vm_policy_plan(
     sandbox_name: &str,

@@ -171,7 +171,7 @@ fn runtime_grants_cli_roundtrip() {
         "{st_out}"
     );
 
-    let ls_empty = h.run_in(&proj, &["runtime", "list"], &[]);
+    let ls_empty = h.run_in(&proj, &["runtime", "grant", "list"], &[]);
     assert_eq!(ls_empty.status.code(), Some(0));
     assert!(String::from_utf8_lossy(&ls_empty.stdout).contains("no runtime grants"));
 
@@ -179,7 +179,8 @@ fn runtime_grants_cli_roundtrip() {
         &proj,
         &[
             "runtime",
-            "grant-trusted-editor",
+            "grant",
+            "trusted-editor",
             "--project",
             proj.to_str().unwrap(),
         ],
@@ -209,7 +210,8 @@ fn runtime_grants_cli_roundtrip() {
         &proj,
         &[
             "runtime",
-            "grant-native",
+            "grant",
+            "native",
             "--project",
             proj.to_str().unwrap(),
         ],
@@ -217,7 +219,7 @@ fn runtime_grants_cli_roundtrip() {
     );
     assert_eq!(grant_native.status.code(), Some(0));
 
-    let ls = h.run_in(&proj, &["runtime", "list"], &[]);
+    let ls = h.run_in(&proj, &["runtime", "grant", "list"], &[]);
     assert_eq!(ls.status.code(), Some(0));
     let ls_out = String::from_utf8_lossy(&ls.stdout);
     assert!(ls_out.contains("runtime=native"), "{ls_out}");
@@ -508,7 +510,7 @@ fn vm_ssh_config_gates_on_trusted_editor_grant_and_preserves_native_default() {
     assert_eq!(old_up.status.code(), Some(2), "{old_err}");
     assert!(old_err.contains("private workspace disk"), "{old_err}");
     assert!(old_err.contains("runtime export-disk eddemo"), "{old_err}");
-    assert!(old_err.contains("up --vm --recreate"), "{old_err}");
+    assert!(old_err.contains("up --runtime vm --recreate"), "{old_err}");
 
     // Without trusted-editor grant: stdout is empty, stderr explains guest-served + grant hint.
     let omitted = h.run_in(&proj, &["ssh-config", "eddemo"], &[]);
@@ -517,7 +519,7 @@ fn vm_ssh_config_gates_on_trusted_editor_grant_and_preserves_native_default() {
     let omitted_err = String::from_utf8_lossy(&omitted.stderr);
     assert!(omitted_err.contains("guest-served"), "{omitted_err}");
     assert!(
-        omitted_err.contains("grant-trusted-editor"),
+        omitted_err.contains("grant trusted-editor"),
         "{omitted_err}"
     );
 
@@ -529,7 +531,8 @@ fn vm_ssh_config_gates_on_trusted_editor_grant_and_preserves_native_default() {
         &proj,
         &[
             "runtime",
-            "grant-trusted-editor",
+            "grant",
+            "trusted-editor",
             "--project",
             proj.to_str().unwrap(),
         ],
@@ -1249,7 +1252,8 @@ fn real_libkrun_vm_install_local_sync_and_ssh_e2e() {
         &proj,
         &[
             "runtime",
-            "install-local",
+            "bundle",
+            "install",
             "--helper",
             helper_src.to_str().unwrap(),
             "--kernel",
@@ -1266,7 +1270,7 @@ fn real_libkrun_vm_install_local_sync_and_ssh_e2e() {
     assert_eq!(
         inst.status.code(),
         Some(0),
-        "install-local failed\nstdout: {}\nstderr: {}",
+        "bundle install failed\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&inst.stdout),
         String::from_utf8_lossy(&inst.stderr)
     );
@@ -1514,7 +1518,8 @@ fn real_libkrun_vm_workload_toolchain_and_persistent_workspace_e2e() {
         &proj,
         &[
             "runtime",
-            "install-local",
+            "bundle",
+            "install",
             "--helper",
             helper_src.to_str().unwrap(),
             "--kernel",
@@ -1535,7 +1540,7 @@ fn real_libkrun_vm_workload_toolchain_and_persistent_workspace_e2e() {
     assert_eq!(
         inst.status.code(),
         Some(0),
-        "install-local +workload failed\nstdout: {}\nstderr: {}",
+        "bundle install +workload failed\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&inst.stdout),
         String::from_utf8_lossy(&inst.stderr)
     );
@@ -1687,7 +1692,8 @@ fn real_libkrun_vm_coding_agents_tls_and_broker_e2e() {
         &proj,
         &[
             "runtime",
-            "install-local",
+            "bundle",
+            "install",
             "--helper",
             helper_src.to_str().unwrap(),
             "--kernel",
@@ -1708,7 +1714,7 @@ fn real_libkrun_vm_coding_agents_tls_and_broker_e2e() {
     assert_eq!(
         inst.status.code(),
         Some(0),
-        "install-local agents failed\nstdout: {}\nstderr: {}",
+        "bundle install agents failed\nstdout: {}\nstderr: {}",
         String::from_utf8_lossy(&inst.stdout),
         String::from_utf8_lossy(&inst.stderr)
     );
@@ -2679,7 +2685,8 @@ fn real_libkrun_vm_nix_environment_comes_from_the_project_flake_e2e() {
         &proj,
         &[
             "runtime",
-            "install-local",
+            "bundle",
+            "install",
             "--helper",
             helper.to_str().unwrap(),
             "--kernel",
@@ -2898,7 +2905,8 @@ fn real_libkrun_vm_base_runtime_matches_native_for_the_same_project_e2e() {
         &proj,
         &[
             "runtime",
-            "install-local",
+            "bundle",
+            "install",
             "--helper",
             helper.to_str().unwrap(),
             "--kernel",
@@ -3790,7 +3798,7 @@ fn vm_sample_attempt(
     edit(&proj);
     h.grant(&proj);
 
-    let mut install = vec!["runtime", "install-local", "--version", "sample-e2e-1"];
+    let mut install = vec!["runtime", "bundle", "install", "--version", "sample-e2e-1"];
     for (flag, path) in &artifacts {
         install.extend([*flag, path.as_str()]);
     }

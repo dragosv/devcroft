@@ -75,7 +75,7 @@ pub fn ssh_config_for_vm_instance(
                 "use guest-served browser editor over local loopback forward (`devcroft ssh {sandbox_name} -N -L 127.0.0.1:<local>:127.0.0.1:<guest>`)"
             ),
             grant_hint: format!(
-                "devcroft runtime grant-trusted-editor --project {}",
+                "devcroft runtime grant trusted-editor --project {}",
                 project.as_path().display()
             ),
         };
@@ -170,7 +170,7 @@ mod tests {
             } => {
                 assert!(reason.contains("demo"));
                 assert!(guest_served_editor_hint.contains("guest-served"));
-                assert!(grant_hint.contains("grant-trusted-editor"));
+                assert!(grant_hint.contains("grant trusted-editor"));
             }
             VmSshConfigOutcome::Emitted(_) => {
                 panic!("untrusted project must omit ssh-config block")

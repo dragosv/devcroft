@@ -1,4 +1,4 @@
-//! Host-side opt-in VM CLI orchestration (`up --vm`, `down`, `rm`, `status`,
+//! Host-side opt-in VM CLI orchestration (`up --runtime vm`, `down`, `rm`, `status`,
 //! `logs`, `ps`, `exec`, `shell`, `proxy`, `ssh-config`, and `runtime` grants).
 //!
 //! Coordinates the Phase 1–4 `crate::vm` primitives against the real `devcroft`

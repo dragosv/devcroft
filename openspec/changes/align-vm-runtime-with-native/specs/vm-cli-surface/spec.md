@@ -8,15 +8,17 @@ flags as well as top-level commands.
 
 #### Scenario: A flag missing from help
 
-- **WHEN** a VM flag such as `--sync` or `--vm-memory` is accepted by the parser
+- **WHEN** a VM flag such as `--vm-memory` is accepted by the parser
 - **THEN** it appears in `USAGE` and in `up`'s usage line, or the help test fails
 
 ### Requirement: One spelling for one choice
 
 The runtime choice SHALL have one documented spelling. Accepted aliases SHALL be
 listed as aliases. The name of the native path SHALL match the term the
-documentation uses for it. Grants, bundle installation, workspace transfer and
-disk export SHALL each be grouped under a command whose name says what it does.
+documentation uses for it. Grants, bundle installation and disk export SHALL each
+be grouped under a command whose name says what it does.
+
+An option that only one runtime reads SHALL be refused for the other, not dropped.
 
 #### Scenario: Choosing a runtime
 

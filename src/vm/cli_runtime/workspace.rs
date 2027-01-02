@@ -70,7 +70,7 @@ pub fn vm_protections(
 }
 
 /// The protections of an existing instance as it recorded them, else those
-/// `up --vm` would apply.
+/// `up --runtime vm` would apply.
 pub fn expected_protections(
     sandbox_name: &str,
     project_root: &Path,
@@ -103,7 +103,7 @@ pub fn map_guest_cwd(meta: &VmCliMetadata, host_cwd: &Path) -> String {
 
 /// The host directories a VM instance of this project shares, without
 /// creating anything: the recorded set for an existing instance, else the
-/// paths `up --vm` would share.
+/// paths `up --runtime vm` would share.
 pub fn expected_share_paths(sandbox_name: &str, project_root: &Path) -> Vec<HelperShare> {
     if let Ok(Some(inst)) = load_vm_instance(sandbox_name)
         && !inst.meta.shares.is_empty()

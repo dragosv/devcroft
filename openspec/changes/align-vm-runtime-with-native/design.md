@@ -167,8 +167,8 @@ construction.
 `--runtime <process|vm>` is the documented flag, using the docs' term for the
 native path. `--vm` stays as a listed alias. `native` is accepted as an alias of
 `process` during the opt-in period. Commands regroup by purpose: `runtime grant
-…` for grants, `runtime bundle install` for artifacts, `workspace push|pull` for
-transfer, `runtime export-disk` for export. The help test checks subcommands and
+…` for grants, `runtime bundle install` for artifacts, `runtime
+export-disk` for export. There is no transfer command: D6 shares the project live. The help test checks subcommands and
 flags.
 
 ## Risks / Trade-offs

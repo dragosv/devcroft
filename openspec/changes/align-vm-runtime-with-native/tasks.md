@@ -58,8 +58,8 @@
 
 ## 8. CLI surface and docs
 
-- [ ] 8.1 Settle the spelling (`--runtime <process|vm>`, `--vm` alias) and regroup `runtime` subcommands by purpose. Review finding 11.
-- [ ] 8.2 List every VM command and flag in `USAGE` and command usage lines; extend `tests/cli_help_and_version.rs` to subcommands and flags. Review finding 10.
+- [x] 8.1 Settle the spelling (`--runtime <process|vm>`, `--vm` alias) and regroup `runtime` subcommands by purpose. Review finding 11. Done 2027-01-02: one parser for `up`, `policy` and `why`; `runtime grant [list|native|trusted-editor]` and `runtime bundle install` replace `list`, `grant-native`, `grant-trusted-editor` and `install-local`; `grant list` shows VM access too. A `--vm-*` option without `--runtime vm` is refused instead of ignored.
+- [x] 8.2 List every VM command and flag in `USAGE` and command usage lines; extend `tests/cli_help_and_version.rs` to subcommands and flags. Review finding 10. Done 2027-01-02: the test reads the options from the parsers' source, so a new one can't be left out.
 - [ ] 8.3 Make missing-bundle and unqualified-host errors name the next command; add VM checks to `doctor`.
 - [ ] 8.4 Show provider, lock identity, shell provenance and workspace state in `status` for VM instances. Review finding 12.
 - [ ] 8.5 Describe VM mode, its differences from native and `DEVCROFT_VM_ROLLBACK` in README, `docs/known-gaps.md`, `docs/threat-model.md`, `docs/base-runtime.md` and `AGENTS.md`. Review finding 12.

@@ -527,7 +527,7 @@ pub fn up_vm_instance(
         return Err(VmCliError::layered(
             ErrorLayer::Config,
             format!(
-                "VM sandbox '{sandbox_name}' was created before VM mode shared the project into the guest, and its files are on a private workspace disk; run `devcroft runtime export-disk {sandbox_name} --out <path>` for anything left on it, then `devcroft up --vm --recreate`"
+                "VM sandbox '{sandbox_name}' was created before VM mode shared the project into the guest, and its files are on a private workspace disk; run `devcroft runtime export-disk {sandbox_name} --out <path>` for anything left on it, then `devcroft up --runtime vm --recreate`"
             ),
         ));
     }
@@ -681,7 +681,7 @@ pub fn up_vm_instance(
             return Err(VmCliError::layered(
                 ErrorLayer::Provider,
                 format!(
-                    "this VM bundle has no store seed, so a {provider} environment cannot be prepared; install one with `devcroft runtime install-local --prep-image <path> --store-seed <path>`"
+                    "this VM bundle has no store seed, so a {provider} environment cannot be prepared; install one with `devcroft runtime bundle install --prep-image <path> --store-seed <path>`"
                 ),
             ));
         };

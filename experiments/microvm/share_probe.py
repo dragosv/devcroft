@@ -89,7 +89,7 @@ def main():
               "reps": args.reps, "cases": {}}
     cases = report["cases"]
     try:
-        cli.run(proj, "runtime", "install-local", "--helper", str(inputs["helper"]),
+        cli.run(proj, "runtime", "bundle", "install", "--helper", str(inputs["helper"]),
                 "--kernel", str(inputs["kernel"]), "--initramfs", str(inputs["initramfs"]),
                 "--runtime", str(inputs["runtime"]), "--workload", str(inputs["workload"]),
                 "--version", "share-probe-1")

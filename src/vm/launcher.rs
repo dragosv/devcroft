@@ -497,7 +497,7 @@ impl Drop for HelperProcess {
 /// redirected directly to an owner-only (`0600`) log file, strict umask `0077`,
 /// dedicated process group, and all ambient file descriptors `>= 3` closed
 /// before `exec`. Dropping the spawned `Child` handle leaves the helper running
-/// across short-lived CLI commands such as `devcroft up --vm`.
+/// across short-lived CLI commands such as `devcroft up --runtime vm`.
 pub fn spawn_detached_helper(
     helper_bin: &Path,
     args: &[&OsStr],
@@ -562,7 +562,7 @@ pub fn spawn_detached_helper(
             .map(|d| d.as_nanos() as u64)
             .unwrap_or(0)
     });
-    // Intentionally detach: VM helper outlives `devcroft up --vm` and is
+    // Intentionally detach: VM helper outlives `devcroft up --runtime vm` and is
     // later controlled/reaped via `VmControlClient` and `HostProcessIdentity`.
     drop(child);
 

@@ -240,23 +240,30 @@ sandboxes
       [--agent-from-config]
       [--agent-upgrade]
       [--drop-auth-state]
-      [--vm]                     --vm uses opt-in macOS ARM64 microVM runtime; process tier
-      [--vm-manifest <path>]     remains default)
+      [--runtime <process|vm>]   --runtime vm (alias: --vm) is the opt-in microVM on
+      [--vm-manifest <path>]     macOS ARM64, with another artifact manifest and its own
+      [--vm-vcpus <n>]           CPUs (1-8, default 2) and memory (128-4096, default
+      [--vm-memory <MiB>]        1024); process (alias: native) is the default)
   down [name]                 stop a sandbox, keeping its state
   rm [name] [--yes]           stop a sandbox and delete its state
   trust [--sandbox <name>]    approve the exact devcroft.toml bytes for this checkout
       [--revoke]              (non-interactively requires --yes --sha256 <hex>)
       [--yes] [--sha256 <h>]
 
-runtime (opt-in VM & user grants)
-  runtime status              show host microVM qualification and default tier
-  runtime list                list user-owned native and trusted-editor grants
+runtime (the opt-in VM)
+  runtime status              whether this host can run VMs, and the installed bundle
   runtime grant [--yes]       accept this project's VM egress hosts and [env] forward
       [--project <dir>]         names, for this revision of devcroft.toml
-  runtime grant-native        authorize native process-tier execution for a project
+  runtime grant list          every grant you gave
+  runtime grant native        authorize native process-tier execution for a project
       [--project <dir>]
-  runtime grant-trusted-editor  allow Remote-SSH ssh-config for a VM project
+  runtime grant trusted-editor  allow Remote-SSH ssh-config for a VM project
       [--project <dir>]
+  runtime bundle install      install the local artifacts a VM boots from
+      --helper <path> --kernel <path> --initramfs <path> --runtime <path>
+      [--prep-image <path> --store-seed <path>]   (to prepare a project's environment)
+      [--workload <path>] [--data-seed <path>]    (a fixed toolchain, for tests)
+      [--version <ver>] [--out <dir>]
   runtime export-disk [name]  export a stopped VM's private disk with SHA-256 verification
       --out <path>
 
@@ -273,6 +280,7 @@ inspecting
       [--follow]
   ps                          every sandbox on this host, and which need attention
   policy --render [name]      the compiled profile, every rule with its origin
+      [--runtime <process|vm>]  (here and in `why`: for that runtime, not the sandbox's own)
   policy --diff [name]        diff recorded generation runtime policy vs current manifest
   why --path P --op <mode>    whether one operation is allowed, and which rule decides
   why --host <domain>         the same question for an outbound host
@@ -2483,7 +2491,7 @@ fn doctor_vm_runtime() {
             bundle.manifest_path.display()
         ),
         Ok(None) => println!(
-            "  [INFO] vm-artifacts:                    not installed (run `devcroft runtime install-local ...` or pass `--vm-manifest`)"
+            "  [INFO] vm-artifacts:                    not installed (run `devcroft runtime bundle install ...` or pass `--vm-manifest`)"
         ),
         Err(e) => println!("  [INFO] vm-artifacts:                    error reading bundle ({e})"),
     }
@@ -3393,8 +3401,49 @@ fn print_tools_layer(
     }
 }
 
+/// `--runtime <process|vm>`, with `--vm` for `vm` and `native` for `process` as
+/// aliases. `None` leaves the choice to the command.
+#[derive(Default)]
+struct RuntimeChoice(Option<bool>);
+
+impl RuntimeChoice {
+    /// Takes `arg` if it makes this choice, with its value from `rest`.
+    fn take<'a>(
+        &mut self,
+        arg: &str,
+        rest: &mut impl Iterator<Item = &'a String>,
+    ) -> Result<bool, String> {
+        let value = match arg.strip_prefix("--runtime") {
+            _ if arg == "--vm" => "vm",
+            Some("") => rest.next().map(String::as_str).unwrap_or_default(),
+            Some(v) if v.starts_with('=') => &v[1..],
+            _ => return Ok(false),
+        };
+        let vm = match value {
+            "vm" => true,
+            "process" | "native" => false,
+            "" => return Err("--runtime requires `process` or `vm`".to_owned()),
+            other => return Err(format!("--runtime {other:?}: expected `process` or `vm`")),
+        };
+        if self.0.is_some_and(|chosen| chosen != vm) {
+            return Err("both `process` and `vm` were asked for; give one --runtime".to_owned());
+        }
+        self.0 = Some(vm);
+        Ok(true)
+    }
+
+    fn is_vm(&self) -> bool {
+        self.0 == Some(true)
+    }
+
+    /// Whether to answer for a VM: as asked, else as the sandbox is.
+    fn or_existing(&self, instance: &Instance) -> bool {
+        self.0.unwrap_or_else(|| instance.is_vm())
+    }
+}
+
 struct UpVmFlags {
-    vm_mode: Option<bool>,
+    runtime: RuntimeChoice,
     manifest_path: Option<std::path::PathBuf>,
     vcpus: u8,
     memory_mib: u32,
@@ -3402,53 +3451,20 @@ struct UpVmFlags {
 
 fn take_vm_flags(args: &[String]) -> Result<(UpVmFlags, Vec<String>), String> {
     let mut rest = Vec::new();
-    let mut vm_mode: Option<bool> = None;
+    let mut runtime = RuntimeChoice::default();
     let mut manifest_path: Option<std::path::PathBuf> = None;
     let mut vcpus = devcroft::vm::DEFAULT_VM_VCPUS;
     let mut memory_mib = devcroft::vm::DEFAULT_VM_MEMORY_MIB;
+    let mut vm_option: Option<&str> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
-        if a == "--vm" {
-            if vm_mode == Some(false) {
-                return Err("--vm conflicts with --runtime native".to_string());
-            }
-            vm_mode = Some(true);
-        } else if a == "--runtime" {
-            let Some(v) = it.next() else {
-                return Err("--runtime requires `native` or `vm`".to_string());
-            };
-            match v.as_str() {
-                "vm" => {
-                    if vm_mode == Some(false) {
-                        return Err("--runtime vm conflicts with --runtime native".to_string());
-                    }
-                    vm_mode = Some(true);
-                }
-                "native" => {
-                    if vm_mode == Some(true) {
-                        return Err("--runtime native conflicts with --vm".to_string());
-                    }
-                    vm_mode = Some(false);
-                }
-                other => return Err(format!("--runtime {other:?}: expected `native` or `vm`")),
-            }
-        } else if let Some(v) = a.strip_prefix("--runtime=") {
-            match v {
-                "vm" => {
-                    if vm_mode == Some(false) {
-                        return Err("--runtime=vm conflicts with --runtime=native".to_string());
-                    }
-                    vm_mode = Some(true);
-                }
-                "native" => {
-                    if vm_mode == Some(true) {
-                        return Err("--runtime=native conflicts with --vm".to_string());
-                    }
-                    vm_mode = Some(false);
-                }
-                other => return Err(format!("--runtime={other:?}: expected `native` or `vm`")),
-            }
-        } else if a == "--vm-manifest" {
+        if runtime.take(a, &mut it)? {
+            continue;
+        }
+        if a.starts_with("--vm-") {
+            vm_option = a.split('=').next();
+        }
+        if a == "--vm-manifest" {
             let Some(v) = it.next() else {
                 return Err("--vm-manifest requires a path".to_string());
             };
@@ -3481,9 +3497,12 @@ fn take_vm_flags(args: &[String]) -> Result<(UpVmFlags, Vec<String>), String> {
             rest.push(a.clone());
         }
     }
+    if let Some(option) = vm_option.filter(|_| !runtime.is_vm()) {
+        return Err(format!("{option} needs `--runtime vm`"));
+    }
     Ok((
         UpVmFlags {
-            vm_mode,
+            runtime,
             manifest_path,
             vcpus,
             memory_mib,
@@ -3503,8 +3522,9 @@ fn cli_up(args: &[String]) -> i32 {
     const USAGE: &str = "devcroft up: usage: devcroft up [name] [--name <n>] [--plan] \
                          [--tools <dir>] [--recreate] [--yes] [--skip-hooks] \
                          [--agent <recipe>] [--agent-auth <mode>] [--no-agent] \
-                         [--agent-from-config] [--agent-upgrade] [--drop-auth-state] [--vm] \
-                         [--vm-manifest <path>]";
+                         [--agent-from-config] [--agent-upgrade] [--drop-auth-state] \
+                         [--runtime <process|vm>] [--vm-manifest <path>] [--vm-vcpus <n>] \
+                         [--vm-memory <MiB>]";
     let (name_override, args) = match take_name_override(args) {
         Ok(v) => v,
         Err(msg) => {
@@ -3576,10 +3596,10 @@ fn cli_up(args: &[String]) -> i32 {
         None => manifest,
     };
 
-    if vm_flags.vm_mode == Some(true) {
+    if vm_flags.runtime.is_vm() {
         if plan_only {
             eprintln!(
-                "devcroft up: config: --plan is not supported in VM mode; `devcroft policy --render --vm` shows what a VM would be given"
+                "devcroft up: config: --plan is not supported in VM mode; `devcroft policy --render --runtime vm` shows what a VM would be given"
             );
             return 2;
         }
@@ -3593,7 +3613,7 @@ fn cli_up(args: &[String]) -> i32 {
         // rather than dropped; a configured default is reported once.
         if agent_flags.has_selector() || agent_flags.drop_auth_state {
             eprintln!(
-                "devcroft up: config: --agent*, --no-agent and --drop-auth-state are not supported in VM mode; drop them or drop --vm"
+                "devcroft up: config: --agent*, --no-agent and --drop-auth-state are not supported in VM mode; drop them or use `--runtime process`"
             );
             return 2;
         }
@@ -3613,7 +3633,7 @@ fn cli_up(args: &[String]) -> i32 {
                 "[tools] in your user configuration"
             };
             eprintln!(
-                "devcroft up: config: {source} is not supported in VM mode; declare the tools in the project's environment, or drop --vm"
+                "devcroft up: config: {source} is not supported in VM mode; declare the tools in the project's environment, or use `--runtime process`"
             );
             return 2;
         }
@@ -3640,7 +3660,7 @@ fn cli_up(args: &[String]) -> i32 {
             .err()
             .or_else(|| {
                 manifest.ssh.forward_agent.then(|| {
-                    "`[ssh] forward_agent` is not supported in VM mode; remove it, or drop --vm"
+                    "`[ssh] forward_agent` is not supported in VM mode; remove it, or use `--runtime process`"
                         .to_owned()
                 })
             });
@@ -3774,7 +3794,7 @@ fn cli_up(args: &[String]) -> i32 {
         Ok(Instance::Native) => {}
         Ok(Instance::Vm(_)) => {
             eprintln!(
-                "devcroft up: config: sandbox '{}' is an existing VM instance; run `devcroft up --vm` or `devcroft rm {}` first",
+                "devcroft up: config: sandbox '{}' is an existing VM instance; run `devcroft up --runtime vm` or `devcroft rm {}` first",
                 manifest.sandbox.name, manifest.sandbox.name
             );
             return 2;
@@ -4052,7 +4072,9 @@ fn print_vm_status(st: &devcroft::vm::VmLiveStatus) {
             id = devcroft::identity::INSIDE_ID
         ),
         None => {
-            println!("identity: root in the guest (`devcroft up --vm` starts it as its own user)")
+            println!(
+                "identity: root in the guest (`devcroft up --runtime vm` starts it as its own user)"
+            )
         }
     }
     let listen = &st.instance.meta.listen;
@@ -4143,7 +4165,7 @@ fn check_vm_running(vm: &devcroft::vm::VmCliInstance, cmd: &str) -> Result<(), i
     let helper = vm.state.host_process.as_ref();
     if !helper.is_some_and(devcroft::vm::is_owned_helper_alive) {
         eprintln!(
-            "devcroft {cmd}: VM sandbox '{}' is not running; run `devcroft up --vm` first",
+            "devcroft {cmd}: VM sandbox '{}' is not running; run `devcroft up --runtime vm` first",
             vm.meta.sandbox_name
         );
         return Err(5);
@@ -6107,14 +6129,22 @@ fn cli_runtime_grant(args: &[String]) -> i32 {
     0
 }
 
-/// `devcroft runtime status | list | grant | grant-native | grant-trusted-editor | export-disk`
+/// `devcroft runtime status | grant [list|native|trusted-editor] | bundle install |
+/// export-disk`.
 fn cli_runtime(args: &[String]) -> i32 {
-    const USAGE: &str = "devcroft runtime: usage: devcroft runtime <status|list|grant|grant-native|grant-trusted-editor|install-local|export-disk> [args...]";
-    let Some((sub, rest)) = args.split_first() else {
-        eprintln!("{USAGE}");
-        return 2;
+    const USAGE: &str = "devcroft runtime: usage: devcroft runtime status | grant [--project <path>] [--yes] | grant list | grant native [--project <path>] | grant trusted-editor [--project <path>] | bundle install <options> | export-disk [name] --out <path>";
+    // `grant` and `bundle` hold what acts on them; `grant` alone accepts what
+    // the project asks for.
+    let group = match args {
+        [group, sub, ..] if group == "bundle" || (group == "grant" && !sub.starts_with('-')) => 2,
+        [_, ..] => 1,
+        [] => {
+            eprintln!("{USAGE}");
+            return 2;
+        }
     };
-    match sub.as_str() {
+    let (sub, rest) = args.split_at(group);
+    match sub.join(" ").as_str() {
         "status" => {
             if !rest.is_empty() {
                 eprintln!("devcroft runtime status: takes no arguments");
@@ -6123,7 +6153,7 @@ fn cli_runtime(args: &[String]) -> i32 {
             let host = devcroft::vm::current_host_platform();
             let qual = devcroft::vm::qualification_for(host);
             println!("host: {}", host.as_str());
-            println!("default-runtime: process (VM mode is opt-in via `devcroft up --vm`)");
+            println!("default-runtime: process (VM mode is opt-in via `devcroft up --runtime vm`)");
             match qual.status {
                 devcroft::vm::QualificationStatus::QualifiedOptIn {
                     adapter,
@@ -6167,21 +6197,21 @@ fn cli_runtime(args: &[String]) -> i32 {
                     bundle.manifest_path.display()
                 ),
                 Ok(None) => println!(
-                    "vm-artifacts: not installed (run `devcroft runtime install-local ...`)"
+                    "vm-artifacts: not installed (run `devcroft runtime bundle install ...`)"
                 ),
                 Err(e) => println!("vm-artifacts: invalid ({e})"),
             }
             0
         }
-        "list" => {
+        "grant list" => {
             if !rest.is_empty() {
-                eprintln!("devcroft runtime list: takes no arguments");
+                eprintln!("devcroft runtime grant list: takes no arguments");
                 return 2;
             }
             let store = match devcroft::vm::RuntimeGrantStore::load() {
                 Ok(s) => s,
                 Err(e) => {
-                    eprintln!("devcroft runtime list: {e}");
+                    eprintln!("devcroft runtime grant list: {e}");
                     return i32::from(e.layer().exit_code());
                 }
             };
@@ -6189,40 +6219,46 @@ fn cli_runtime(args: &[String]) -> i32 {
                 println!("no runtime grants recorded");
                 return 0;
             }
+            let or_dash = |names: &[String]| match names {
+                [] => "-".to_owned(),
+                _ => names.join(","),
+            };
             for g in &store.grants {
                 let runtime = match g.runtime {
                     Some(devcroft::vm::GrantedRuntime::Native) => "native",
                     None => "-",
                 };
                 println!(
-                    "{}\truntime={runtime}\ttrusted_editor={}\tgranted_at={}",
+                    "{}\truntime={runtime}\ttrusted_editor={}\tegress={}\tforward={}\tgranted_at={}",
                     g.project_root.display(),
                     if g.trusted_editor { "yes" } else { "no" },
+                    or_dash(&g.egress),
+                    or_dash(&g.forward),
                     g.granted_at
                 );
             }
             0
         }
-        "grant-native" => {
-            const SUB_USAGE: &str = "devcroft runtime grant-native: usage: devcroft runtime grant-native [--project <path>]";
-            let project = match resolve_runtime_project_arg(rest, SUB_USAGE, "grant-native") {
+        "grant native" => {
+            const SUB_USAGE: &str = "devcroft runtime grant native: usage: devcroft runtime grant native [--project <path>]";
+            let project = match resolve_runtime_project_arg(rest, SUB_USAGE, "grant native") {
                 Ok(p) => p,
                 Err(code) => return code,
             };
             let Some(path) = devcroft::vm::RuntimeGrantStore::user_grants_path() else {
-                eprintln!("devcroft runtime grant-native: HOME or XDG_CONFIG_HOME must be set");
+                eprintln!("devcroft runtime grant native: HOME or XDG_CONFIG_HOME must be set");
                 return 1;
             };
             let mut store = match devcroft::vm::RuntimeGrantStore::load_from(&path) {
                 Ok(s) => s,
                 Err(e) => {
-                    eprintln!("devcroft runtime grant-native: {e}");
+                    eprintln!("devcroft runtime grant native: {e}");
                     return i32::from(e.layer().exit_code());
                 }
             };
             store.grant_native(&project, devcroft::vm::current_grant_timestamp());
             if let Err(e) = store.save(&path) {
-                eprintln!("devcroft runtime grant-native: {e}");
+                eprintln!("devcroft runtime grant native: {e}");
                 return i32::from(e.layer().exit_code());
             }
             println!(
@@ -6233,29 +6269,29 @@ fn cli_runtime(args: &[String]) -> i32 {
             0
         }
         "grant" => cli_runtime_grant(rest),
-        "grant-trusted-editor" => {
-            const SUB_USAGE: &str = "devcroft runtime grant-trusted-editor: usage: devcroft runtime grant-trusted-editor [--project <path>]";
-            let project = match resolve_runtime_project_arg(rest, SUB_USAGE, "grant-trusted-editor")
+        "grant trusted-editor" => {
+            const SUB_USAGE: &str = "devcroft runtime grant trusted-editor: usage: devcroft runtime grant trusted-editor [--project <path>]";
+            let project = match resolve_runtime_project_arg(rest, SUB_USAGE, "grant trusted-editor")
             {
                 Ok(p) => p,
                 Err(code) => return code,
             };
             let Some(path) = devcroft::vm::RuntimeGrantStore::user_grants_path() else {
                 eprintln!(
-                    "devcroft runtime grant-trusted-editor: HOME or XDG_CONFIG_HOME must be set"
+                    "devcroft runtime grant trusted-editor: HOME or XDG_CONFIG_HOME must be set"
                 );
                 return 1;
             };
             let mut store = match devcroft::vm::RuntimeGrantStore::load_from(&path) {
                 Ok(s) => s,
                 Err(e) => {
-                    eprintln!("devcroft runtime grant-trusted-editor: {e}");
+                    eprintln!("devcroft runtime grant trusted-editor: {e}");
                     return i32::from(e.layer().exit_code());
                 }
             };
             store.grant_trusted_editor(&project, devcroft::vm::current_grant_timestamp());
             if let Err(e) = store.save(&path) {
-                eprintln!("devcroft runtime grant-trusted-editor: {e}");
+                eprintln!("devcroft runtime grant trusted-editor: {e}");
                 return i32::from(e.layer().exit_code());
             }
             println!(
@@ -6265,8 +6301,8 @@ fn cli_runtime(args: &[String]) -> i32 {
             );
             0
         }
-        "install-local" => {
-            const SUB_USAGE: &str = "devcroft runtime install-local: usage: devcroft runtime install-local --helper <path> --kernel <path> --initramfs <path> --runtime <path> [--workload <path>] [--prep-image <path> --store-seed <path>] [--version <ver>] [--out <dir>]";
+        "bundle install" => {
+            const SUB_USAGE: &str = "devcroft runtime bundle install: usage: devcroft runtime bundle install --helper <path> --kernel <path> --initramfs <path> --runtime <path> [--workload <path>] [--data-seed <path>] [--prep-image <path> --store-seed <path>] [--version <ver>] [--out <dir>]";
             let mut helper: Option<std::path::PathBuf> = None;
             let mut kernel: Option<std::path::PathBuf> = None;
             let mut initramfs: Option<std::path::PathBuf> = None;
@@ -6390,7 +6426,7 @@ fn cli_runtime(args: &[String]) -> i32 {
                     0
                 }
                 Err(e) => {
-                    eprintln!("devcroft runtime install-local: {e}");
+                    eprintln!("devcroft runtime bundle install: {e}");
                     e.exit_code()
                 }
             }
@@ -6449,17 +6485,24 @@ fn cli_runtime(args: &[String]) -> i32 {
 /// `devcroft policy --diff [name]` (policy spec's "Inspectable policy"
 /// requirement + `add-ux-diagnostics-phase2` D4).
 fn cli_policy(args: &[String]) -> i32 {
-    const USAGE: &str = "devcroft policy: usage: devcroft policy --render [--backend nono] [--vm] [name] | devcroft policy --diff [name]";
+    const USAGE: &str = "devcroft policy: usage: devcroft policy --render [--backend nono] [--runtime <process|vm>] [name] | devcroft policy --diff [name]";
     let mut render = false;
     let mut diff = false;
-    let mut vm_mode = false;
+    let mut runtime = RuntimeChoice::default();
     let mut name_arg: Option<String> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
+        match runtime.take(a, &mut it) {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(msg) => {
+                eprintln!("devcroft policy: config: {msg}");
+                return 2;
+            }
+        }
         match a.as_str() {
             "--render" => render = true,
             "--diff" => diff = true,
-            "--vm" => vm_mode = true,
             "--backend" => match it.next().map(String::as_str) {
                 Some("nono") => {}
                 _ => {
@@ -6505,7 +6548,7 @@ fn cli_policy(args: &[String]) -> i32 {
                 Err(code) => return code,
             };
         let is_vm = match resolve_instance(&manifest.sandbox.name, "policy") {
-            Ok(instance) => vm_mode || instance.is_vm(),
+            Ok(instance) => runtime.is_vm() || instance.is_vm(),
             Err(code) => return code,
         };
         if is_vm && let Some(code) = refuse_for_vm("policy", &manifest.sandbox.name, &["--diff"]) {
@@ -6655,7 +6698,7 @@ fn cli_policy(args: &[String]) -> i32 {
             Err(code) => return code,
         };
     let is_vm = match resolve_instance(&manifest.sandbox.name, "policy") {
-        Ok(instance) => vm_mode || instance.is_vm(),
+        Ok(instance) => runtime.or_existing(&instance),
         Err(code) => return code,
     };
     if is_vm {
@@ -8243,10 +8286,10 @@ fn provider_static_name(name: &str) -> &'static str {
 /// or `devcroft why --exec <CMD> [name]` (policy spec's "Explainable decisions"
 /// requirement + `add-ux-diagnostics-phase2` D3).
 fn cli_why(args: &[String]) -> i32 {
-    const USAGE: &str = "devcroft why: usage: devcroft why [--vm] --path <p> --op <read|write|readwrite> [--provisioning] [name] | devcroft why [--vm] --host <domain> [--provisioning] [name] | devcroft why [--vm] --env <NAME> [--recorded] [name] | devcroft why --exec <CMD> [name]";
+    const USAGE: &str = "devcroft why: usage: devcroft why [--runtime <process|vm>] --path <p> --op <read|write|readwrite> [--provisioning] [name] | devcroft why [--runtime <process|vm>] --host <domain> [--provisioning] [name] | devcroft why [--runtime <process|vm>] --env <NAME> [--recorded] [name] | devcroft why --exec <CMD> [name]";
     let mut provisioning = false;
     let mut recorded = false;
-    let mut vm_mode = false;
+    let mut runtime = RuntimeChoice::default();
     let mut path: Option<String> = None;
     let mut op: Option<String> = None;
     let mut host: Option<String> = None;
@@ -8255,8 +8298,15 @@ fn cli_why(args: &[String]) -> i32 {
     let mut name_arg: Option<String> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
+        match runtime.take(a, &mut it) {
+            Ok(true) => continue,
+            Ok(false) => {}
+            Err(msg) => {
+                eprintln!("devcroft why: config: {msg}");
+                return 2;
+            }
+        }
         match a.as_str() {
-            "--vm" => vm_mode = true,
             "--path" => path = it.next().cloned(),
             "--op" => op = it.next().cloned(),
             "--host" => host = it.next().cloned(),
@@ -8421,7 +8471,7 @@ fn cli_why(args: &[String]) -> i32 {
             Err(code) => return code,
         };
     let is_vm = match resolve_instance(&manifest.sandbox.name, "why") {
-        Ok(instance) => vm_mode || instance.is_vm(),
+        Ok(instance) => runtime.or_existing(&instance),
         Err(code) => return code,
     };
     if is_vm {
@@ -9435,7 +9485,7 @@ fn check_vm_attach(vm: &devcroft::vm::VmCliInstance, cmd: &str) -> Result<(), i3
     if vm.meta.hooks_pending {
         eprintln!(
             "devcroft {cmd}: keeper: the hooks of VM sandbox '{}' have not finished; wait for \
-             `devcroft up --vm`, or run it again if it was interrupted",
+             `devcroft up --runtime vm`, or run it again if it was interrupted",
             vm.meta.sandbox_name
         );
         return Err(5);

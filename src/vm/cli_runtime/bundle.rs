@@ -167,7 +167,7 @@ pub(super) fn artifact_entry_for_file(rel: &str, path: &Path) -> Result<Artifact
 
 /// Copies a verified set of local microVM artifacts (helper, kernel, initramfs,
 /// runtime image) into user-owned storage (`~/.local/share/devcroft/vm-artifacts`)
-/// and writes a self-checked `manifest.json` so `devcroft up --vm` works without
+/// and writes a self-checked `manifest.json` so `devcroft up --runtime vm` works without
 /// `--vm-manifest`.
 pub fn install_local_vm_bundle(
     req: &InstallLocalVmBundleRequest,

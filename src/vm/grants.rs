@@ -404,7 +404,7 @@ fn is_darwin_only_provider(provider: &str) -> bool {
 
 fn native_grant_command_hint(project: &ProjectIdentity) -> String {
     format!(
-        "devcroft runtime grant-native --project {}",
+        "devcroft runtime grant native --project {}",
         project.as_path().display()
     )
 }
@@ -566,7 +566,7 @@ mod tests {
                 } => {
                     assert!(!prompt_attempted);
                     assert_eq!(provider, "swift");
-                    assert!(grant_hint.contains("grant-native"), "{grant_hint}");
+                    assert!(grant_hint.contains("grant native"), "{grant_hint}");
                 }
                 other => panic!("unexpected error: {other:?}"),
             }
