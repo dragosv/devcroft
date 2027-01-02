@@ -250,6 +250,123 @@ fn store_mounts() -> io::Result<Vec<(std::path::PathBuf, AccessMode)>> {
         .collect())
 }
 
+/// The uid and gid of the sandbox's user, as native Linux has them.
+const SANDBOX_ID: u32 = 1000;
+/// What names that user, as a native view writes it (`fleet::mount::Identity`).
+const IDENTITY_FILES: [&str; 3] = ["/etc/passwd", "/etc/group", "/etc/hosts"];
+
+/// The sandbox's user, from the trusted helper's `dcuser=` kernel argument;
+/// `None` in a preparation VM and in the measured fixtures, which stay root.
+fn sandbox_user(cmdline: &str) -> Option<&str> {
+    cmdline
+        .split_ascii_whitespace()
+        .find_map(|arg| arg.strip_prefix("dcuser="))
+        .filter(|user| !user.is_empty())
+}
+
+/// Write the user's identity files and its variables.
+fn name_sandbox_user(user: &str) -> io::Result<()> {
+    let var = |name: &str, default: &str| std::env::var(name).unwrap_or_else(|_| default.into());
+    let (home, shell) = (var("HOME", "/home/devcroft"), var("SHELL", "/bin/sh"));
+    std::fs::create_dir_all("/etc")?;
+    let id = SANDBOX_ID;
+    for (path, text) in IDENTITY_FILES.into_iter().zip([
+        format!("{user}:x:{id}:{id}::{home}:{shell}\nnobody:x:65534:65534::/:{shell}\n"),
+        format!("{user}:x:{id}:\nnogroup:x:65534:\n"),
+        "127.0.0.1 localhost\n::1 localhost\n".to_owned(),
+    ]) {
+        // The agents fixture mounts its own, read-only.
+        if !std::path::Path::new(path).exists() {
+            std::fs::write(path, text)?;
+        }
+    }
+    // SAFETY: still single-threaded.
+    unsafe {
+        std::env::set_var("USER", user);
+        std::env::set_var("LOGNAME", user);
+    }
+    Ok(())
+}
+
+/// Become the sandbox's user for good: the keeper and every session it starts.
+/// The paths the keeper itself uses, and the targets of its denial checks,
+/// change owner first, so what denies those checks is still Landlock.
+///
+/// Every capability goes with root, except `CAP_NET_BIND_SERVICE` when
+/// `low_ports`: Landlock decides which port a session may bind, and this kernel
+/// has no sysctl to say that a port's number doesn't.
+fn become_sandbox_user(low_ports: bool) -> io::Result<()> {
+    for path in [
+        "/run/keeper",
+        SOCKET,
+        SSH_SOCKET,
+        "/workspace",
+        "/workspace/instance-id",
+        "/home/devcroft",
+        "/private",
+        "/private/credential",
+        "/bin/readonly-data",
+    ] {
+        match std::os::unix::fs::chown(path, Some(SANDBOX_ID), Some(SANDBOX_ID)) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => {
+                return Err(io::Error::other(format!("chown {path}: {e}")));
+            }
+            _ => {}
+        }
+    }
+    // SAFETY: plain calls, made while the process is single-threaded, so the
+    // whole process changes together.
+    unsafe {
+        if libc::prctl(
+            libc::PR_SET_KEEPCAPS,
+            libc::c_ulong::from(low_ports),
+            0,
+            0,
+            0,
+        ) != 0
+            || libc::setgroups(0, std::ptr::null()) != 0
+            || libc::setresgid(SANDBOX_ID, SANDBOX_ID, SANDBOX_ID) != 0
+            || libc::setresuid(SANDBOX_ID, SANDBOX_ID, SANDBOX_ID) != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+        if low_ports {
+            keep_only_net_bind_service()?;
+        }
+        if libc::setuid(0) == 0 {
+            return Err(io::Error::other("root could be regained"));
+        }
+    }
+    Ok(())
+}
+
+/// Reduce this process to `CAP_NET_BIND_SERVICE`, kept across exec.
+fn keep_only_net_bind_service() -> io::Result<()> {
+    const CAP_NET_BIND_SERVICE: u32 = 10;
+    const VERSION_3: u32 = 0x2008_0522;
+    let bit = 1u32 << CAP_NET_BIND_SERVICE;
+    // `cap_user_header_t`, then two `cap_user_data_t` of effective, permitted
+    // and inheritable.
+    let header = [VERSION_3, 0];
+    let data = [bit, bit, bit, 0, 0, 0];
+    // SAFETY: both arrays have the layout and length version 3 reads, and
+    // outlive the call; `prctl` takes plain integers.
+    unsafe {
+        if libc::syscall(libc::SYS_capset, header.as_ptr(), data.as_ptr()) != 0
+            || libc::prctl(
+                libc::PR_CAP_AMBIENT,
+                libc::PR_CAP_AMBIENT_RAISE as libc::c_ulong,
+                libc::c_ulong::from(CAP_NET_BIND_SERVICE),
+                0,
+                0,
+            ) != 0
+        {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// The loopback TCP ports the project declares (`[network] ports`, `loopback`),
 /// from the trusted helper's `dcports=` kernel argument.
 #[derive(Debug, PartialEq)]
@@ -282,6 +399,14 @@ impl Listen {
         match self {
             Self::Nothing => false,
             Self::Ports(ports) => ports.contains(&port),
+            Self::Any => true,
+        }
+    }
+
+    fn any_below(&self, limit: u16) -> bool {
+        match self {
+            Self::Nothing => false,
+            Self::Ports(ports) => ports.iter().any(|p| *p < limit),
             Self::Any => true,
         }
     }
@@ -523,7 +648,12 @@ fn link_absolute_names(path: &str, shell: &std::path::Path) -> io::Result<()> {
 
 pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
     adopt_provider_environment()?;
-    let listen = Listen::parse(&std::fs::read_to_string("/proc/cmdline")?)?;
+    let cmdline = std::fs::read_to_string("/proc/cmdline")?;
+    let listen = Listen::parse(&cmdline)?;
+    let user = sandbox_user(&cmdline);
+    if let Some(user) = user {
+        name_sandbox_user(user)?;
+    }
     // The keeper's own test services would hold ports the project may want.
     let fixtures = listen == Listen::Nothing;
     let listener = UnixListener::bind(SOCKET)?;
@@ -607,6 +737,11 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
     if std::path::Path::new("/prep").is_dir() && std::path::Path::new("/etc/passwd").is_file() {
         caps = caps.allow_file("/etc/passwd", AccessMode::Read)?;
     }
+    if user.is_some() {
+        for path in IDENTITY_FILES {
+            caps = caps.allow_file(path, AccessMode::Read)?;
+        }
+    }
     for (store, mode) in store_mounts()? {
         caps = caps.allow_path(&store, mode)?;
         eprintln!(
@@ -679,6 +814,10 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
         unsafe {
             std::env::set_var("SSL_CERT_FILE", "/usr/etc/ssl/certs/ca-bundle.crt");
         }
+    }
+    if let Some(user) = user {
+        become_sandbox_user(agent_probe || listen.any_below(1024))?;
+        eprintln!("guest keeper: running as {user} (uid {SANDBOX_ID})");
     }
     Sandbox::apply_landlock(&caps)?;
     // Denials must have a working baseline: PID 1 created these fixtures.

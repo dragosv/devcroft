@@ -3678,7 +3678,7 @@ fn cli_up(args: &[String]) -> i32 {
             sandbox: manifest.sandbox,
             ..access.manifest
         };
-        // What the manifest asks for and a guest can't do: refused, or said.
+        // What the manifest asks for and a guest can't do.
         let refusal = devcroft::runtime::check_pin(manifest.runtime.generation)
             .err()
             .or_else(|| {
@@ -3691,11 +3691,6 @@ fn cli_up(args: &[String]) -> i32 {
             eprintln!("devcroft up: config: {why}");
             return 2;
         }
-        eprintln!(
-            "devcroft: this sandbox runs as root in its own VM: the guest has no user database \
-             yet, so the name {:?} is not available inside",
-            manifest.identity.user
-        );
         if access.just_invalidated {
             eprintln!(
                 "devcroft: approval invalidated because devcroft.toml changed; \
@@ -3731,6 +3726,7 @@ fn cli_up(args: &[String]) -> i32 {
                 manifest.hooks.clone()
             },
             listen: devcroft::vm::GuestListen::from_policy(&devcroft::policy::compile(&manifest)),
+            user: manifest.identity.user.clone(),
         };
         return match devcroft::vm::up_vm_instance(
             &manifest.sandbox.name,
@@ -4091,6 +4087,15 @@ fn print_vm_status(st: &devcroft::vm::VmLiveStatus) {
             "base-names: {}",
             devcroft::vm::provenance_summary(&st.instance.meta.provenance)
         );
+    }
+    match &st.instance.meta.user {
+        Some(user) => println!(
+            "identity: {user} (uid {id}, gid {id}) in the guest",
+            id = devcroft::identity::INSIDE_ID
+        ),
+        None => {
+            println!("identity: root in the guest (`devcroft up --vm` starts it as its own user)")
+        }
     }
     let listen = &st.instance.meta.listen;
     if listen.any {
@@ -6710,6 +6715,7 @@ fn cli_policy(args: &[String]) -> i32 {
             devcroft::vm::DEFAULT_VM_MEMORY_MIB,
             access.trusted_manifest_sha256.is_some(),
             &devcroft::policy::compile(&manifest),
+            &manifest.identity.user,
         ) {
             Ok(plan) => {
                 print!("{plan}");

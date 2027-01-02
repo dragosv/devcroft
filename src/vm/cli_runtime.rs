@@ -152,6 +152,10 @@ pub struct VmCliMetadata {
     /// The loopback TCP ports sessions may use in this VM.
     #[serde(default, skip_serializing_if = "GuestListen::is_empty")]
     pub listen: GuestListen,
+    /// Who sessions run as in the guest, uid 1000; `None` for a VM started
+    /// before guests had a user, which runs them as root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
 }
 
 /// One base name, one lookup form, and where it resolved in the guest.
@@ -443,6 +447,8 @@ pub struct VmUpOptions {
     /// The manifest's `[hooks]`; empty under `--skip-hooks`.
     pub hooks: crate::config::Hooks,
     pub listen: GuestListen,
+    /// The manifest's `[identity] user`.
+    pub user: String,
 }
 
 impl Default for VmUpOptions {
@@ -462,6 +468,7 @@ impl Default for VmUpOptions {
             trusted_manifest_sha256: None,
             hooks: crate::config::Hooks::default(),
             listen: GuestListen::default(),
+            user: crate::identity::DEFAULT_USER.to_owned(),
         }
     }
 }
@@ -1511,6 +1518,7 @@ pub fn up_vm_instance(
         let same_env = brokers_match_session(&existing.meta.broker_sessions, &opts.brokers)
             && existing.meta.direct_env == resolved_direct_env
             && existing.meta.listen == opts.listen
+            && existing.meta.user.as_ref() == Some(&opts.user)
             && existing.meta.disclosed_credentials == disclosed_credentials
             // An instance that started approved stops being reusable once
             // that approval is gone; an untrusted one stays as it is.
@@ -1900,6 +1908,7 @@ pub fn up_vm_instance(
         protect: protect.clone(),
         store: prepared.as_ref().map(|_| StoreMode::Run),
         listen: opts.listen.clone(),
+        user: Some(opts.user.clone()),
         vcpus: opts.vcpus,
         memory_mib: opts.memory_mib,
     };
@@ -2062,6 +2071,7 @@ pub fn up_vm_instance(
         hooks_pending: !hooks.is_empty(),
         post_create_pending: post_create.is_some(),
         listen: opts.listen.clone(),
+        user: Some(opts.user.clone()),
     };
 
     save_vm_state(&vm_state_path(&endpoints.controller_dir), &state)?;
@@ -2707,6 +2717,7 @@ pub fn render_vm_policy_plan(
     memory_mib: u32,
     trusted: bool,
     policy: &crate::policy::CompiledPolicy,
+    user: &str,
 ) -> Result<String, VmCliError> {
     if network_default_allow {
         return Err(VmCliError::layered(
@@ -2801,6 +2812,14 @@ pub fn render_vm_policy_plan(
             ProtectedAccess::ReadOnly => "read-only",
         };
         let _ = writeln!(out, "  {what}: {} (origin: baseline)", p.path.display());
+    }
+    let _ = writeln!(
+        out,
+        "  identity: {user} (uid {id}, gid {id}) in the guest; files in the shared directories are yours on the host",
+        id = crate::identity::INSIDE_ID
+    );
+    for file in GUEST_IDENTITY_FILES {
+        let _ = writeln!(out, "  guest-file: {file} (read; origin: identity)");
     }
     for port in &policy.network_ports {
         let _ = writeln!(
@@ -3069,6 +3088,10 @@ pub fn expected_share_paths(sandbox_name: &str, project_root: &Path) -> Vec<Help
     shares
 }
 
+/// What the guest keeper writes to name the sandbox's user: guest files, which
+/// say nothing of the host's files at the same paths.
+const GUEST_IDENTITY_FILES: [&str; 3] = ["/etc/passwd", "/etc/group", "/etc/hosts"];
+
 pub fn explain_vm_why_path(
     shares: &[HelperShare],
     protect: &[HelperProtection],
@@ -3076,6 +3099,16 @@ pub fn explain_vm_why_path(
     op: &str,
 ) -> VmWhyVerdict {
     let asked = Path::new(path);
+    if GUEST_IDENTITY_FILES.iter().any(|f| Path::new(f) == asked) {
+        let allowed = op == "read";
+        return VmWhyVerdict {
+            allowed,
+            detail: format!(
+                "{} ({op}): {path} is the guest's own read-only file, naming only the sandbox's user and loopback (origin: identity); the host's {path} is unreachable",
+                if allowed { "allowed" } else { "denied" }
+            ),
+        };
+    }
     // A path that doesn't exist yet still has a real parent.
     let resolved = fs::canonicalize(asked).unwrap_or_else(|_| {
         match (

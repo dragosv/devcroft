@@ -59,6 +59,10 @@ pub struct HelperLaunchFileV1 {
     pub store: Option<StoreMode>,
     #[serde(default, skip_serializing_if = "GuestListen::is_empty")]
     pub listen: GuestListen,
+    /// The sandbox's user in the guest, uid 1000 (`[identity] user`). Absent in
+    /// a preparation VM, where Nix fills its store as root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
     pub vcpus: u8,
     pub memory_mib: u32,
 }
@@ -770,6 +774,7 @@ mod tests {
             protect: Vec::new(),
             store: None,
             listen: GuestListen::default(),
+            user: Some("devcroft".into()),
             vcpus: 2,
             memory_mib: 512,
         };

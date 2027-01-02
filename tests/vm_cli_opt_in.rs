@@ -459,6 +459,7 @@ fn vm_ssh_config_gates_on_trusted_editor_grant_and_preserves_native_default() {
         hooks_pending: false,
         post_create_pending: false,
         listen: Default::default(),
+        user: None,
     };
     fs::write(
         ctrl.join("vm-cli.json"),
@@ -1456,7 +1457,14 @@ fn vm_why_explains_egress_broker_env_and_no_host_mounts() {
 
     let path_denied = h.run_in(
         &proj,
-        &["why", "--vm", "--path", "/etc/passwd", "--op", "read"],
+        &[
+            "why",
+            "--vm",
+            "--path",
+            "/etc/ssh/sshd_config",
+            "--op",
+            "read",
+        ],
         &[],
     );
     assert_eq!(path_denied.status.code(), Some(0));
@@ -2065,8 +2073,7 @@ fn exec_sh(h: &TempHarness, cwd: &Path, script: &str) -> (i32, String, String) {
     )
 }
 
-/// Manifest keys a guest can't honor are refused, or named in one line each;
-/// none is dropped in silence.
+/// Manifest keys a guest can't honor are refused; none is dropped in silence.
 #[test]
 fn up_vm_names_the_manifest_keys_it_cannot_apply() {
     let h = TempHarness::new("manifestkeys");
@@ -2099,11 +2106,6 @@ fn up_vm_names_the_manifest_keys_it_cannot_apply() {
         devcroft::runtime::GENERATION
     ));
     assert!(!said.contains("pins runtime"), "{said}");
-    assert_eq!(
-        said.matches("\"alice\" is not available inside").count(),
-        1,
-        "{said}"
-    );
 }
 
 /// `policy --render --vm` shows every port the guest is given, and the guest's
@@ -2124,6 +2126,8 @@ fn vm_policy_shows_declared_ports_and_refuses_the_relay_port() {
         render("ports = [5432]\nloopback = \"any\"\n\n[network.services]\nweb = { port = 8000 }\n");
     assert_eq!(code, Some(0), "{text}");
     for line in [
+        "identity: devcroft (uid 1000, gid 1000) in the guest",
+        "guest-file: /etc/passwd (read; origin: identity)",
         "listen-port: 5432 (guest loopback; origin: manifest:network.ports)",
         "listen-port: 8000 (guest loopback; origin: manifest:network.services)",
         "listen-port: any (guest loopback; origin: manifest:network.loopback)",
@@ -2135,6 +2139,112 @@ fn vm_policy_shows_declared_ports_and_refuses_the_relay_port() {
     let (code, text) = render("ports = [18080]\nallow = [\"crates.io\"]\n");
     assert_eq!(code, Some(2), "{text}");
     assert!(text.contains("18080"), "{text}");
+}
+
+/// A guest's sessions are the sandbox's own user, as on native Linux: uid 1000
+/// with the manifest's name, no way back to root, and files in the project that
+/// belong to the host's user whoever wrote them.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn real_libkrun_vm_sessions_run_as_the_sandbox_user_e2e() {
+    use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+    let mut h = TempHarness::new("user");
+    let Some(bundle) = local_bundle(&h, "kernel-virtiofs", "stage-b-shares") else {
+        eprintln!(
+            "skipping real_libkrun_vm_sessions_run_as_the_sandbox_user_e2e: local microVM artifacts absent"
+        );
+        return;
+    };
+    h.sandbox_to_cleanup = Some("vmuser".into());
+    let proj = h.root.join("vmuser");
+    write_project_manifest(&proj, "vmuser", "flox");
+    let path = proj.join("devcroft.toml");
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(
+        &path,
+        format!("{text}\n[network]\nports = [80]\n\n[identity]\nuser = \"alice\"\n"),
+    )
+    .unwrap();
+    fs::write(proj.join("from-host"), "host").unwrap();
+    fs::set_permissions(proj.join("from-host"), fs::Permissions::from_mode(0o600)).unwrap();
+    let out = h.run_in(
+        &proj,
+        &["up", "--vm", "--vm-manifest", bundle.to_str().unwrap()],
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stdout_and_stderr(&out));
+
+    let ok = |script: &str| {
+        let (code, out, err) = exec_sh(&h, &proj, script);
+        assert_eq!(code, 0, "{script}: {out}{err}");
+        out.trim().to_owned()
+    };
+    assert_eq!(
+        ok("id -u; id -g; id -un; id -gn; whoami"),
+        "1000\n1000\nalice\nalice\nalice"
+    );
+    assert_eq!(ok("echo $USER $LOGNAME"), "alice alice");
+    assert!(ok("cat /etc/passwd").contains(&format!(":1000:1000::{}:", ok("echo $HOME"))));
+    // Root's capabilities are gone for good, but the one that binds port 80.
+    let caps = |mask: &str| {
+        let status = ok("cat /proc/self/status");
+        for set in ["CapPrm", "CapEff", "CapAmb"] {
+            assert!(status.contains(&format!("{set}:\t{mask}")), "{status}");
+        }
+        assert!(status.contains("NoNewPrivs:\t1"), "{status}");
+    };
+    caps("0000000000000400");
+    for script in [
+        "/bin/busybox chown 0 from-host && [ \"$(stat -c %u from-host)\" = 0 ]",
+        "cat /dev/vdb",
+        "echo x > /etc/passwd",
+        "/bin/busybox mount -t tmpfs none /tmp",
+    ] {
+        let (code, out, _) = exec_sh(&h, &proj, script);
+        assert_ne!(code, 0, "{script}: {out}");
+    }
+
+    // The project, HOME and scratch belong to it, whoever wrote the files.
+    assert_eq!(ok("cat from-host; stat -c %u from-host"), "host1000");
+    ok(
+        "echo guest > from-guest; echo more >> from-host; mkdir -p d; mv from-guest d/; \
+        echo h > \"$HOME/h\"; echo t > \"$TMPDIR/t\"; chmod 700 d",
+    );
+    let uid = fs::metadata(&proj).unwrap().uid();
+    for file in ["d", "d/from-guest", "from-host"] {
+        assert_eq!(fs::metadata(proj.join(file)).unwrap().uid(), uid, "{file}");
+    }
+    fs::write(proj.join("d/from-guest"), "host again\n").unwrap();
+    assert_eq!(ok("cat d/from-guest; rm -r d"), "host again");
+
+    // A declared port below 1024 is the policy's to grant, not root's.
+    ok("/bin/busybox nc -l -p 80 -w 1 </dev/null 2>/dev/null; [ $? -ne 127 ]");
+    let (_, _, err) = exec_sh(&h, &proj, "/bin/busybox nc -l -p 80 -w 1 </dev/null");
+    assert!(!err.contains("Permission denied"), "{err}");
+
+    // SSH sessions and terminals are the same user.
+    let ssh = h.run_in(&proj, &["ssh", "vmuser", "--", "id -un; tty || true"], &[]);
+    assert!(
+        stdout_and_stderr(&ssh).contains("alice"),
+        "{}",
+        stdout_and_stderr(&ssh)
+    );
+    let status = stdout_and_stderr(&h.run_in(&proj, &["status"], &[]));
+    assert!(
+        status.contains("identity: alice (uid 1000, gid 1000)"),
+        "{status}"
+    );
+
+    // With no such port there is none at all, and another name restarts the VM.
+    fs::write(&path, format!("{text}\n[identity]\nuser = \"bob\"\n")).unwrap();
+    let out = h.run_in(
+        &proj,
+        &["up", "--vm", "--vm-manifest", bundle.to_str().unwrap()],
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stdout_and_stderr(&out));
+    assert_eq!(ok("id -un"), "bob");
+    caps("0000000000000000");
 }
 
 /// `[network] ports` and `loopback` in a real guest: a declared port can be
@@ -2958,6 +3068,10 @@ fn vm_credentials_and_git_state_follow_manifest_approval() {
         "{trusted}"
     );
     assert!(!trusted.contains("read-only: "), "{trusted}");
+    // The guest's own identity files, which the policy above names too.
+    assert!(why(&["--path", "/etc/passwd", "--op", "read"]).starts_with("ALLOWED"));
+    assert!(why(&["--path", "/etc/passwd", "--op", "write"]).starts_with("DENIED"));
+    assert!(why(&["--path", "/etc/shadow", "--op", "read"]).starts_with("DENIED"));
     assert!(why(&["--env", "MY_TOKEN"]).starts_with("ALLOWED"));
     assert!(why(&["--path", git_config, "--op", "write"]).starts_with("ALLOWED"));
     assert!(why(&["--path", manifest, "--op", "read"]).starts_with("DENIED"));

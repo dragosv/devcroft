@@ -75,15 +75,34 @@ and its output SHALL appear in `logs`. `--skip-hooks` SHALL run neither.
 
 `up --vm` SHALL refuse at layer `config`, before creating state, a
 `[runtime] generation` this devcroft doesn't embed, as native does, and
-`[ssh] forward_agent`. While a guest can't apply `[identity] user`, `up --vm`
-SHALL say so in one line that names the value. No manifest key SHALL be dropped in
-silence.
+`[ssh] forward_agent`. No manifest key SHALL be dropped in silence.
 
 #### Scenario: The project pins another runtime generation
 
 - **WHEN** `[runtime] generation` differs from the one devcroft embeds and
   `up --vm` runs
 - **THEN** it exits with the config exit code, naming both generations
+
+### Requirement: Guest sessions run as the sandbox's own user
+
+The guest keeper and every session, hook and SSH login it starts SHALL run as the
+user `[identity] user` names, with uid and gid 1000, as on native Linux, and SHALL
+NOT be able to become root. The guest SHALL have `/etc/passwd`, `/etc/group` and
+`/etc/hosts` naming only that user and its loopback, shown by `policy --render --vm`
+with origin `identity`. Root's capabilities SHALL be dropped; `CAP_NET_BIND_SERVICE`
+SHALL stay only when a declared port is below 1024. Files in the shared directories
+SHALL belong to the sandbox's user in the guest and to the host's user on the host.
+A preparation VM, which runs no session, MAY stay root.
+
+#### Scenario: A session asks who it is
+
+- **WHEN** `[identity] user` is `alice` and a guest session runs `id -un; id -u`
+- **THEN** it prints `alice` and `1000`
+
+#### Scenario: A guest session writes to the project
+
+- **WHEN** a guest session creates a file in the project
+- **THEN** the file belongs to the user who ran `up` on the host
 
 ### Requirement: Declared loopback ports apply in the guest
 

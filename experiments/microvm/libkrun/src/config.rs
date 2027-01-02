@@ -129,6 +129,10 @@ pub struct Launch {
     pub store: Option<StoreMode>,
     #[serde(default)]
     pub listen: Listen,
+    /// The sandbox's user (`[identity] user`), which the guest keeper becomes
+    /// (uid 1000). Absent in a preparation VM, where Nix fills its store as root.
+    #[serde(default)]
+    pub user: Option<String>,
     pub vcpus: u8,
     pub memory_mib: u32,
 }
@@ -269,6 +273,18 @@ impl Launch {
         }
         if cfg.listen.ports.contains(&0) {
             return Err("config: a listen port must be 1..65535".into());
+        }
+        // It becomes one kernel argument and one passwd field.
+        if cfg.user.as_ref().is_some_and(|u| {
+            u.is_empty()
+                || u.len() > 32
+                || u == "root"
+                || u.starts_with(|c: char| c.is_ascii_digit() || c == '-')
+                || !u
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-".contains(&b))
+        }) {
+            return Err("config: invalid sandbox user name".into());
         }
         validate_shares(&mut cfg)?;
         validate_protections(&cfg)?;
