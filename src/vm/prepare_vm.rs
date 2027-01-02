@@ -37,6 +37,7 @@ use super::lifecycle::is_owned_helper_alive;
 use super::sha256::sha256_hex;
 use super::transport::VmKeeperClient;
 use crate::keeper::protocol::{Frame, SpawnRequest};
+use crate::provider::ProviderKind;
 
 /// The accepted cold-preparation threshold (`fixtures/no-go-thresholds.json`).
 const PREPARATION_TIMEOUT: Duration = Duration::from_secs(600);
@@ -82,14 +83,21 @@ pub enum PreparedProvider {
 
 impl PreparedProvider {
     pub fn from_name(provider: &str) -> Option<Self> {
-        match provider {
-            "nix" => Some(Self::Nix),
-            "flox" => Some(Self::Flox),
-            "devbox" => Some(Self::Devbox),
-            "devenv" => Some(Self::Devenv),
-            "mise" => Some(Self::Mise),
-            "pixi" => Some(Self::Pixi),
-            _ => None,
+        ProviderKind::from_name(provider).ok().and_then(Self::of)
+    }
+
+    /// Exhaustive on purpose: a provider native `up` accepts can't be added
+    /// without deciding here whether VM mode prepares it or refuses it.
+    const fn of(kind: ProviderKind) -> Option<Self> {
+        match kind {
+            ProviderKind::Nix => Some(Self::Nix),
+            ProviderKind::Flox => Some(Self::Flox),
+            ProviderKind::Devbox => Some(Self::Devbox),
+            ProviderKind::Devenv => Some(Self::Devenv),
+            ProviderKind::Mise => Some(Self::Mise),
+            ProviderKind::Pixi => Some(Self::Pixi),
+            #[cfg(feature = "research-swift-provider")]
+            ProviderKind::Swift => None,
         }
     }
 

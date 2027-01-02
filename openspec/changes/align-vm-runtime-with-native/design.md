@@ -53,8 +53,9 @@ namespace. For the closure-tier providers (`nix`, `flox`, `devbox`, `devenv`) th
 disk holds the closure, mounted read-only at the same store path native uses. For
 the artifact-tier providers (`mise`, `pixi`) it holds the provider's install for
 the Linux target, mounted read-only where the captured profile expects it, and
-the instance keeps the `artifact` guarantee label. The tooling layer resolves the
-same way and is composed after the project's environment. `swift` stays
+the instance keeps the `artifact` guarantee label. The tooling layer isn't
+resolved for the guest: `remove-tooling-layer` retires it for every backend
+(owner decision, 2026-12-04), so `up --vm` refuses it by name. `swift` stays
 native-only.
 
 Alternative: keep the bundle's workload image and document it. Rejected: it

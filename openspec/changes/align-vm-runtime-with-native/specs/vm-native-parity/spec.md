@@ -36,18 +36,20 @@ the pinned provider tools that preparation runs.
 - **THEN** `up --vm` either resolves it for the guest or refuses it by name, and
   `swift` is always refused as Darwin-only
 
-### Requirement: The tooling layer follows the project into the guest
+### Requirement: A tooling layer is refused in VM mode
 
-A tooling layer (`up --tools` or the user configuration's `[tools]`) SHALL be
-resolved for the guest target inside the preparation VM and composed into the
-guest's `PATH` after the project's environment, as native composes it. A layer
-that cannot be resolved for the target SHALL be refused by name.
+A tooling layer (`up --tools` or the user configuration's `[tools]`) SHALL NOT be
+composed into a guest. `up --vm` SHALL refuse one at layer `config`, naming where
+it was asked for, before it creates any state. It SHALL NOT start the sandbox
+without the layer's commands. `remove-tooling-layer` retires the layer for every
+backend, so VM mode doesn't add it first.
 
 #### Scenario: A user tooling layer in VM mode
 
-- **WHEN** the user configuration names a `nix` tooling layer and `up --vm` runs
-- **THEN** the layer's tools are on the guest's `PATH` after the project's, and
-  `status` names the layer
+- **WHEN** the user configuration names a tooling layer, or `--tools` does, and
+  `up --vm` runs
+- **THEN** it exits with the config exit code, names the source, and points at the
+  project's environment
 
 ### Requirement: A provider the guest target cannot use is refused by name
 

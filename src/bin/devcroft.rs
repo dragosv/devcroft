@@ -3647,6 +3647,19 @@ fn cli_up(args: &[String]) -> i32 {
                 return 2;
             }
         };
+        // Refused, not dropped: the sandbox would start without commands the
+        // user configured.
+        if tools_flag.is_some() || user_config.tools.is_some() {
+            let source = if tools_flag.is_some() {
+                "--tools"
+            } else {
+                "[tools] in your user configuration"
+            };
+            eprintln!(
+                "devcroft up: config: {source} is not supported in VM mode; declare the tools in the project's environment, or drop --vm"
+            );
+            return 2;
+        }
         if let Some(agent) = &user_config.agent {
             eprintln!(
                 "devcroft: agent: VM mode does not install agent packages; starting without `{}`",

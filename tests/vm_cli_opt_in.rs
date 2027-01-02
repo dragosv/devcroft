@@ -1886,6 +1886,61 @@ fn up_vm_refuses_agent_flags() {
     }
 }
 
+/// A tooling layer isn't composed in VM mode, so it's refused by name whether
+/// the flag or the user configuration asks for it, and starts nothing.
+#[test]
+fn up_vm_refuses_a_tooling_layer() {
+    let h = TempHarness::new("toolslayer");
+    let proj = h.root.join("vmtools");
+    write_project_manifest(&proj, "vmtools", "nix");
+    let refused = |args: &[&str], source: &str| {
+        let up = h.run_in(&proj, args, &[]);
+        let said = stdout_and_stderr(&up);
+        assert_eq!(up.status.code(), Some(2), "{args:?}: {said}");
+        assert!(
+            said.contains(&format!("{source} ")) && said.contains("not supported in VM mode"),
+            "{args:?}: {said}"
+        );
+        let state = h.home.join(".local/share/devcroft/vmtools");
+        assert!(!state.exists(), "{args:?} left {}", state.display());
+    };
+    refused(&["up", "--vm", "--tools", "/"], "--tools");
+    let config = h.xdg_config.join("devcroft/config.toml");
+    fs::create_dir_all(config.parent().unwrap()).unwrap();
+    fs::write(&config, "[tools]\npath = \"~/tools\"\n").unwrap();
+    refused(&["up", "--vm"], "[tools] in your user configuration");
+}
+
+/// `align-vm-runtime-with-native` 4.9: every provider native `up` accepts is
+/// either prepared for the guest or refused by name; none gets the bundle's
+/// toolchain or native state. Each one that is prepared starts in its own
+/// `real_libkrun_vm_*` test; here none has a definition to prepare.
+#[test]
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn up_vm_names_every_provider_it_cannot_start() {
+    let h = TempHarness::new("everyprovider");
+    for provider in ["nix", "flox", "devbox", "devenv", "mise", "pixi", "swift"] {
+        let name = format!("every{provider}");
+        let proj = h.root.join(&name);
+        write_project_manifest(&proj, &name, provider);
+        let out = h.run_in(
+            &proj,
+            &["up", "--vm"],
+            &[("DEVCROFT_TEST_VM_BUNDLE_TOOLCHAIN", "0")],
+        );
+        let said = stdout_and_stderr(&out);
+        let standard_swift = provider == "swift" && !cfg!(feature = "research-swift-provider");
+        let code = if standard_swift { 2 } else { 3 };
+        assert_eq!(out.status.code(), Some(code), "{provider}: {said}");
+        assert!(said.contains(provider), "{provider}: {said}");
+        let state = h.home.join(".local/share/devcroft").join(&name);
+        assert!(
+            !state.join("meta.json").exists(),
+            "{provider}: native state"
+        );
+    }
+}
+
 #[test]
 fn up_vm_refuses_ungranted_egress_and_forward_and_why_explains() {
     let h = TempHarness::new("ungranted");
