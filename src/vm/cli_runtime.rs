@@ -59,7 +59,15 @@ pub const DEFAULT_VM_VCPUS: u8 = 2;
 pub const DEFAULT_VM_MEMORY_MIB: u32 = 1024;
 pub const PRIVATE_STATE_DISK_BYTES: u64 = 1024 * 1024;
 pub const VM_GUEST_EGRESS_PROXY_PORT: u16 = 18080;
-const READY_POLL_TIMEOUT: Duration = Duration::from_secs(45);
+/// A guard against a helper that hangs while it hashes the boot artifacts (a
+/// store disk is 6 GiB); a helper that fails exits, which is seen at once.
+const VERIFY_TIMEOUT: Duration = Duration::from_secs(300);
+/// From the start of the VM itself to a guest keeper that answers.
+const BOOT_TIMEOUT: Duration = Duration::from_secs(45);
+/// What the helper logs once its inputs are verified and it starts the VM.
+const HELPER_BOOT_EVENT: &str = "\"event\":\"vmm-build-enter\"";
+/// A hook may install dependencies; one that runs longer than this is stuck.
+const HOOK_TIMEOUT: Duration = Duration::from_secs(600);
 const CONTROL_IO_TIMEOUT: Duration = Duration::from_secs(2);
 const SHUTDOWN_WAIT_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -133,6 +141,13 @@ pub struct VmCliMetadata {
     /// Paths in the project share the helper refuses to the guest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub protect: Vec<HelperProtection>,
+    /// The manifest's hooks have not finished in this VM, so it admits no
+    /// session yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hooks_pending: bool,
+    /// `post_create` has not succeeded yet, so the next `up` runs it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub post_create_pending: bool,
 }
 
 /// One base name, one lookup form, and where it resolved in the guest.
@@ -421,6 +436,8 @@ pub struct VmUpOptions {
     /// or `None` for an untrusted one. The caller withholds the user's
     /// credentials and brokers in that case.
     pub trusted_manifest_sha256: Option<String>,
+    /// The manifest's `[hooks]`; empty under `--skip-hooks`.
+    pub hooks: crate::config::Hooks,
 }
 
 impl Default for VmUpOptions {
@@ -438,6 +455,7 @@ impl Default for VmUpOptions {
             env_forward: Vec::new(),
             direct_credentials: Vec::new(),
             trusted_manifest_sha256: None,
+            hooks: crate::config::Hooks::default(),
         }
     }
 }
@@ -1214,6 +1232,124 @@ fn uses_bundle_toolchain(provider: &str, project_root: &Path) -> bool {
     }
 }
 
+/// How long to wait for a VM. Hashing the boot artifacts takes as long as the
+/// disk and the machine's load make it, so the boot limit starts only when the
+/// helper reports that it is done.
+pub(super) struct ReadyLimit {
+    log: PathBuf,
+    /// The log is appended to, so an earlier boot's events come before this.
+    offset: u64,
+    deadline: Instant,
+    booting: bool,
+}
+
+impl ReadyLimit {
+    /// Call before the helper starts writing to `log`.
+    pub(super) fn before_spawn(log: &Path) -> Self {
+        Self {
+            log: log.to_path_buf(),
+            offset: fs::metadata(log).map_or(0, |m| m.len()),
+            deadline: Instant::now() + VERIFY_TIMEOUT,
+            booting: false,
+        }
+    }
+
+    /// The phase that ran out of time, if one did.
+    pub(super) fn exceeded(&mut self) -> Option<&'static str> {
+        if !self.booting && self.boot_started() {
+            self.booting = true;
+            self.deadline = Instant::now() + BOOT_TIMEOUT;
+        }
+        (Instant::now() >= self.deadline).then_some(if self.booting {
+            "booting"
+        } else {
+            "verifying the boot artifacts"
+        })
+    }
+
+    fn boot_started(&self) -> bool {
+        use std::io::{Read as _, Seek as _, SeekFrom};
+        let mut new = Vec::new();
+        fs::File::open(&self.log)
+            .and_then(|mut f| {
+                f.seek(SeekFrom::Start(self.offset))?;
+                f.read_to_end(&mut new)
+            })
+            .is_ok()
+            && String::from_utf8_lossy(&new).contains(HELPER_BOOT_EVENT)
+    }
+}
+
+/// Where hook output goes; `logs` shows it.
+fn hooks_log_path(controller_dir: &Path) -> PathBuf {
+    controller_dir.join("hooks.log")
+}
+
+/// Run one manifest hook in the guest as a session of its own, with a session's
+/// environment, in the project root. Its output goes to the hooks log.
+fn run_guest_hook(
+    instance: &VmCliInstance,
+    cwd: &Path,
+    name: &'static str,
+    cmd: &str,
+) -> Result<(), VmCliError> {
+    use crate::keeper::protocol::{Frame, SpawnRequest};
+    use std::io::Write as _;
+    let failed = |detail: String| {
+        VmCliError::layered(
+            ErrorLayer::Keeper,
+            format!(
+                "{}; its output is in `devcroft logs`",
+                crate::lifecycle::HookError::Failed { name, detail }
+            ),
+        )
+    };
+    let mut log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(hooks_log_path(&instance.meta.controller_dir))
+        .map_err(|e| VmCliError::StateIo(format!("hooks log: {e}")))?;
+    let io = |e: std::io::Error| VmCliError::StateIo(format!("hooks log: {e}"));
+    writeln!(log, "[hook {name}] $ {cmd}").map_err(io)?;
+    let started = Instant::now();
+    let mut session = VmKeeperClient::new(instance.keeper_socket(), HOOK_TIMEOUT)
+        .open_session(SpawnRequest {
+            cmd: instance
+                .meta
+                .shell
+                .clone()
+                .unwrap_or_else(|| "/bin/sh".to_owned()),
+            args: vec!["-c".to_owned(), cmd.to_owned()],
+            cwd: cwd.to_string_lossy().into_owned(),
+            env: vm_session_env(instance),
+            unset_env: Vec::new(),
+            temp_env: Vec::new(),
+            pty: None,
+        })
+        .map_err(|e| failed(e.to_string()))?;
+    session.close_stdin().map_err(|e| failed(e.to_string()))?;
+    let status = loop {
+        if started.elapsed() > HOOK_TIMEOUT {
+            return Err(failed(format!(
+                "still running after {}s",
+                HOOK_TIMEOUT.as_secs()
+            )));
+        }
+        match session.read_frame().map_err(|e| failed(e.to_string()))? {
+            Frame::Stdout(b) | Frame::Stderr(b) => log.write_all(&b).map_err(io)?,
+            Frame::Exit(status) => break status,
+            _ => {}
+        }
+    };
+    match (status.signal, status.code) {
+        (None, Some(0)) => Ok(()),
+        (Some(signal), _) => Err(failed(format!("killed by signal {signal}"))),
+        (None, Some(code)) => Err(failed(format!("exited with status {code}"))),
+        (None, None) => Err(failed("exited with unknown status".to_owned())),
+    }
+}
+
 /// Brings up or cold-restarts an opt-in VM sandbox on a qualified host.
 pub fn up_vm_instance(
     sandbox_name: &str,
@@ -1332,6 +1468,9 @@ pub fn up_vm_instance(
     let _lock = acquire_lifecycle_lock(&state_paths.lifecycle_lock)
         .map_err(|e| VmCliError::StateIo(format!("acquiring lifecycle lock: {e}")))?;
 
+    // Again under the lock: another `up` may have finished while this waited.
+    let existing_vm = load_vm_instance(sandbox_name)?;
+
     // Check if an existing VM instance is already healthy with matching egress/env config.
     if let Some(existing) = existing_vm.clone() {
         let helper_alive = existing
@@ -1356,7 +1495,8 @@ pub fn up_vm_instance(
             // that approval is gone; an untrusted one stays as it is.
             && (existing.meta.trusted_manifest_sha256.is_none()
                 || existing.meta.trusted_manifest_sha256 == opts.trusted_manifest_sha256);
-        if helper_alive && proxy_ok && same_env && !opts.recreate {
+        // An `up` that was interrupted in its hooks is not up.
+        if helper_alive && proxy_ok && same_env && !existing.meta.hooks_pending && !opts.recreate {
             let live_ctrl = probe_live_control(&existing.control_socket(), CONTROL_IO_TIMEOUT);
             let live_keeper =
                 VmKeeperClient::new(existing.keeper_socket(), CONTROL_IO_TIMEOUT).query();
@@ -1433,15 +1573,6 @@ pub fn up_vm_instance(
                 ),
             ));
         };
-        let (seed, _) = verify_artifact_file("store_seed", seed_path, &seed_entry.sha256)?;
-        let (prep_image, prep_sha) = verify_artifact_file(
-            "preparation_image",
-            &packaged.preparation_image,
-            &artifact_manifest.artifacts.preparation_image.sha256,
-        )?;
-        println!(
-            "devcroft: preparing the {provider} environment for aarch64-linux in a preparation VM..."
-        );
         let prep_started = Instant::now();
         let workspace =
             fs::canonicalize(project_root).map_err(|e| VmCliError::StateIo(e.to_string()))?;
@@ -1466,10 +1597,11 @@ pub fn up_vm_instance(
                 sha256: runtime_sha.clone(),
             },
             preparation_image: HelperArtifactInput {
-                path: prep_image,
-                sha256: prep_sha,
+                path: packaged.preparation_image.clone(),
+                sha256: artifact_manifest.artifacts.preparation_image.sha256.clone(),
             },
-            store_seed: &seed,
+            store_seed: seed_path,
+            store_seed_sha256: &seed_entry.sha256,
             protect: &prep_protect,
         })?;
         println!(
@@ -1766,6 +1898,7 @@ pub fn up_vm_instance(
     };
 
     let helper_log = endpoints.controller_dir.join("helper.log");
+    let mut limit = ReadyLimit::before_spawn(&helper_log);
     let host_proc = match spawn_detached_helper(
         &helper_path,
         &[OsStr::new("run"), launch_path.as_os_str()],
@@ -1783,7 +1916,6 @@ pub fn up_vm_instance(
 
     started.0.push(host_proc.clone());
 
-    let deadline = Instant::now() + READY_POLL_TIMEOUT;
     let observed_guest_state = loop {
         if !is_owned_helper_alive(&host_proc) {
             if let Some(proxy_id) = proxy_proc.as_ref() {
@@ -1807,7 +1939,7 @@ pub fn up_vm_instance(
         {
             break ctrl_reply.guest_state;
         }
-        if Instant::now() >= deadline {
+        if let Some(phase) = limit.exceeded() {
             terminate_owned_helper_group(&host_proc, Duration::from_secs(1));
             if let Some(proxy_id) = proxy_proc.as_ref() {
                 terminate_owned_helper_group(proxy_id, Duration::from_secs(1));
@@ -1818,11 +1950,11 @@ pub fn up_vm_instance(
                 ErrorLayer::Keeper,
                 if tail.is_empty() {
                     format!(
-                        "timed out waiting for VM readiness on {}",
+                        "timed out waiting for VM readiness on {}, while {phase}",
                         endpoints.control_socket.display()
                     )
                 } else {
-                    format!("timed out waiting for VM readiness:\n{tail}")
+                    format!("timed out waiting for VM readiness, while {phase}:\n{tail}")
                 },
             ));
         }
@@ -1857,6 +1989,19 @@ pub fn up_vm_instance(
         .map(|s| s.host_path.clone())
         .unwrap_or_else(|| PathBuf::from(CANONICAL_GUEST_WORKSPACE));
     let (provenance, guest_shell) = probe_guest_provenance(&endpoints.keeper_socket, &probe_cwd)?;
+    // `post_create` belongs to the create: once, or again when the `up` that
+    // owed it did not get past it.
+    let post_create = opts.hooks.post_create.as_deref().filter(|_| {
+        !restarted
+            || existing_vm
+                .as_ref()
+                .is_some_and(|vm| vm.meta.post_create_pending)
+    });
+    let hooks: Vec<(&'static str, &str)> = post_create
+        .map(|cmd| ("post_create", cmd))
+        .into_iter()
+        .chain(opts.hooks.post_start.as_deref().map(|c| ("post_start", c)))
+        .collect();
     let cli_meta = VmCliMetadata {
         schema: VM_CLI_META_SCHEMA_V1,
         sandbox_name: sandbox_name.to_owned(),
@@ -1892,17 +2037,41 @@ pub fn up_vm_instance(
         shell: guest_shell,
         trusted_manifest_sha256: opts.trusted_manifest_sha256.clone(),
         protect,
+        hooks_pending: !hooks.is_empty(),
+        post_create_pending: post_create.is_some(),
     };
 
     save_vm_state(&vm_state_path(&endpoints.controller_dir), &state)?;
     save_cli_metadata(&cli_meta_path(&endpoints.controller_dir), &cli_meta)?;
     started.recorded();
 
+    // Recorded before its hooks run, so an interrupted `up` leaves a VM that
+    // `down` can find. Sessions are refused until the hooks are done.
+    let mut instance = VmCliInstance {
+        meta: cli_meta,
+        state,
+    };
+    if !hooks.is_empty() {
+        let meta_path = cli_meta_path(&instance.meta.controller_dir);
+        // As the native log, this one covers one start.
+        let _ = fs::remove_file(hooks_log_path(&instance.meta.controller_dir));
+        for (name, cmd) in &hooks {
+            println!("devcroft: running hook `{name}`...");
+            if let Err(e) = run_guest_hook(&instance, &probe_cwd, name, cmd) {
+                down_vm_instance_inner(&instance)?;
+                return Err(e);
+            }
+            if *name == "post_create" {
+                instance.meta.post_create_pending = false;
+                save_cli_metadata(&meta_path, &instance.meta)?;
+            }
+        }
+        instance.meta.hooks_pending = false;
+        save_cli_metadata(&meta_path, &instance.meta)?;
+    }
+
     Ok(VmUpOutcome {
-        instance: VmCliInstance {
-            meta: cli_meta,
-            state,
-        },
+        instance,
         already_up: false,
         restarted,
     })
@@ -2143,6 +2312,10 @@ pub fn logs_vm_instance(
     })?;
     let mut contents = fs::read_to_string(&instance.meta.helper_log)
         .map_err(|e| VmCliError::StateIo(format!("{}: {e}", instance.meta.helper_log.display())))?;
+    if let Ok(hooks) = fs::read(hooks_log_path(&instance.meta.controller_dir)) {
+        contents.push_str("\n--- hooks ---\n");
+        contents.push_str(&String::from_utf8_lossy(&hooks));
+    }
     if let Some(proxy_log) = &instance.meta.proxy_log
         && let Ok(proxy_contents) = fs::read_to_string(proxy_log)
     {
@@ -2921,6 +3094,27 @@ pub fn explain_vm_why_path(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_boot_limit_starts_when_the_helper_has_verified_its_inputs() {
+        let log = std::env::temp_dir().join(format!("dc-vm-ready-{}", std::process::id()));
+        let event = format!("{{{HELPER_BOOT_EVENT}}}\n");
+        // An earlier boot's event is not this one's.
+        fs::write(&log, &event).unwrap();
+        let mut limit = ReadyLimit::before_spawn(&log);
+        assert_eq!(limit.exceeded(), None);
+        assert!(!limit.booting);
+        limit.deadline = Instant::now();
+        assert_eq!(limit.exceeded(), Some("verifying the boot artifacts"));
+
+        // Slow verification takes nothing from the boot.
+        fs::write(&log, format!("{event}{event}")).unwrap();
+        assert_eq!(limit.exceeded(), None);
+        assert!(limit.booting && limit.deadline > Instant::now() + BOOT_TIMEOUT / 2);
+        limit.deadline = Instant::now();
+        assert_eq!(limit.exceeded(), Some("booting"));
+        fs::remove_file(log).unwrap();
+    }
+
     #[test]
     fn an_up_that_fails_stops_what_it_started_and_a_recorded_one_does_not() {
         let dir = std::env::temp_dir().join(format!("dc-vm-started-{}", std::process::id()));

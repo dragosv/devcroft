@@ -110,6 +110,9 @@ pub struct Launch {
 }
 
 impl Launch {
+    /// Parses and checks the record. The artifacts' digests are the caller's
+    /// to check, with [`Launch::verify_artifacts`]: hashing a 6 GiB store takes
+    /// seconds, and `run` does it once, under its restriction.
     pub fn read(path: &Path) -> Result<Self, String> {
         let record_path = regular_file(path)?;
         if !path.is_absolute() || path != record_path {
@@ -148,7 +151,6 @@ impl Launch {
         }
         for artifact in [&mut cfg.kernel, &mut cfg.initramfs, &mut cfg.runtime] {
             artifact.path = regular_file(&artifact.path)?;
-            verify(artifact)?;
         }
         // A workload toolchain may come without a private data disk: VM mode
         // shares the project instead. A data disk still needs a toolchain.
@@ -157,7 +159,6 @@ impl Launch {
         }
         if let Some(artifact) = &mut cfg.workload {
             artifact.path = regular_file(&artifact.path)?;
-            verify(artifact)?;
         }
         cfg.state = regular_file(&cfg.state)?;
         if let Some(data) = &mut cfg.data {
@@ -262,6 +263,10 @@ impl Launch {
 
     pub fn control_socket(&self) -> PathBuf {
         self.instance_dir.join("control.sock")
+    }
+
+    pub fn verify_artifacts(&self) -> Result<(), String> {
+        self.artifacts().try_for_each(verify)
     }
 
     pub fn artifacts(&self) -> impl Iterator<Item = &Artifact> {
@@ -370,14 +375,27 @@ fn regular_file(path: &Path) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-pub fn verify(artifact: &Artifact) -> Result<(), String> {
+fn verify(artifact: &Artifact) -> Result<(), String> {
     if artifact.sha256.len() != 64 || !artifact.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("config: invalid SHA-256".into());
     }
     let mut hasher = Sha256::new();
     let mut file = File::open(&artifact.path).map_err(|e| format!("config: input: {e}"))?;
-    io::copy(&mut file, &mut hasher).map_err(|e| format!("config: hashing: {e}"))?;
-    let actual = format!("{:x}", hasher.finalize());
+    let mut buf = vec![0u8; 1024 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("config: hashing: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let actual: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
     if actual != artifact.sha256.to_ascii_lowercase() {
         return Err(format!(
             "config: SHA-256 mismatch: {}",

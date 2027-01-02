@@ -15,7 +15,8 @@ libc = "0.2"
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
+# 0.11 uses the CPU's SHA instructions on aarch64 without an assembly feature.
+sha2 = "0.11.0"
 
 [build-dependencies]
 sha2 = "0.10"

@@ -24,8 +24,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use super::cli_runtime::{
-    VM_GUEST_EGRESS_PROXY_PORT, VmCliError, cleanup_stale_sockets, create_zeroed_private_disk,
-    log_tail, probe_live_control, random_hex, send_live_shutdown, terminate_owned_helper_group,
+    ReadyLimit, VM_GUEST_EGRESS_PROXY_PORT, VmCliError, cleanup_stale_sockets,
+    create_zeroed_private_disk, log_tail, probe_live_control, random_hex, send_live_shutdown,
+    terminate_owned_helper_group, verify_artifact_file,
 };
 use super::contract::{ErrorLayer, HostProcessIdentity};
 use super::launcher::{
@@ -41,7 +42,6 @@ use crate::provider::ProviderKind;
 
 /// The accepted cold-preparation threshold (`fixtures/no-go-thresholds.json`).
 const PREPARATION_TIMEOUT: Duration = Duration::from_secs(600);
-const READY_TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_PROFILE_BYTES: usize = 32 * 1024 * 1024;
 
 /// The Linux devbox a preparation VM runs: `devbox` at nixpkgs
@@ -143,6 +143,7 @@ pub struct NixPreparation<'a> {
     pub runtime: HelperArtifactInput,
     pub preparation_image: HelperArtifactInput,
     pub store_seed: &'a Path,
+    pub store_seed_sha256: &'a str,
     /// What the project's flake must not change while it is evaluated.
     pub protect: &'a [HelperProtection],
 }
@@ -886,6 +887,30 @@ pub fn prepare_nix_store(p: &NixPreparation<'_>) -> Result<PreparedStore, VmCliE
         });
     }
 
+    // Only a new preparation uses these, and the seed alone is 6 GiB, so a
+    // reused store doesn't pay for hashing them.
+    let (store_seed, _) = verify_artifact_file("store_seed", p.store_seed, p.store_seed_sha256)?;
+    let (prep_image, _) = verify_artifact_file(
+        "preparation_image",
+        &p.preparation_image.path,
+        &p.preparation_image.sha256,
+    )?;
+    let p = &NixPreparation {
+        store_seed: &store_seed,
+        preparation_image: HelperArtifactInput {
+            path: prep_image,
+            sha256: p.preparation_image.sha256.clone(),
+        },
+        kernel: p.kernel.clone(),
+        initramfs: p.initramfs.clone(),
+        runtime: p.runtime.clone(),
+        ..*p
+    };
+    println!(
+        "devcroft: preparing the {} environment for aarch64-linux in a preparation VM...",
+        p.provider.name()
+    );
+
     let inst = prep_instance_dir(p.controller_dir)?;
     if inst.exists() {
         cleanup_stale_sockets(&inst);
@@ -988,6 +1013,7 @@ fn run_preparation(
     )
     .map_err(|e| layered(e.layer(), e.to_string()))?;
     let log = endpoints.controller_dir.join("prep-helper.log");
+    let mut limit = ReadyLimit::before_spawn(&log);
     let helper = spawn_detached_helper(
         p.helper,
         &[OsStr::new("run"), launch_path.as_os_str()],
@@ -995,7 +1021,7 @@ fn run_preparation(
     )
     .map_err(|e| layered(e.layer(), e.to_string()))?;
 
-    let outcome = drive(p, endpoints, &helper, &log);
+    let outcome = drive(p, endpoints, &helper, &log, &mut limit);
     // Always stop the preparation VM; an orderly stop unmounts the store.
     let nonce = random_hex(32);
     let _ = send_live_shutdown(&endpoints.control_socket, &nonce, Duration::from_secs(10));
@@ -1022,8 +1048,8 @@ fn drive(
     endpoints: &super::launcher::VmEndpointPaths,
     helper: &HostProcessIdentity,
     log: &Path,
+    limit: &mut ReadyLimit,
 ) -> Result<Vec<u8>, VmCliError> {
-    let deadline = Instant::now() + READY_TIMEOUT;
     loop {
         if !is_owned_helper_alive(helper) {
             return Err(layered(
@@ -1041,11 +1067,11 @@ fn drive(
         {
             break;
         }
-        if Instant::now() >= deadline {
+        if let Some(phase) = limit.exceeded() {
             return Err(layered(
                 ErrorLayer::Keeper,
                 format!(
-                    "preparation VM was not ready in time:\n{}",
+                    "preparation VM was not ready in time, while {phase}:\n{}",
                     log_tail(log, 20)
                 ),
             ));

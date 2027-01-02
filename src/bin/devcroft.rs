@@ -3707,6 +3707,11 @@ fn cli_up(args: &[String]) -> i32 {
             env_forward: manifest.env.forward.clone(),
             direct_credentials: access.credentials,
             trusted_manifest_sha256: access.trusted_manifest_sha256,
+            hooks: if skip_hooks {
+                Default::default()
+            } else {
+                manifest.hooks.clone()
+            },
         };
         return match devcroft::vm::up_vm_instance(
             &manifest.sandbox.name,
@@ -9423,7 +9428,17 @@ fn check_vm_attach(vm: &devcroft::vm::VmCliInstance, cmd: &str) -> Result<(), i3
     .map_err(|msg| {
         eprintln!("devcroft {cmd}: config: {msg}");
         2
-    })
+    })?;
+    // As native, where the keeper runs them before it accepts a connection.
+    if vm.meta.hooks_pending {
+        eprintln!(
+            "devcroft {cmd}: keeper: the hooks of VM sandbox '{}' have not finished; wait for \
+             `devcroft up --vm`, or run it again if it was interrupted",
+            vm.meta.sandbox_name
+        );
+        return Err(5);
+    }
+    Ok(())
 }
 
 /// Check attach admission (D8) for an already-healthy sandbox. Refusals go

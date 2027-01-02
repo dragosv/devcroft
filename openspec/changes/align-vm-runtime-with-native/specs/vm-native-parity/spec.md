@@ -51,6 +51,37 @@ backend, so VM mode doesn't add it first.
 - **THEN** it exits with the config exit code, names the source, and points at the
   project's environment
 
+### Requirement: The manifest's hooks run in the guest
+
+`up --vm` SHALL run `hooks.post_create` in the guest after the create, and again
+at the next `up` if it has not succeeded, and `hooks.post_start` at every start.
+Both SHALL run as sandbox sessions do, with the same environment and network
+policy, in the project root. No session SHALL be admitted until they finish. A
+failing hook SHALL stop the VM and fail `up` at layer `keeper`, naming the hook,
+and its output SHALL appear in `logs`. `--skip-hooks` SHALL run neither.
+
+#### Scenario: A hook fails
+
+- **WHEN** `post_create` exits non-zero during `devcroft up --vm`
+- **THEN** `up` exits with the keeper exit code and names `post_create`
+- **AND** `post_start` does not run, and the next `up --vm` runs `post_create` again
+
+#### Scenario: A session arrives while a hook runs
+
+- **WHEN** `devcroft exec` runs while `up --vm` is still in a hook
+- **THEN** it is refused, saying that the hooks have not finished
+
+### Requirement: A slow machine does not fail a VM start
+
+The time the helper spends verifying boot artifacts SHALL NOT count against the
+limit on booting the guest. The helper SHALL verify each artifact's digest once
+per boot, after it restricts itself and before the VM can read the artifact.
+
+#### Scenario: Verification is slow
+
+- **WHEN** hashing a project's store disk takes longer than the boot limit
+- **THEN** `up --vm` still waits the whole boot limit for the guest afterwards
+
 ### Requirement: A provider the guest target cannot use is refused by name
 
 When the provider, its lock or one of its packages cannot be resolved for the

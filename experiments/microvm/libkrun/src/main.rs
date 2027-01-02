@@ -88,6 +88,7 @@ fn entry() -> Result<(), String> {
     }
     let cfg = Launch::read(Path::new(&args[2]))?;
     if args[1] == "check" {
+        cfg.verify_artifacts()?;
         println!(
             "{}",
             serde_json::json!({"schema":1,"revision":REVISION,
@@ -135,11 +136,9 @@ fn entry() -> Result<(), String> {
         "before":"payload-and-vmm-build","revision":REVISION})
     );
 
-    // Hash again under restriction immediately before handing paths to libkrun.
+    // Hash under restriction immediately before handing paths to libkrun.
     // These are experiment-owned immutable inputs, not attacker-writable paths.
-    for artifact in cfg.artifacts() {
-        config::verify(artifact)?;
-    }
+    cfg.verify_artifacts()?;
     boot(&cfg)
 }
 

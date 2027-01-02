@@ -456,6 +456,8 @@ fn vm_ssh_config_gates_on_trusted_editor_grant_and_preserves_native_default() {
         shell: None,
         trusted_manifest_sha256: None,
         protect: Vec::new(),
+        hooks_pending: false,
+        post_create_pending: false,
     };
     fs::write(
         ctrl.join("vm-cli.json"),
@@ -2060,6 +2062,117 @@ fn exec_sh(h: &TempHarness, cwd: &Path, script: &str) -> (i32, String, String) {
         String::from_utf8_lossy(&out.stdout).into_owned(),
         String::from_utf8_lossy(&out.stderr).into_owned(),
     )
+}
+
+/// A VM runs the manifest's `[hooks]` as native does: `post_create` once,
+/// `post_start` at every start, in the sandbox, before any session; a failing
+/// one fails `up` at layer `keeper`, and its output is in `logs`.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn real_libkrun_vm_runs_manifest_hooks_e2e() {
+    let mut h = TempHarness::new("hooks");
+    let Some(bundle) = local_bundle(&h, "kernel-virtiofs", "stage-b-shares") else {
+        eprintln!(
+            "skipping real_libkrun_vm_runs_manifest_hooks_e2e: local microVM artifacts absent"
+        );
+        return;
+    };
+    h.sandbox_to_cleanup = Some("vmhooks".into());
+    let proj = h.root.join("vmhooks");
+    let bundle = bundle.to_str().unwrap().to_owned();
+    let write = |create: &str, start: &str| {
+        write_project_manifest(&proj, "vmhooks", "flox");
+        let path = proj.join("devcroft.toml");
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(
+            &path,
+            format!(
+                "{text}\n[env.vars]\nHOOK_VAR = \"from-manifest\"\n\n[hooks]\npost_create = {create:?}\npost_start = {start:?}\n"
+            ),
+        )
+        .unwrap();
+    };
+    let up = |extra: &[&str]| {
+        let mut args = vec!["up", "--vm", "--vm-manifest", bundle.as_str()];
+        args.extend(extra);
+        h.run_in(&proj, &args, &[])
+    };
+    let order = || fs::read_to_string(proj.join("order")).unwrap_or_default();
+
+    // A failing `post_create` fails `up`, stops the VM, and is owed again.
+    write(
+        "echo create-output; echo failed >> order; exit 7",
+        "echo start >> order",
+    );
+    let out = up(&[]);
+    let text = stdout_and_stderr(&out);
+    assert_eq!(out.status.code(), Some(5), "{text}");
+    assert!(
+        text.contains("keeper: hook `post_create` failed: exited with status 7"),
+        "{text}"
+    );
+    assert_eq!(
+        order(),
+        "failed\n",
+        "post_start must not follow a failed post_create"
+    );
+    let logs = stdout_and_stderr(&h.run_in(&proj, &["logs"], &[]));
+    assert!(logs.contains("create-output"), "{logs}");
+    let refused = h.run_in(&proj, &["exec", "--", "/bin/sh", "-c", "true"], &[]);
+    assert_eq!(
+        refused.status.code(),
+        Some(5),
+        "{}",
+        stdout_and_stderr(&refused)
+    );
+
+    // While a hook runs, no session is admitted; then both hooks have run, in
+    // Linux, in the project, with a session's environment.
+    write(
+        "touch running; while [ ! -e go ]; do :; done; echo create-$(uname -s)-$HOOK_VAR >> order",
+        "echo start >> order",
+    );
+    std::thread::scope(|s| {
+        let running = s.spawn(|| up(&[]));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        while !proj.join("running").exists()
+            && !running.is_finished()
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let early = h.run_in(&proj, &["exec", "--", "/bin/sh", "-c", "true"], &[]);
+        fs::write(proj.join("go"), "").unwrap();
+        let out = running.join().unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", stdout_and_stderr(&out));
+        let early_text = stdout_and_stderr(&early);
+        assert_eq!(early.status.code(), Some(5), "{early_text}");
+        assert!(early_text.contains("have not finished"), "{early_text}");
+    });
+    assert_eq!(order(), "failed\ncreate-Linux-from-manifest\nstart\n");
+    let (code, _, err) = exec_sh(&h, &proj, "true");
+    assert_eq!(code, 0, "{err}");
+
+    // An `up` of a running VM runs nothing; a restart runs `post_start` only.
+    assert_eq!(up(&[]).status.code(), Some(0));
+    assert!(order().ends_with("manifest\nstart\n"), "{}", order());
+    assert_eq!(h.run_in(&proj, &["down"], &[]).status.code(), Some(0));
+    assert_eq!(up(&[]).status.code(), Some(0));
+    assert!(order().ends_with("manifest\nstart\nstart\n"), "{}", order());
+
+    // `--skip-hooks` runs neither, `--recreate` owes `post_create` again.
+    let before = order();
+    assert_eq!(
+        up(&["--recreate", "--yes", "--skip-hooks"]).status.code(),
+        Some(0)
+    );
+    assert_eq!(order(), before);
+    let out = up(&["--recreate", "--yes"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stdout_and_stderr(&out));
+    assert_eq!(
+        order(),
+        format!("{before}create-Linux-from-manifest\nstart\n")
+    );
 }
 
 /// `align-vm-runtime-with-native` D6: the project, the sandbox HOME and its
