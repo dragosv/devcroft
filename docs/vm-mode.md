@@ -128,6 +128,7 @@ devcroft rm --yes
 - **Flox**: the preparation image carries Flox 1.14.1, pinned by hash, so no VM contacts Flox's cache or trusts its key. Every locked package must be on cache.nixos.org; one that isn't (from FloxHub, or unfree) is refused by name, not built from source.
 - **Refused providers**: `up --vm` refuses a lock or flake without `aarch64-linux`, and a Flox lock that lags its manifest, before the project's VM starts. It never substitutes the bundle's own tools.
 - **Hooks**: `[hooks] post_create` and `post_start` run in the guest as they do natively, before any session is admitted. Each may take 10 minutes. A failing one stops the VM and fails `up`; `devcroft logs` shows its output.
+- **Manifest keys**: `up --vm` refuses `[ssh] forward_agent`, and a `[runtime] generation` this devcroft doesn't embed. It doesn't apply `[identity] user`, `[network] ports` or `[network] loopback` yet, and says so: guest sessions run as root, and a server in the guest can't listen on a TCP port.
 - **Tooling layer**: `up --vm` refuses `--tools` and a `[tools]` table in your user configuration. Declare the tools in the project's environment.
 - **Reused environments**: a prepared environment is reused until the provider's definition and lock files change, or any `.nix` file in a `nix` or `devenv` project. A definition that reads another kind of file, such as `rust-toolchain.toml`, isn't prepared again when only that file changes.
 - **Darwin-only providers**: `provider = "swift"` refuses VM execution rather than silently falling back to native.

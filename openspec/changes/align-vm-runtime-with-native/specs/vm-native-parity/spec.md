@@ -71,6 +71,25 @@ and its output SHALL appear in `logs`. `--skip-hooks` SHALL run neither.
 - **WHEN** `devcroft exec` runs while `up --vm` is still in a hook
 - **THEN** it is refused, saying that the hooks have not finished
 
+### Requirement: Manifest keys a guest cannot honor are named
+
+`up --vm` SHALL refuse at layer `config`, before creating state, a
+`[runtime] generation` this devcroft doesn't embed, as native does, and
+`[ssh] forward_agent`. While a guest can't apply `[identity] user`,
+`[network] ports` or `[network] loopback`, `up --vm` SHALL say so in one line
+for each aspect that names the value. No manifest key SHALL be dropped in silence.
+
+#### Scenario: The project pins another runtime generation
+
+- **WHEN** `[runtime] generation` differs from the one devcroft embeds and
+  `up --vm` runs
+- **THEN** it exits with the config exit code, naming both generations
+
+#### Scenario: The project declares a port
+
+- **WHEN** `[network] ports` names a port and `up --vm` runs
+- **THEN** one warning names that port and says that the guest can't listen on it
+
 ### Requirement: A slow machine does not fail a VM start
 
 The time the helper spends verifying boot artifacts SHALL NOT count against the

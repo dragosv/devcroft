@@ -233,6 +233,20 @@ pub fn materialize(artifact_dir: &std::path::Path, exe: &std::path::Path) -> std
 
 pub use names::*;
 
+/// Refuse a project that pins (`[runtime] generation`) a runtime other than
+/// the one this binary embeds (`add-own-userland` D2).
+pub fn check_pin(pinned: Option<u32>) -> Result<(), String> {
+    match pinned {
+        Some(pinned) if pinned != GENERATION => Err(format!(
+            "this project pins runtime generation {pinned} (`[runtime] generation = \
+             {pinned}` in devcroft.toml), but this devcroft embeds generation {GENERATION}; \
+             install a devcroft whose runtime is generation {pinned}, or pin \
+             generation {GENERATION} after checking what it changes (docs/base-runtime.md)"
+        )),
+        _ => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

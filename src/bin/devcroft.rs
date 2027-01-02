@@ -3678,6 +3678,41 @@ fn cli_up(args: &[String]) -> i32 {
             sandbox: manifest.sandbox,
             ..access.manifest
         };
+        // What the manifest asks for and a guest can't do: refused, or said.
+        let refusal = devcroft::runtime::check_pin(manifest.runtime.generation)
+            .err()
+            .or_else(|| {
+                manifest.ssh.forward_agent.then(|| {
+                    "`[ssh] forward_agent` is not supported in VM mode; remove it, or drop --vm"
+                        .to_owned()
+                })
+            });
+        if let Some(why) = refusal {
+            eprintln!("devcroft up: config: {why}");
+            return 2;
+        }
+        eprintln!(
+            "devcroft: this sandbox runs as root in its own VM: the guest has no user database \
+             yet, so the name {:?} is not available inside",
+            manifest.identity.user
+        );
+        let any_port = manifest.network.loopback == devcroft::config::NetworkLoopback::Any;
+        if any_port || !manifest.network.ports.is_empty() {
+            let declared: Vec<String> = any_port
+                .then(|| "`loopback = \"any\"`".to_owned())
+                .into_iter()
+                .chain((!manifest.network.ports.is_empty()).then(|| {
+                    let ports: Vec<String> =
+                        manifest.network.ports.iter().map(u16::to_string).collect();
+                    format!("`ports` ({})", ports.join(", "))
+                }))
+                .collect();
+            eprintln!(
+                "devcroft: warning: VM mode does not apply `[network]` {} yet, so a server in \
+                 the guest cannot listen on a TCP port; run it without --vm",
+                declared.join(" and ")
+            );
+        }
         if access.just_invalidated {
             eprintln!(
                 "devcroft: approval invalidated because devcroft.toml changed; \

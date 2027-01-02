@@ -941,23 +941,13 @@ fn up_locked(
     // `add-own-userland` D2: the project's pin is checked before anything
     // else, since a mismatch means this binary carries a different runtime
     // than the one the project was written against.
-    match manifest.runtime.generation {
-        Some(pinned) if pinned != crate::runtime::GENERATION => {
-            return Err(UpError::Config(format!(
-                "this project pins runtime generation {pinned} (`[runtime] generation = \
-                 {pinned}` in devcroft.toml), but this devcroft embeds generation {}; \
-                 install a devcroft whose runtime is generation {pinned}, or pin \
-                 generation {} after checking what it changes (docs/base-runtime.md)",
-                crate::runtime::GENERATION,
-                crate::runtime::GENERATION
-            )));
-        }
-        Some(_) => {}
-        None => eprintln!(
+    crate::runtime::check_pin(manifest.runtime.generation).map_err(UpError::Config)?;
+    if manifest.runtime.generation.is_none() {
+        eprintln!(
             "devcroft: runtime generation {g} (this project does not pin one; add \
              `[runtime]` with `generation = {g}` to devcroft.toml to pin it)",
             g = crate::runtime::GENERATION
-        ),
+        );
     }
     let initial_grants = policy::compile(manifest)
         .to_capability_plan()

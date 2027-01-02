@@ -2064,6 +2064,89 @@ fn exec_sh(h: &TempHarness, cwd: &Path, script: &str) -> (i32, String, String) {
     )
 }
 
+/// Manifest keys a guest can't honor are refused, or named in one line each;
+/// none is dropped in silence.
+#[test]
+fn up_vm_names_the_manifest_keys_it_cannot_apply() {
+    let h = TempHarness::new("manifestkeys");
+    let proj = h.root.join("vmkeys");
+    let up = |extra: &str| {
+        write_project_manifest(&proj, "vmkeys", "nix");
+        let path = proj.join("devcroft.toml");
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(&path, format!("{text}\n{extra}")).unwrap();
+        let out = h.run_in(&proj, &["up", "--vm"], &[]);
+        (out.status.code(), stdout_and_stderr(&out))
+    };
+    for (extra, says) in [
+        (
+            "[runtime]\ngeneration = 9999\n",
+            "pins runtime generation 9999",
+        ),
+        (
+            "[ssh]\nforward_agent = true\n",
+            "`[ssh] forward_agent` is not supported in VM mode",
+        ),
+    ] {
+        let (code, said) = up(extra);
+        assert_eq!(code, Some(2), "{said}");
+        assert!(said.contains("config: ") && said.contains(says), "{said}");
+        assert!(!h.home.join(".local/share/devcroft/vmkeys").exists());
+    }
+    let (_, said) = up(&format!(
+        "[runtime]\ngeneration = {}\n\n[identity]\nuser = \"alice\"\n\n[network]\nports = [5432, 8000]\nloopback = \"any\"\n",
+        devcroft::runtime::GENERATION
+    ));
+    assert!(!said.contains("pins runtime"), "{said}");
+    assert_eq!(
+        said.matches("\"alice\" is not available inside").count(),
+        1,
+        "{said}"
+    );
+    assert_eq!(
+        said.matches("does not apply `[network]`").count(),
+        1,
+        "{said}"
+    );
+    assert!(
+        said.contains("`loopback = \"any\"` and `ports` (5432, 8000)"),
+        "{said}"
+    );
+    let (_, said) = up("");
+    assert!(!said.contains("does not apply `[network]`"), "{said}");
+}
+
+/// What those lines say is so in a real guest: sessions are uid 0, and a
+/// declared port can't be listened on.
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[test]
+fn real_libkrun_vm_unapplied_manifest_keys_are_as_reported_e2e() {
+    let mut h = TempHarness::new("keys");
+    let Some(bundle) = local_bundle(&h, "kernel-virtiofs", "stage-b-shares") else {
+        eprintln!(
+            "skipping real_libkrun_vm_unapplied_manifest_keys_are_as_reported_e2e: local microVM artifacts absent"
+        );
+        return;
+    };
+    h.sandbox_to_cleanup = Some("vmkeys".into());
+    let proj = h.root.join("vmkeys");
+    write_project_manifest(&proj, "vmkeys", "flox");
+    let path = proj.join("devcroft.toml");
+    let text = fs::read_to_string(&path).unwrap();
+    fs::write(&path, format!("{text}\n[network]\nports = [5555]\n")).unwrap();
+    let out = h.run_in(
+        &proj,
+        &["up", "--vm", "--vm-manifest", bundle.to_str().unwrap()],
+        &[],
+    );
+    assert_eq!(out.status.code(), Some(0), "{}", stdout_and_stderr(&out));
+    let (code, uid, err) = exec_sh(&h, &proj, "id -u");
+    assert_eq!((code, uid.trim()), (0, "0"), "{err}");
+    let (code, _, err) = exec_sh(&h, &proj, "/bin/busybox nc -l -p 5555 -w 1 </dev/null");
+    assert_ne!(code, 0);
+    assert!(err.contains("Permission denied"), "{err}");
+}
+
 /// A VM runs the manifest's `[hooks]` as native does: `post_create` once,
 /// `post_start` at every start, in the sandbox, before any session; a failing
 /// one fails `up` at layer `keeper`, and its output is in `logs`.
