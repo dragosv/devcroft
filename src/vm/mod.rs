@@ -34,7 +34,7 @@ pub use authority::{
 };
 pub use cli_runtime::{
     DEFAULT_VM_MEMORY_MIB, DEFAULT_VM_VCPUS, InstallLocalVmBundleRequest, InstalledVmBundleSummary,
-    LiveControlReply, VM_GUEST_EGRESS_PROXY_PORT, VmAuthorityPlan, VmBrokerSessionEntry,
+    Instance, LiveControlReply, VM_GUEST_EGRESS_PROXY_PORT, VmAuthorityPlan, VmBrokerSessionEntry,
     VmCliError, VmCliInstance, VmCliMetadata, VmLiveStatus, VmUpOptions, VmUpOutcome, VmWhyVerdict,
     current_grant_timestamp, down_vm_instance, expected_protections, expected_share_paths,
     explain_vm_why_env, explain_vm_why_host, explain_vm_why_path, export_vm_disk,

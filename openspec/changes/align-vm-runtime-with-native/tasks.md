@@ -53,8 +53,8 @@
 
 ## 7. Structure
 
-- [ ] 7.1 Add one instance resolver returning native or VM, and replace per-command `load_vm_instance` branching in `src/bin/devcroft.rs`. Review finding 6.
-- [ ] 7.2 Split `src/vm/cli_runtime.rs` into lifecycle, authority, workspace and rendering modules.
+- [x] 7.1 Add one instance resolver returning native or VM, and replace per-command `load_vm_instance` branching in `src/bin/devcroft.rs`. Review finding 6. Done 2027-01-02: `vm::Instance::find`, which every command reaches through `resolve_instance`. `up`, `status`, `logs`, `policy` and `why` used to take a VM whose record could not be read for a native sandbox (`an_unreadable_vm_record_is_never_taken_for_a_native_sandbox`).
+- [x] 7.2 Split `src/vm/cli_runtime.rs` into lifecycle, authority, workspace and rendering modules. Done 2027-01-02 as `src/vm/cli_runtime/`, with a fifth module for the artifact bundle; definitions moved unchanged.
 
 ## 8. CLI surface and docs
 

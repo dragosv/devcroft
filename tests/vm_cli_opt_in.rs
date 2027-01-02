@@ -2073,6 +2073,36 @@ fn exec_sh(h: &TempHarness, cwd: &Path, script: &str) -> (i32, String, String) {
     )
 }
 
+/// A VM whose record can't be read is an error in every command, never a native
+/// sandbox of the same name.
+#[test]
+fn an_unreadable_vm_record_is_never_taken_for_a_native_sandbox() {
+    let h = TempHarness::new("vmrecord");
+    let proj = h.root.join("vmrecord");
+    write_project_manifest(&proj, "vmrecord", "nix");
+    let ctrl = h.home.join(".local/share/devcroft/vmrecord/vm-ctrl");
+    fs::create_dir_all(&ctrl).unwrap();
+    for args in [
+        &["up"][..],
+        &["status"],
+        &["logs"],
+        &["policy", "--render"],
+        &["policy", "--diff"],
+        &["why", "--path", "/etc/hosts", "--op", "read"],
+        &["exec", "--", "true"],
+        &["shell"],
+        &["down"],
+        &["rm", "--yes"],
+    ] {
+        fs::write(ctrl.join("vm-state.json"), "not json").unwrap();
+        let out = h.run_in(&proj, args, &[]);
+        let said = stdout_and_stderr(&out);
+        assert_ne!(out.status.code(), Some(0), "{args:?}: {said}");
+        assert!(said.contains("VM state"), "{args:?}: {said}");
+        assert!(ctrl.join("vm-state.json").exists(), "{args:?}: {said}");
+    }
+}
+
 /// Manifest keys a guest can't honor are refused; none is dropped in silence.
 #[test]
 fn up_vm_names_the_manifest_keys_it_cannot_apply() {

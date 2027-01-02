@@ -9,6 +9,8 @@ use std::os::fd::{FromRawFd, RawFd};
 use std::os::unix::net::UnixListener;
 use std::sync::Arc;
 
+use devcroft::vm::Instance;
+
 use devcroft::keeper::{Keeper, LocalSessionBackend, Registry, SessionBackend};
 
 fn main() {
@@ -380,20 +382,9 @@ fn cli_exec(args: &[String]) -> i32 {
         },
     };
 
-    match devcroft::vm::load_vm_instance(&sandbox_name) {
-        Ok(Some(vm)) => {
-            if !vm
-                .state
-                .host_process
-                .as_ref()
-                .is_some_and(devcroft::vm::is_owned_helper_alive)
-            {
-                eprintln!(
-                    "devcroft exec: VM sandbox '{sandbox_name}' is not running; run `devcroft up --vm` first"
-                );
-                return 5;
-            }
-            if let Err(code) = check_vm_attach(&vm, "exec") {
+    match resolve_instance(&sandbox_name, "exec") {
+        Ok(Instance::Vm(vm)) => {
+            if let Err(code) = check_vm_running(&vm, "exec") {
                 return code;
             }
             let req = devcroft::exec::ExecRequest {
@@ -414,11 +405,8 @@ fn cli_exec(args: &[String]) -> i32 {
                 }
             };
         }
-        Ok(None) => {}
-        Err(e) => {
-            eprintln!("devcroft exec: {e}");
-            return e.exit_code();
-        }
+        Ok(Instance::Native) => {}
+        Err(code) => return code,
     }
 
     if !no_up && let Err((msg, code)) = maybe_auto_up(&sandbox_name, &cwd) {
@@ -479,20 +467,9 @@ fn cli_shell(args: &[String]) -> i32 {
         },
     };
 
-    match devcroft::vm::load_vm_instance(&sandbox_name) {
-        Ok(Some(vm)) => {
-            if !vm
-                .state
-                .host_process
-                .as_ref()
-                .is_some_and(devcroft::vm::is_owned_helper_alive)
-            {
-                eprintln!(
-                    "devcroft shell: VM sandbox '{sandbox_name}' is not running; run `devcroft up --vm` first"
-                );
-                return 5;
-            }
-            if let Err(code) = check_vm_attach(&vm, "shell") {
+    match resolve_instance(&sandbox_name, "shell") {
+        Ok(Instance::Vm(vm)) => {
+            if let Err(code) = check_vm_running(&vm, "shell") {
                 return code;
             }
             let req = devcroft::exec::ShellRequest {
@@ -512,11 +489,8 @@ fn cli_shell(args: &[String]) -> i32 {
                 }
             };
         }
-        Ok(None) => {}
-        Err(e) => {
-            eprintln!("devcroft shell: {e}");
-            return e.exit_code();
-        }
+        Ok(Instance::Native) => {}
+        Err(code) => return code,
     }
 
     if !no_up && let Err((msg, code)) = maybe_auto_up(&sandbox_name, &cwd) {
@@ -607,20 +581,9 @@ fn cli_proxy(args: &[String]) -> i32 {
 
     // VM instances keep their own per-instance SSH host key and authorized key,
     // so route directly to `vm.ssh_socket()` without running native keygen/auto-up.
-    match devcroft::vm::load_vm_instance(&sandbox_name) {
-        Ok(Some(vm)) => {
-            if !vm
-                .state
-                .host_process
-                .as_ref()
-                .is_some_and(devcroft::vm::is_owned_helper_alive)
-            {
-                eprintln!(
-                    "devcroft proxy: VM sandbox '{sandbox_name}' is not running; run `devcroft up --vm` first"
-                );
-                return 5;
-            }
-            if let Err(code) = check_vm_attach(&vm, "proxy") {
+    match resolve_instance(&sandbox_name, "proxy") {
+        Ok(Instance::Vm(vm)) => {
+            if let Err(code) = check_vm_running(&vm, "proxy") {
                 return code;
             }
             return match devcroft::ssh::proxy_socket(&vm.ssh_socket()) {
@@ -631,11 +594,8 @@ fn cli_proxy(args: &[String]) -> i32 {
                 }
             };
         }
-        Ok(None) => {}
-        Err(e) => {
-            eprintln!("devcroft proxy: {e}");
-            return e.exit_code();
-        }
+        Ok(Instance::Native) => {}
+        Err(code) => return code,
     }
 
     // ssh spec's key-management requirement: any ssh-related command
@@ -784,19 +744,16 @@ fn cli_ssh_config(args: &[String]) -> i32 {
 }
 
 fn cli_vm_ssh_config(sandbox_name: &str, write: bool) -> i32 {
-    let vm = match devcroft::vm::load_vm_instance(sandbox_name) {
-        Ok(Some(vm)) => vm,
-        Ok(None) => {
+    let vm = match resolve_instance(sandbox_name, "ssh-config") {
+        Ok(Instance::Vm(vm)) => vm,
+        Ok(Instance::Native) => {
             eprintln!(
                 "devcroft ssh-config: '{sandbox_name}' is not a VM instance; run `devcroft ssh-config{}` without a name for native *.devcroft",
                 if write { " --write" } else { "" }
             );
             return 2;
         }
-        Err(e) => {
-            eprintln!("devcroft ssh-config: {e}");
-            return e.exit_code();
-        }
+        Err(code) => return code,
     };
     let project = match devcroft::vm::ProjectIdentity::from_root(&vm.meta.project_root) {
         Ok(p) => p,
@@ -3813,12 +3770,16 @@ fn cli_up(args: &[String]) -> i32 {
         };
     }
 
-    if let Ok(Some(_)) = devcroft::vm::load_vm_instance(&manifest.sandbox.name) {
-        eprintln!(
-            "devcroft up: config: sandbox '{}' is an existing VM instance; run `devcroft up --vm` or `devcroft rm {}` first",
-            manifest.sandbox.name, manifest.sandbox.name
-        );
-        return 2;
+    match resolve_instance(&manifest.sandbox.name, "up") {
+        Ok(Instance::Native) => {}
+        Ok(Instance::Vm(_)) => {
+            eprintln!(
+                "devcroft up: config: sandbox '{}' is an existing VM instance; run `devcroft up --vm` or `devcroft rm {}` first",
+                manifest.sandbox.name, manifest.sandbox.name
+            );
+            return 2;
+        }
+        Err(code) => return code,
     }
 
     let (user_config, tools) = match select_tools_layer(tools_flag.as_deref(), "up") {
@@ -3951,8 +3912,8 @@ fn cli_down(args: &[String]) -> i32 {
         Ok(name) => name,
         Err(code) => return code,
     };
-    match devcroft::vm::load_vm_instance(&name) {
-        Ok(Some(_)) => match devcroft::vm::down_vm_instance(&name) {
+    match resolve_instance(&name, "down") {
+        Ok(Instance::Vm(_)) => match devcroft::vm::down_vm_instance(&name) {
             Ok(outcome) => {
                 let stop_label = match outcome.classification {
                     devcroft::vm::StopClassification::Orderly => "orderly",
@@ -3975,11 +3936,8 @@ fn cli_down(args: &[String]) -> i32 {
                 return e.exit_code();
             }
         },
-        Ok(None) => {}
-        Err(e) => {
-            eprintln!("devcroft down: {e}");
-            return e.exit_code();
-        }
+        Ok(Instance::Native) => {}
+        Err(code) => return code,
     }
     match devcroft::lifecycle::down(&name) {
         Ok(()) => {
@@ -4013,8 +3971,8 @@ fn cli_rm(args: &[String]) -> i32 {
         return 2;
     }
 
-    match devcroft::vm::load_vm_instance(&name) {
-        Ok(Some(_)) => match devcroft::vm::rm_vm_instance(&name) {
+    match resolve_instance(&name, "rm") {
+        Ok(Instance::Vm(_)) => match devcroft::vm::rm_vm_instance(&name) {
             Ok(_) => {
                 println!("devcroft: removed all VM state for '{name}'.");
                 return 0;
@@ -4024,11 +3982,8 @@ fn cli_rm(args: &[String]) -> i32 {
                 return e.exit_code();
             }
         },
-        Ok(None) => {}
-        Err(e) => {
-            eprintln!("devcroft rm: {e}");
-            return e.exit_code();
-        }
+        Ok(Instance::Native) => {}
+        Err(code) => return code,
     }
 
     match devcroft::lifecycle::rm(&name) {
@@ -4153,9 +4108,11 @@ fn print_vm_status(st: &devcroft::vm::VmLiveStatus) {
 /// `status` for a VM instance, or `None` when `name` isn't one. `extras`
 /// names the options given that only native sandboxes answer.
 fn vm_status(name: &str, extras: &[&str]) -> Option<i32> {
-    let Ok(Some(_)) = devcroft::vm::load_vm_instance(name) else {
-        return None;
-    };
+    match resolve_instance(name, "status") {
+        Ok(Instance::Vm(_)) => {}
+        Ok(Instance::Native) => return None,
+        Err(code) => return Some(code),
+    }
     if let Some(code) = refuse_for_vm("status", name, extras) {
         return Some(code);
     }
@@ -4169,6 +4126,29 @@ fn vm_status(name: &str, extras: &[&str]) -> Option<i32> {
             e.exit_code()
         }
     })
+}
+
+/// What `name` stands for, decided here for every command. A VM whose record
+/// can't be read is an error, never a native sandbox of that name.
+fn resolve_instance(name: &str, cmd: &str) -> Result<Instance, i32> {
+    Instance::find(name).map_err(|e| {
+        eprintln!("devcroft {cmd}: {e}");
+        e.exit_code()
+    })
+}
+
+/// A VM that a session can attach to: its helper is alive, and it admits
+/// sessions.
+fn check_vm_running(vm: &devcroft::vm::VmCliInstance, cmd: &str) -> Result<(), i32> {
+    let helper = vm.state.host_process.as_ref();
+    if !helper.is_some_and(devcroft::vm::is_owned_helper_alive) {
+        eprintln!(
+            "devcroft {cmd}: VM sandbox '{}' is not running; run `devcroft up --vm` first",
+            vm.meta.sandbox_name
+        );
+        return Err(5);
+    }
+    check_vm_attach(vm, cmd)
 }
 
 /// Options VM mode has no answer for are refused by name: dropping one would
@@ -4975,7 +4955,11 @@ fn cli_logs(args: &[String]) -> i32 {
         }
     };
 
-    if let Ok(Some(_)) = devcroft::vm::load_vm_instance(&name) {
+    let is_vm = match resolve_instance(&name, "logs") {
+        Ok(instance) => instance.is_vm(),
+        Err(code) => return code,
+    };
+    if is_vm {
         let extras: Vec<&str> = [(follow, "--follow"), (service.is_some(), "--service")]
             .into_iter()
             .filter_map(|(given, flag)| given.then_some(flag))
@@ -5886,20 +5870,9 @@ fn cli_ssh(args: &[String]) -> i32 {
     };
 
     let devcroft_bin = std::env::current_exe().unwrap_or_else(|_| "devcroft".into());
-    match devcroft::vm::load_vm_instance(&sandbox_name) {
-        Ok(Some(vm)) => {
-            if !vm
-                .state
-                .host_process
-                .as_ref()
-                .is_some_and(devcroft::vm::is_owned_helper_alive)
-            {
-                eprintln!(
-                    "devcroft ssh: VM sandbox '{sandbox_name}' is not running; run `devcroft up --vm` first"
-                );
-                return 5;
-            }
-            if let Err(code) = check_vm_attach(&vm, "ssh") {
+    match resolve_instance(&sandbox_name, "ssh") {
+        Ok(Instance::Vm(vm)) => {
+            if let Err(code) = check_vm_running(&vm, "ssh") {
                 return code;
             }
             let host_alias = format!("{sandbox_name}.devcroft");
@@ -5941,11 +5914,8 @@ fn cli_ssh(args: &[String]) -> i32 {
             eprintln!("devcroft ssh: exec ssh: {err}");
             return 1;
         }
-        Ok(None) => {}
-        Err(e) => {
-            eprintln!("devcroft ssh: {e}");
-            return e.exit_code();
-        }
+        Ok(Instance::Native) => {}
+        Err(code) => return code,
     }
 
     if tunnel_only || !forwards.is_empty() {
@@ -6534,13 +6504,11 @@ fn cli_policy(args: &[String]) -> i32 {
                 Ok(v) => v,
                 Err(code) => return code,
             };
-        if (vm_mode
-            || matches!(
-                devcroft::vm::load_vm_instance(&manifest.sandbox.name),
-                Ok(Some(_))
-            ))
-            && let Some(code) = refuse_for_vm("policy", &manifest.sandbox.name, &["--diff"])
-        {
+        let is_vm = match resolve_instance(&manifest.sandbox.name, "policy") {
+            Ok(instance) => vm_mode || instance.is_vm(),
+            Err(code) => return code,
+        };
+        if is_vm && let Some(code) = refuse_for_vm("policy", &manifest.sandbox.name, &["--diff"]) {
             return code;
         }
         let paths = match devcroft::lifecycle::StatePaths::new(&manifest.sandbox.name) {
@@ -6686,12 +6654,11 @@ fn cli_policy(args: &[String]) -> i32 {
             Ok(v) => v,
             Err(code) => return code,
         };
-    if vm_mode
-        || devcroft::vm::load_vm_instance(&manifest.sandbox.name)
-            .ok()
-            .flatten()
-            .is_some()
-    {
+    let is_vm = match resolve_instance(&manifest.sandbox.name, "policy") {
+        Ok(instance) => vm_mode || instance.is_vm(),
+        Err(code) => return code,
+    };
+    if is_vm {
         let user_config = match devcroft::config::load_user_config() {
             Ok(c) => c,
             Err(e) => {
@@ -8453,12 +8420,11 @@ fn cli_why(args: &[String]) -> i32 {
             Ok(v) => v,
             Err(code) => return code,
         };
-    if vm_mode
-        || devcroft::vm::load_vm_instance(&manifest.sandbox.name)
-            .ok()
-            .flatten()
-            .is_some()
-    {
+    let is_vm = match resolve_instance(&manifest.sandbox.name, "why") {
+        Ok(instance) => vm_mode || instance.is_vm(),
+        Err(code) => return code,
+    };
+    if is_vm {
         let extras: Vec<&str> = [(recorded, "--recorded"), (exec_cmd.is_some(), "--exec")]
             .into_iter()
             .filter_map(|(given, flag)| given.then_some(flag))
