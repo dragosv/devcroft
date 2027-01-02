@@ -75,9 +75,9 @@ and its output SHALL appear in `logs`. `--skip-hooks` SHALL run neither.
 
 `up --vm` SHALL refuse at layer `config`, before creating state, a
 `[runtime] generation` this devcroft doesn't embed, as native does, and
-`[ssh] forward_agent`. While a guest can't apply `[identity] user`,
-`[network] ports` or `[network] loopback`, `up --vm` SHALL say so in one line
-for each aspect that names the value. No manifest key SHALL be dropped in silence.
+`[ssh] forward_agent`. While a guest can't apply `[identity] user`, `up --vm`
+SHALL say so in one line that names the value. No manifest key SHALL be dropped in
+silence.
 
 #### Scenario: The project pins another runtime generation
 
@@ -85,10 +85,25 @@ for each aspect that names the value. No manifest key SHALL be dropped in silenc
   `up --vm` runs
 - **THEN** it exits with the config exit code, naming both generations
 
-#### Scenario: The project declares a port
+### Requirement: Declared loopback ports apply in the guest
 
-- **WHEN** `[network] ports` names a port and `up --vm` runs
-- **THEN** one warning names that port and says that the guest can't listen on it
+Sessions SHALL be able to listen on and connect to the TCP ports that
+`[network] ports` and `[network.services]` declare, and every port with
+`loopback = "any"`. Any other port SHALL be denied. The guest's own services SHALL
+NOT hold a declared port; the egress relay's port SHALL be refused by name when the
+sandbox has egress. `policy --render --vm` SHALL show each port with its origin, and
+a changed set SHALL restart a running VM at the next `up --vm`.
+
+#### Scenario: A development server
+
+- **WHEN** the manifest declares port 8080 and a guest session listens on it
+- **THEN** another session connects to it, and the host reaches it through
+  `devcroft ssh -N -L`
+
+#### Scenario: An undeclared port
+
+- **WHEN** a guest session listens on a port the manifest doesn't declare
+- **THEN** the bind is denied, as it is natively
 
 ### Requirement: A slow machine does not fail a VM start
 

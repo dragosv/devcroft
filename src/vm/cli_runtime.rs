@@ -36,6 +36,7 @@ use super::grants::{
     ExistingRuntime, ProjectIdentity, RuntimeGrantStore, RuntimePolicyMode, RuntimeRequest,
     resolve_runtime,
 };
+use super::launcher::GuestListen;
 use super::launcher::{
     HelperArtifactInput, HelperLaunchFileV1, HelperProtection, HelperShare, MAX_SOCKET_PATH_BYTES,
     ProtectedAccess, ShareRole, StoreMode, capture_start_time_ns, prepare_instance_layout,
@@ -148,6 +149,9 @@ pub struct VmCliMetadata {
     /// `post_create` has not succeeded yet, so the next `up` runs it again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub post_create_pending: bool,
+    /// The loopback TCP ports sessions may use in this VM.
+    #[serde(default, skip_serializing_if = "GuestListen::is_empty")]
+    pub listen: GuestListen,
 }
 
 /// One base name, one lookup form, and where it resolved in the guest.
@@ -438,6 +442,7 @@ pub struct VmUpOptions {
     pub trusted_manifest_sha256: Option<String>,
     /// The manifest's `[hooks]`; empty under `--skip-hooks`.
     pub hooks: crate::config::Hooks,
+    pub listen: GuestListen,
 }
 
 impl Default for VmUpOptions {
@@ -456,6 +461,7 @@ impl Default for VmUpOptions {
             direct_credentials: Vec::new(),
             trusted_manifest_sha256: None,
             hooks: crate::config::Hooks::default(),
+            listen: GuestListen::default(),
         }
     }
 }
@@ -896,6 +902,19 @@ pub(crate) fn cleanup_stale_sockets(instance_dir: &Path) {
             let _ = fs::remove_file(p);
         }
     }
+}
+
+/// The guest's egress relay holds one port, so a project can't declare it too.
+fn check_vm_listen(listen: &GuestListen, egress_allow: &[String]) -> Result<(), VmCliError> {
+    if !egress_allow.is_empty() && listen.ports.contains(&VM_GUEST_EGRESS_PROXY_PORT) {
+        return Err(VmCliError::layered(
+            ErrorLayer::Config,
+            format!(
+                "network.ports: {VM_GUEST_EGRESS_PROXY_PORT} is the VM's own egress proxy port; declare another port, or drop --vm"
+            ),
+        ));
+    }
+    Ok(())
 }
 
 pub(super) fn validate_vm_egress_allow(allow: &[String]) -> Result<(), VmCliError> {
@@ -1370,6 +1389,7 @@ pub fn up_vm_instance(
         ));
     }
     validate_vm_egress_allow(&opts.egress_allow)?;
+    check_vm_listen(&opts.listen, &opts.egress_allow)?;
     let plan = plan_vm_authority(
         project_root,
         &opts.egress_allow,
@@ -1490,6 +1510,7 @@ pub fn up_vm_instance(
         };
         let same_env = brokers_match_session(&existing.meta.broker_sessions, &opts.brokers)
             && existing.meta.direct_env == resolved_direct_env
+            && existing.meta.listen == opts.listen
             && existing.meta.disclosed_credentials == disclosed_credentials
             // An instance that started approved stops being reusable once
             // that approval is gone; an untrusted one stays as it is.
@@ -1878,6 +1899,7 @@ pub fn up_vm_instance(
         shares: shares.clone(),
         protect: protect.clone(),
         store: prepared.as_ref().map(|_| StoreMode::Run),
+        listen: opts.listen.clone(),
         vcpus: opts.vcpus,
         memory_mib: opts.memory_mib,
     };
@@ -2039,6 +2061,7 @@ pub fn up_vm_instance(
         protect,
         hooks_pending: !hooks.is_empty(),
         post_create_pending: post_create.is_some(),
+        listen: opts.listen.clone(),
     };
 
     save_vm_state(&vm_state_path(&endpoints.controller_dir), &state)?;
@@ -2683,6 +2706,7 @@ pub fn render_vm_policy_plan(
     vcpus: u8,
     memory_mib: u32,
     trusted: bool,
+    policy: &crate::policy::CompiledPolicy,
 ) -> Result<String, VmCliError> {
     if network_default_allow {
         return Err(VmCliError::layered(
@@ -2691,6 +2715,7 @@ pub fn render_vm_policy_plan(
         ));
     }
     validate_vm_egress_allow(egress_allow)?;
+    check_vm_listen(&GuestListen::from_policy(policy), egress_allow)?;
     let plan = plan_vm_authority(
         project_root,
         egress_allow,
@@ -2776,6 +2801,19 @@ pub fn render_vm_policy_plan(
             ProtectedAccess::ReadOnly => "read-only",
         };
         let _ = writeln!(out, "  {what}: {} (origin: baseline)", p.path.display());
+    }
+    for port in &policy.network_ports {
+        let _ = writeln!(
+            out,
+            "  listen-port: {} (guest loopback; origin: {})",
+            port.value, port.origin
+        );
+    }
+    if policy.network_loopback_any {
+        let _ = writeln!(
+            out,
+            "  listen-port: any (guest loopback; origin: manifest:network.loopback)"
+        );
     }
     for name in &plan.granted_forward {
         let _ = writeln!(out, "  env-forward: {name} (origin: user:grant)");

@@ -69,9 +69,9 @@ pub use guest_init::{
     wait_for_verified_handshake,
 };
 pub use launcher::{
-    HelperArtifactInput, HelperLaunchFileV1, HelperProcess, HelperProtection, LaunchError,
-    LogSnapshot, ProtectedAccess, VmEndpointPaths, prepare_instance_layout, spawn_helper,
-    write_private_launch_record,
+    GuestListen, HelperArtifactInput, HelperLaunchFileV1, HelperProcess, HelperProtection,
+    LaunchError, LogSnapshot, ProtectedAccess, VmEndpointPaths, prepare_instance_layout,
+    spawn_helper, write_private_launch_record,
 };
 pub use lifecycle::{
     RemovalReport, RestartPlan, ShutdownOutcome, VmInstancePaths, VmLifecycleError,

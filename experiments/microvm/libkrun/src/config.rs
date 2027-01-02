@@ -86,6 +86,28 @@ pub enum ProtectedAccess {
     ReadOnly,
 }
 
+/// The loopback TCP ports the guest's sessions may listen on and connect to
+/// (`[network] ports` and `loopback`).
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Listen {
+    #[serde(default)]
+    pub any: bool,
+    #[serde(default)]
+    pub ports: Vec<u16>,
+}
+
+impl Listen {
+    /// The guest keeper's kernel argument; `None` when nothing is declared.
+    pub fn argument(&self) -> Option<String> {
+        if self.any {
+            return Some("dcports=any".into());
+        }
+        let ports: Vec<String> = self.ports.iter().map(u16::to_string).collect();
+        (!ports.is_empty()).then(|| format!("dcports={}", ports.join(",")))
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Launch {
@@ -105,6 +127,8 @@ pub struct Launch {
     pub protect: Vec<Protection>,
     #[serde(default)]
     pub store: Option<StoreMode>,
+    #[serde(default)]
+    pub listen: Listen,
     pub vcpus: u8,
     pub memory_mib: u32,
 }
@@ -242,6 +266,9 @@ impl Launch {
                 );
             }
             cfg.proxy_socket = Some(canon);
+        }
+        if cfg.listen.ports.contains(&0) {
+            return Err("config: a listen port must be 1..65535".into());
         }
         validate_shares(&mut cfg)?;
         validate_protections(&cfg)?;

@@ -250,6 +250,59 @@ fn store_mounts() -> io::Result<Vec<(std::path::PathBuf, AccessMode)>> {
         .collect())
 }
 
+/// The loopback TCP ports the project declares (`[network] ports`, `loopback`),
+/// from the trusted helper's `dcports=` kernel argument.
+#[derive(Debug, PartialEq)]
+enum Listen {
+    Nothing,
+    Ports(Vec<u16>),
+    Any,
+}
+
+impl Listen {
+    fn parse(cmdline: &str) -> Result<Self, String> {
+        let Some(value) = cmdline
+            .split_ascii_whitespace()
+            .find_map(|arg| arg.strip_prefix("dcports="))
+        else {
+            return Ok(Self::Nothing);
+        };
+        if value == "any" {
+            return Ok(Self::Any);
+        }
+        value
+            .split(',')
+            .map(|p| p.parse::<u16>().ok().filter(|p| *p != 0))
+            .collect::<Option<_>>()
+            .map(Self::Ports)
+            .ok_or_else(|| format!("malformed dcports={value}"))
+    }
+
+    fn allows(&self, port: u16) -> bool {
+        match self {
+            Self::Nothing => false,
+            Self::Ports(ports) => ports.contains(&port),
+            Self::Any => true,
+        }
+    }
+
+    /// Adds a port of the guest's own. With `any`, TCP is not restricted at
+    /// all, and one rule would restrict it again.
+    fn connect(&self, caps: CapabilitySet, port: u16) -> CapabilitySet {
+        match self {
+            Self::Any => caps,
+            _ => caps.allow_tcp_connect(port),
+        }
+    }
+
+    fn connect_and_bind(&self, caps: CapabilitySet, port: u16) -> CapabilitySet {
+        match self {
+            Self::Any => caps,
+            _ => caps.allow_tcp_connect(port).allow_tcp_bind(port),
+        }
+    }
+}
+
 /// `/proc/mounts` escapes space, tab, newline and backslash as `\ooo`.
 fn unescape_mount_path(field: &str) -> std::path::PathBuf {
     use std::os::unix::ffi::OsStringExt;
@@ -470,24 +523,31 @@ fn link_absolute_names(path: &str, shell: &std::path::Path) -> io::Result<()> {
 
 pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
     adopt_provider_environment()?;
+    let listen = Listen::parse(&std::fs::read_to_string("/proc/cmdline")?)?;
+    // The keeper's own test services would hold ports the project may want.
+    let fixtures = listen == Listen::Nothing;
     let listener = UnixListener::bind(SOCKET)?;
     let transport = vsock_listener(1025)?;
     let seed = crate::bootstrap::read("/dev/vdb")?;
     let ssh = if let Some(seed) = seed {
         let key = russh::keys::PrivateKey::from_openssh(&seed.host_key)?;
         let authorized = russh::keys::ssh_key::PublicKey::from_openssh(&seed.authorized_key)?;
-        let service = std::net::TcpListener::bind("127.0.0.1:8080")?;
-        let blocked = std::net::TcpListener::bind("127.0.0.1:8081")?;
-        // A live denied destination prevents a closed port masquerading as policy.
-        drop(std::net::TcpStream::connect("127.0.0.1:8081")?);
+        let services = if fixtures {
+            let service = std::net::TcpListener::bind("127.0.0.1:8080")?;
+            let blocked = std::net::TcpListener::bind("127.0.0.1:8081")?;
+            // A live denied destination prevents a closed port masquerading as policy.
+            drop(std::net::TcpStream::connect("127.0.0.1:8081")?);
+            Some((service, blocked))
+        } else {
+            None
+        };
         std::fs::write("/workspace/instance-id", &seed.instance_id)?;
         Some((
             UnixListener::bind(SSH_SOCKET)?,
             vsock_listener(1026)?,
             key,
             authorized,
-            service,
-            blocked,
+            services,
             seed.instance_id,
         ))
     } else {
@@ -501,7 +561,12 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
             .write(true)
             .open("/bin/readonly-data")?,
     );
-    drop(std::net::TcpListener::bind("0.0.0.0:12345")?);
+    // A port the project did not declare, proven free now and denied below.
+    // `None` with `any`, which denies no port.
+    let denied_port = (12345..=u16::MAX).find(|p| !listen.allows(*p));
+    if let Some(port) = denied_port {
+        drop(std::net::TcpListener::bind(("0.0.0.0", port))?);
+    }
     let mut caps = CapabilitySet::new()
         .allow_path("/bin", AccessMode::Read)?
         .allow_path("/workspace", AccessMode::ReadWrite)?
@@ -514,8 +579,20 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
         // own PID namespace gets its own (origin `pid-namespace`). `/dev/fd`
         // resolves through it, and bash process substitution needs that.
         .allow_path("/proc", AccessMode::Read)?
-        .set_signal_mode(SignalMode::AllowSameSandbox)
-        .block_network();
+        .set_signal_mode(SignalMode::AllowSameSandbox);
+    // The VM has no network device, so its loopback is its own: `any` opens
+    // nothing outside it, as in a native sandbox's route-less namespace.
+    if listen != Listen::Any {
+        caps = caps.block_network();
+    }
+    if let Listen::Ports(ports) = &listen {
+        for port in ports {
+            caps = listen.connect_and_bind(caps, *port);
+        }
+    }
+    if !fixtures {
+        eprintln!("guest keeper: loopback ports granted: {listen:?}");
+    }
     if std::path::Path::new("/runtime").is_dir() {
         // devcroft's runtime: its links and the binary they name, read and
         // executed, never written, as a native sandbox's runtime directory.
@@ -549,12 +626,9 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
         caps = caps.allow_path("/private-base/rootfs", AccessMode::Read)?;
     }
     if std::path::Path::new("/toolchain/usr/bin/gcc").is_file() {
-        caps = caps
-            .allow_path("/toolchain", AccessMode::Read)?
-            .allow_tcp_connect(6379)
-            .allow_tcp_bind(6379);
+        caps = listen.connect_and_bind(caps.allow_path("/toolchain", AccessMode::Read)?, 6379);
     }
-    if ssh.is_some() {
+    if ssh.is_some() && fixtures {
         caps = caps.allow_tcp_connect(8080);
     }
     let agent_probe = std::path::Path::new("/toolchain/usr/bin/codex").is_file()
@@ -562,22 +636,19 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
     if agent_probe {
         // Bun opens the guest entropy device directly (rather than only using
         // getrandom). Give this exact read-only device, never all of /dev.
-        caps = caps
-            .allow_file("/dev/urandom", AccessMode::Read)?
-            .allow_tcp_connect(443)
-            .allow_tcp_bind(443);
+        caps = listen.connect_and_bind(caps.allow_file("/dev/urandom", AccessMode::Read)?, 443);
     }
     if std::path::Path::new("/toolchain/editor/node_modules/code-server/out/node/entry.js")
         .is_file()
         || std::path::Path::new("/toolchain/usr/bin/code-server").is_file()
     {
-        caps = caps.allow_tcp_connect(9090).allow_tcp_bind(9090);
+        caps = listen.connect_and_bind(caps, 9090);
     }
     #[cfg(feature = "remote-ssh-fixture")]
     {
         // Trusted Remote-SSH row only: VS Code's server is pinned to this port
         // by `remote.SSH.serverPickPortsFromRange`; no other port is added.
-        caps = caps.allow_tcp_connect(9091).allow_tcp_bind(9091);
+        caps = listen.connect_and_bind(caps, 9091);
         eprintln!("guest keeper: trusted Remote-SSH fixture port 9091");
     }
     let egress_listener = match vsock_connect_host(VSOCK_PROXY_PORT) {
@@ -592,7 +663,7 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
         Err(_) => None,
     };
     if egress_listener.is_some() {
-        caps = caps.allow_tcp_connect(EGRESS_PROXY_PORT);
+        caps = listen.connect(caps, EGRESS_PROXY_PORT);
         // Single-threaded prologue before spawning worker/session threads.
         let proxy_url = format!("http://127.0.0.1:{EGRESS_PROXY_PORT}");
         unsafe {
@@ -611,14 +682,16 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     Sandbox::apply_landlock(&caps)?;
     // Denials must have a working baseline: PID 1 created these fixtures.
-    let denials = [
+    let mut denials = vec![
         std::fs::read("/private/credential").map(|_| ()),
         std::fs::OpenOptions::new()
             .write(true)
             .open("/bin/readonly-data")
             .map(|_| ()),
-        std::net::TcpListener::bind("0.0.0.0:12345").map(|_| ()),
     ];
+    if let Some(port) = denied_port {
+        denials.push(std::net::TcpListener::bind(("0.0.0.0", port)).map(|_| ()));
+    }
     for denial in denials {
         if !matches!(denial, Err(e) if e.kind() == io::ErrorKind::PermissionDenied) {
             return Err("nono negative control did not return permission denied".into());
@@ -633,12 +706,12 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
         ssh_transport,
         key,
         authorized,
-        http,
-        blocked,
+        services,
         id,
     )) = ssh
     {
-        if !matches!(std::net::TcpStream::connect("127.0.0.1:8081"), Err(e) if e.kind() == io::ErrorKind::PermissionDenied)
+        if services.is_some()
+            && !matches!(std::net::TcpStream::connect("127.0.0.1:8081"), Err(e) if e.kind() == io::ErrorKind::PermissionDenied)
         {
             return Err("nono did not deny the live TCP destination".into());
         }
@@ -649,15 +722,18 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
             Arc::new(keeper::LocalSessionBackend),
             agent_probe.then_some(443),
         );
-        std::thread::spawn(move || http_fixture(http, id));
+        let blocked = services.map(|(http, blocked)| {
+            std::thread::spawn(move || http_fixture(http, id));
+            blocked
+        });
         std::thread::spawn(move || {
             if let Err(e) = serve_transport(ssh_transport, SSH_SOCKET) {
                 eprintln!("guest SSH transport: {e}");
                 std::process::exit(1);
             }
         });
-        eprintln!("guest SSH: nono applied; serving port 1026; guest loopback 8080");
-        Some(blocked)
+        eprintln!("guest SSH: nono applied; serving port 1026");
+        blocked
     } else {
         None
     };

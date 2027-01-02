@@ -57,8 +57,38 @@ pub struct HelperLaunchFileV1 {
     /// VM (`prep`), or read-only in the runtime VM (`run`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub store: Option<StoreMode>,
+    #[serde(default, skip_serializing_if = "GuestListen::is_empty")]
+    pub listen: GuestListen,
     pub vcpus: u8,
     pub memory_mib: u32,
+}
+
+/// The loopback TCP ports sessions may listen on and connect to in the guest:
+/// the manifest's `[network] ports`, or every one with `loopback = "any"`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuestListen {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub any: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ports: Vec<u16>,
+}
+
+impl GuestListen {
+    /// The compiled policy's ports, as native enforces them.
+    pub fn from_policy(policy: &crate::policy::CompiledPolicy) -> Self {
+        let mut ports: Vec<u16> = policy.network_ports.iter().map(|p| p.value).collect();
+        ports.sort_unstable();
+        ports.dedup();
+        Self {
+            any: policy.network_loopback_any,
+            ports,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        !self.any && self.ports.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -739,6 +769,7 @@ mod tests {
             shares: Vec::new(),
             protect: Vec::new(),
             store: None,
+            listen: GuestListen::default(),
             vcpus: 2,
             memory_mib: 512,
         };

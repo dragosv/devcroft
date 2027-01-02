@@ -458,6 +458,7 @@ fn vm_ssh_config_gates_on_trusted_editor_grant_and_preserves_native_default() {
         protect: Vec::new(),
         hooks_pending: false,
         post_create_pending: false,
+        listen: Default::default(),
     };
     fs::write(
         ctrl.join("vm-cli.json"),
@@ -2094,7 +2095,7 @@ fn up_vm_names_the_manifest_keys_it_cannot_apply() {
         assert!(!h.home.join(".local/share/devcroft/vmkeys").exists());
     }
     let (_, said) = up(&format!(
-        "[runtime]\ngeneration = {}\n\n[identity]\nuser = \"alice\"\n\n[network]\nports = [5432, 8000]\nloopback = \"any\"\n",
+        "[runtime]\ngeneration = {}\n\n[identity]\nuser = \"alice\"\n",
         devcroft::runtime::GENERATION
     ));
     assert!(!said.contains("pins runtime"), "{said}");
@@ -2103,48 +2104,146 @@ fn up_vm_names_the_manifest_keys_it_cannot_apply() {
         1,
         "{said}"
     );
-    assert_eq!(
-        said.matches("does not apply `[network]`").count(),
-        1,
-        "{said}"
-    );
-    assert!(
-        said.contains("`loopback = \"any\"` and `ports` (5432, 8000)"),
-        "{said}"
-    );
-    let (_, said) = up("");
-    assert!(!said.contains("does not apply `[network]`"), "{said}");
 }
 
-/// What those lines say is so in a real guest: sessions are uid 0, and a
-/// declared port can't be listened on.
+/// `policy --render --vm` shows every port the guest is given, and the guest's
+/// own egress port can't be declared.
+#[test]
+fn vm_policy_shows_declared_ports_and_refuses_the_relay_port() {
+    let h = TempHarness::new("vmports");
+    let proj = h.root.join("vmports");
+    let render = |network: &str| {
+        write_project_manifest(&proj, "vmports", "nix");
+        let path = proj.join("devcroft.toml");
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(&path, format!("{text}\n[network]\n{network}")).unwrap();
+        let out = h.run_in(&proj, &["policy", "--render", "--vm"], &[]);
+        (out.status.code(), stdout_and_stderr(&out))
+    };
+    let (code, text) =
+        render("ports = [5432]\nloopback = \"any\"\n\n[network.services]\nweb = { port = 8000 }\n");
+    assert_eq!(code, Some(0), "{text}");
+    for line in [
+        "listen-port: 5432 (guest loopback; origin: manifest:network.ports)",
+        "listen-port: 8000 (guest loopback; origin: manifest:network.services)",
+        "listen-port: any (guest loopback; origin: manifest:network.loopback)",
+    ] {
+        assert!(text.contains(line), "{line}: {text}");
+    }
+    let (code, text) = render("ports = [18080]\n");
+    assert_eq!(code, Some(0), "no relay without egress: {text}");
+    let (code, text) = render("ports = [18080]\nallow = [\"crates.io\"]\n");
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("18080"), "{text}");
+}
+
+/// `[network] ports` and `loopback` in a real guest: a declared port can be
+/// listened on, 8080 included, and reached from the host over SSH; any other is
+/// denied; a changed list restarts the VM; `any` opens them all.
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
-fn real_libkrun_vm_unapplied_manifest_keys_are_as_reported_e2e() {
-    let mut h = TempHarness::new("keys");
+fn real_libkrun_vm_listens_on_declared_ports_e2e() {
+    let mut h = TempHarness::new("ports");
     let Some(bundle) = local_bundle(&h, "kernel-virtiofs", "stage-b-shares") else {
         eprintln!(
-            "skipping real_libkrun_vm_unapplied_manifest_keys_are_as_reported_e2e: local microVM artifacts absent"
+            "skipping real_libkrun_vm_listens_on_declared_ports_e2e: local microVM artifacts absent"
         );
         return;
     };
-    h.sandbox_to_cleanup = Some("vmkeys".into());
-    let proj = h.root.join("vmkeys");
-    write_project_manifest(&proj, "vmkeys", "flox");
-    let path = proj.join("devcroft.toml");
-    let text = fs::read_to_string(&path).unwrap();
-    fs::write(&path, format!("{text}\n[network]\nports = [5555]\n")).unwrap();
-    let out = h.run_in(
-        &proj,
-        &["up", "--vm", "--vm-manifest", bundle.to_str().unwrap()],
-        &[],
-    );
-    assert_eq!(out.status.code(), Some(0), "{}", stdout_and_stderr(&out));
-    let (code, uid, err) = exec_sh(&h, &proj, "id -u");
-    assert_eq!((code, uid.trim()), (0, "0"), "{err}");
-    let (code, _, err) = exec_sh(&h, &proj, "/bin/busybox nc -l -p 5555 -w 1 </dev/null");
-    assert_ne!(code, 0);
-    assert!(err.contains("Permission denied"), "{err}");
+    h.sandbox_to_cleanup = Some("vmports".into());
+    let proj = h.root.join("vmports");
+    let up = |network: &str| {
+        write_project_manifest(&proj, "vmports", "flox");
+        let path = proj.join("devcroft.toml");
+        let text = fs::read_to_string(&path).unwrap();
+        fs::write(&path, format!("{text}\n[network]\n{network}")).unwrap();
+        let out = h.run_in(
+            &proj,
+            &["up", "--vm", "--vm-manifest", bundle.to_str().unwrap()],
+            &[],
+        );
+        assert_eq!(out.status.code(), Some(0), "{}", stdout_and_stderr(&out));
+    };
+    // A server and its client, both in the guest. The client isn't `nc`, which
+    // binds port 0 before it connects, and that port isn't declared.
+    let serves = |port: u16| {
+        exec_sh(
+            &h,
+            &proj,
+            &format!(
+                "printf 'HTTP/1.0 200 OK\\r\\n\\r\\nserved-{port}\\n' | /bin/busybox nc -l -p {port} -w 5 & \
+                 n=0; while [ $n -lt 20 ]; do \
+                 /bin/busybox wget -q -T 2 -O - http://127.0.0.1:{port}/ && exit 0; \
+                 n=$((n+1)); sleep 0.1; done; exit 9"
+            ),
+        )
+    };
+    let listens = |port: u16| {
+        let (code, out, err) = serves(port);
+        assert_eq!(code, 0, "{port}: {out}{err}");
+        assert!(
+            out.contains(&format!("served-{port}")),
+            "{port}: {out}{err}"
+        );
+    };
+    let denied = |port: u16| {
+        let (code, out, err) = serves(port);
+        assert_ne!(code, 0, "{port}: {out}{err}");
+        assert!(err.contains("Permission denied"), "{port}: {err}");
+        assert!(!out.contains("served"), "{port}: {out}");
+    };
+
+    up("ports = [5555, 8080]\n");
+    listens(5555);
+    listens(8080);
+    denied(5556);
+    denied(8081);
+    let status = stdout_and_stderr(&h.run_in(&proj, &["status"], &[]));
+    assert!(status.contains("listen-ports: 5555, 8080"), "{status}");
+
+    // From the host, through the sandbox's own SSH.
+    let free_port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let mut tunnel = Command::new(devcroft_bin())
+        .args(["ssh", "-N", "-L"])
+        .arg(format!("127.0.0.1:{free_port}:127.0.0.1:5555"))
+        .arg("vmports")
+        .current_dir(&proj)
+        .env("HOME", &h.home)
+        .env("XDG_CONFIG_HOME", &h.xdg_config)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut got = String::new();
+    std::thread::scope(|s| {
+        s.spawn(|| exec_sh(&h, &proj, "echo to-host | /bin/busybox nc -l -p 5555 -w 10"));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while got.is_empty() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(100));
+            if let Ok(mut stream) = TcpStream::connect(("127.0.0.1", free_port)) {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
+                let _ = stream.read_to_string(&mut got);
+            }
+        }
+    });
+    let _ = tunnel.kill();
+    let _ = tunnel.wait();
+    assert_eq!(got.trim(), "to-host");
+
+    up("ports = [5556]\n");
+    listens(5556);
+    denied(5555);
+    up("loopback = \"any\"\n");
+    listens(7777);
+    listens(8081);
+    // None declared: none allowed.
+    up("");
+    denied(5555);
 }
 
 /// A VM runs the manifest's `[hooks]` as native does: `post_create` once,

@@ -178,6 +178,10 @@ fn boot(cfg: &Launch) -> Result<(), String> {
     if let Some(store) = cfg.store {
         cmdline.push_str(&format!(" dcstore={}", store.as_str()));
     }
+    if let Some(ports) = cfg.listen.argument() {
+        cmdline.push(' ');
+        cmdline.push_str(&ports);
+    }
     let payload = Payload::load_external(
         text_path(&cfg.kernel.path)?,
         format,

@@ -1002,6 +1002,7 @@ fn run_preparation(
         }],
         protect: p.protect.to_vec(),
         store: Some(StoreMode::Prep),
+        listen: Default::default(),
         vcpus: 2,
         memory_mib: 2048,
     };

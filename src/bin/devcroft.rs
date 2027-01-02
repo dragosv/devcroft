@@ -3696,23 +3696,6 @@ fn cli_up(args: &[String]) -> i32 {
              yet, so the name {:?} is not available inside",
             manifest.identity.user
         );
-        let any_port = manifest.network.loopback == devcroft::config::NetworkLoopback::Any;
-        if any_port || !manifest.network.ports.is_empty() {
-            let declared: Vec<String> = any_port
-                .then(|| "`loopback = \"any\"`".to_owned())
-                .into_iter()
-                .chain((!manifest.network.ports.is_empty()).then(|| {
-                    let ports: Vec<String> =
-                        manifest.network.ports.iter().map(u16::to_string).collect();
-                    format!("`ports` ({})", ports.join(", "))
-                }))
-                .collect();
-            eprintln!(
-                "devcroft: warning: VM mode does not apply `[network]` {} yet, so a server in \
-                 the guest cannot listen on a TCP port; run it without --vm",
-                declared.join(" and ")
-            );
-        }
         if access.just_invalidated {
             eprintln!(
                 "devcroft: approval invalidated because devcroft.toml changed; \
@@ -3747,6 +3730,7 @@ fn cli_up(args: &[String]) -> i32 {
             } else {
                 manifest.hooks.clone()
             },
+            listen: devcroft::vm::GuestListen::from_policy(&devcroft::policy::compile(&manifest)),
         };
         return match devcroft::vm::up_vm_instance(
             &manifest.sandbox.name,
@@ -4107,6 +4091,13 @@ fn print_vm_status(st: &devcroft::vm::VmLiveStatus) {
             "base-names: {}",
             devcroft::vm::provenance_summary(&st.instance.meta.provenance)
         );
+    }
+    let listen = &st.instance.meta.listen;
+    if listen.any {
+        println!("listen-ports: any (guest loopback)");
+    } else if !listen.ports.is_empty() {
+        let ports: Vec<String> = listen.ports.iter().map(u16::to_string).collect();
+        println!("listen-ports: {} (guest loopback)", ports.join(", "));
     }
     println!("helper: {}", component_health_label(st.health.helper));
     println!("transport: {}", component_health_label(st.health.transport));
@@ -6718,6 +6709,7 @@ fn cli_policy(args: &[String]) -> i32 {
             devcroft::vm::DEFAULT_VM_VCPUS,
             devcroft::vm::DEFAULT_VM_MEMORY_MIB,
             access.trusted_manifest_sha256.is_some(),
+            &devcroft::policy::compile(&manifest),
         ) {
             Ok(plan) => {
                 print!("{plan}");
