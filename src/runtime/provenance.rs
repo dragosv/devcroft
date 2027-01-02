@@ -37,6 +37,9 @@ pub enum Provenance {
     Native { provider: String, path: String },
     /// A host file.
     Host { path: String },
+    /// A file of a VM guest's own image, outside every store
+    /// (`align-vm-runtime-with-native` 4.1). Native sandboxes have none.
+    Image { path: String },
     /// Does not resolve inside the sandbox.
     Absent { reason: Absence },
 }
@@ -65,7 +68,8 @@ impl Provenance {
             | Provenance::Provider { path, .. }
             | Provenance::Runtime { path, .. }
             | Provenance::Native { path, .. }
-            | Provenance::Host { path } => Some(path),
+            | Provenance::Host { path }
+            | Provenance::Image { path } => Some(path),
             Provenance::Absent { .. } => None,
         }
     }
@@ -78,6 +82,7 @@ impl Provenance {
             Provenance::Runtime { .. } => "runtime",
             Provenance::Native { .. } => "native",
             Provenance::Host { .. } => "host",
+            Provenance::Image { .. } => "image",
             Provenance::Absent { .. } => "absent",
         }
     }
@@ -93,6 +98,7 @@ impl fmt::Display for Provenance {
             }
             Provenance::Native { provider, path } => write!(f, "native:{provider}:{path}"),
             Provenance::Host { path } => write!(f, "host:{path}"),
+            Provenance::Image { path } => write!(f, "image:{path}"),
             Provenance::Absent { reason } => match reason {
                 Absence::NotPresent => write!(f, "absent (not present)"),
                 Absence::RefusedByPolicy => write!(f, "absent (refused by policy)"),
@@ -137,22 +143,27 @@ impl Record {
         self.entries.iter().filter(|e| e.provenance.is_host())
     }
 
-    /// How many entries of each kind, in a fixed order.
-    pub fn counts(&self) -> [(&'static str, usize); 6] {
+    /// How many entries of each kind, in a fixed order; `image` only where
+    /// there are some, because only a VM guest can have them.
+    pub fn counts(&self) -> Vec<(&'static str, usize)> {
         let count = |k: &str| {
             self.entries
                 .iter()
                 .filter(|e| e.provenance.kind() == k)
                 .count()
         };
-        [
+        let mut counts = vec![
             ("closure", count("closure")),
             ("provider", count("provider")),
             ("runtime", count("runtime")),
             ("native", count("native")),
             ("host", count("host")),
             ("absent", count("absent")),
-        ]
+        ];
+        if count("image") > 0 {
+            counts.push(("image", count("image")));
+        }
+        counts
     }
 
     /// The one-time `up` warning for host entries, or `None` when there
@@ -289,18 +300,30 @@ fn is_executable_file(p: &Path) -> bool {
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-fn classify(inputs: &Inputs<'_>, canonical: &Path) -> Provenance {
+/// What a file in one of the provider's stores is, for any target system;
+/// `None` for a file outside them.
+pub fn in_store(
+    canonical: &Path,
+    artifact_root: Option<&Path>,
+    provider: &str,
+) -> Option<Provenance> {
     let path = canonical.to_string_lossy().into_owned();
     if canonical.starts_with(STORE_PREFIX) {
-        Provenance::Closure { path }
-    } else if inputs
-        .artifact_root
-        .is_some_and(|r| canonical.starts_with(r))
-    {
-        Provenance::Provider {
-            provider: inputs.provider.to_owned(),
+        Some(Provenance::Closure { path })
+    } else if artifact_root.is_some_and(|r| canonical.starts_with(r)) {
+        Some(Provenance::Provider {
+            provider: provider.to_owned(),
             path,
-        }
+        })
+    } else {
+        None
+    }
+}
+
+fn classify(inputs: &Inputs<'_>, canonical: &Path) -> Provenance {
+    let path = canonical.to_string_lossy().into_owned();
+    if let Some(stored) = in_store(canonical, inputs.artifact_root, inputs.provider) {
+        stored
     } else if inputs.native.is_some() {
         Provenance::Native {
             provider: inputs.provider.to_owned(),

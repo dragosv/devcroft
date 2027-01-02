@@ -190,21 +190,30 @@ pub fn render(compiled: &CompiledPolicy) -> String {
     // Only once an `up` recorded it: the manifest alone cannot say where a
     // name resolves, and inventing an answer is what this command forbids.
     if let Some(record) = &compiled.base_runtime {
-        render_base_runtime(&mut out, record);
+        render_base_runtime(&mut out, record, "resolve", None);
     }
     out
 }
 
 /// `add-runtime-provenance`: one line per base name and lookup form, then
 /// the totals. Reporting only; it adds no access.
-fn render_base_runtime(out: &mut String, record: &crate::runtime::provenance::Record) {
+/// `resolve` and `shell` are a VM guest's: where it resolves, and its shell.
+pub(crate) fn render_base_runtime(
+    out: &mut String,
+    record: &crate::runtime::provenance::Record,
+    resolve: &str,
+    shell: Option<&str>,
+) {
     writeln!(out).unwrap();
     writeln!(
         out,
-        "base.runtime (revision {}; where shell and userland resolve):",
+        "base.runtime (revision {}; where shell and userland {resolve}):",
         record.revision
     )
     .unwrap();
+    if let Some(shell) = shell {
+        writeln!(out, "  shell: {shell}").unwrap();
+    }
     // `add-own-userland` D5: the `native:` entries below are deliberate, and
     // the reason is stated where they are listed.
     if let Some(reason) = &record.native {

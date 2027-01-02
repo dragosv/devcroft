@@ -452,7 +452,7 @@ fn vm_ssh_config_gates_on_trusted_editor_grant_and_preserves_native_default() {
         provider_env: BTreeMap::new(),
         store_disk: None,
         environment: None,
-        provenance: Vec::new(),
+        provenance: None,
         shell: None,
         trusted_manifest_sha256: None,
         protect: Vec::new(),
@@ -3485,6 +3485,23 @@ fn real_libkrun_vm_flox_names_services_and_unserved_packages_e2e() {
         text.contains("VM mode does not run the flox services (api) yet"),
         "{text}"
     );
+    // No package here puts a shell on `PATH`, and native finds the one the
+    // closure already depends on (`src/shell.rs`); so does a guest.
+    let shell = text
+        .lines()
+        .find_map(|l| l.strip_prefix("devcroft: shell: "))
+        .unwrap_or_default();
+    assert!(
+        shell.starts_with("/nix/store/") && shell.contains("-bash-") && shell.ends_with("/bin/sh"),
+        "{text}"
+    );
+    assert!(!text.contains("this environment has no shell"), "{text}");
+    let started = h.run_in(&proj, &["exec", "--", "readlink", "-f", "/bin/sh"], &[]);
+    let started = String::from_utf8_lossy(&started.stdout).into_owned();
+    assert_eq!(
+        started.rsplit_once('/').map(|p| p.0),
+        shell.rsplit_once('/').map(|p| p.0)
+    );
     let out = h.run_in(
         &proj,
         &[
@@ -3575,6 +3592,15 @@ checksum = "sha256:4104136ddd3d2f167d799f1b21bac72ccf500d80c24be849195f831df6371
         plan.contains("egress[preparation]: dl.google.com (origin: provider:lock)"),
         "{plan}"
     );
+    // An artifact environment has no closure to take a shell from, so it's
+    // devcroft's, said as natively.
+    assert!(text.contains("devcroft: shell: /runtime/sh"), "{text}");
+    assert!(text.contains("this environment has no shell"), "{text}");
+    assert!(
+        plan.contains("base.runtime (revision") && !plan.contains(" closure:/nix/artifacts"),
+        "{plan}"
+    );
+    assert!(plan.contains(" runtime:gen-"), "{plan}");
     let out = h.run_in(
         &proj,
         &[

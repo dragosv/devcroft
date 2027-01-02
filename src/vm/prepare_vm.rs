@@ -247,6 +247,11 @@ fn recipe(p: &NixPreparation<'_>) -> Result<String, VmCliError> {
         }),
     }
     .map_err(|e| layered(ErrorLayer::Provider, e.to_string()))?;
+    // A store prepared before this has no record of its closure's shell.
+    let recipe = match p.provider {
+        PreparedProvider::Mise | PreparedProvider::Pixi => recipe,
+        _ => format!("{recipe}:shell-1"),
+    };
     Ok(sha256_hex(recipe.as_bytes()))
 }
 
@@ -354,6 +359,10 @@ fn preparation_script(
                 .map_err(provider_error)?,
         ),
     };
+    let closure_shell = match provider {
+        PreparedProvider::Mise | PreparedProvider::Pixi => "",
+        _ => CLOSURE_SHELL,
+    };
     Ok(format!(
         r#"set -eu
 export HOME=/tmp/prep-home USER=root LOGNAME=root
@@ -370,11 +379,37 @@ sandbox = false
 filter-syscalls = false
 accept-flake-config = false
 substituters = https://cache.nixos.org'
-{resolve}# Kept beside the store: the runtime VM's keeper adopts it at boot.
+{resolve}{closure_shell}# Kept beside the store: the runtime VM's keeper adopts it at boot.
 /bin/busybox cat /nix/.devcroft-env.json
 "#
     ))
 }
+
+/// Records the shell the environment's closure already depends on, for an
+/// environment with none on its `PATH`: `crate::shell`'s closure tier, run where
+/// the guest's Nix database is. The store entries `PATH` reaches, and those its
+/// parents reach, are asked for their requisites; the first of those, sorted,
+/// with a `bin/sh` is the one. None is not an error: devcroft's own follows.
+const CLOSURE_SHELL: &str = r#"DIRS=$("$NIXDIR/bin/nix" eval --impure --raw --expr \
+  '(builtins.fromJSON (builtins.readFile /nix/.devcroft-env.json)).variables.PATH.value or ""')
+printf '%s\n' "$DIRS" | /bin/busybox tr ':' '\n' | while read -r dir; do
+  [ -n "$dir" ] || continue
+  dir=${dir%/}
+  for entry in "$dir" "${dir%/*}"; do
+    real=$(/bin/busybox readlink -f "$entry") || continue
+    case "$real" in
+      /nix/store/*) real=${real#/nix/store/}; echo "/nix/store/${real%%/*}" ;;
+    esac
+  done
+done | /bin/busybox sort -u | while read -r root; do
+  "$NIXDIR/bin/nix-store" --query --requisites "$root" 2> /dev/null < /dev/null || true
+done | LC_ALL=C /bin/busybox sort -u | while read -r entry; do
+  if [ -f "$entry/bin/sh" ] && [ -x "$entry/bin/sh" ]; then
+    echo "$entry/bin/sh"
+    break
+  fi
+done > /nix/.devcroft-shell
+"#;
 
 /// What the preparation reads on its stdin: for Flox, the manifest and then the
 /// lock, which can be longer than one argument may be.

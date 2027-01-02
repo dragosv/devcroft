@@ -4,6 +4,7 @@
 //! Coordinates the Phase 1–4 `crate::vm` primitives against the real `devcroft`
 //! CLI without altering native `process`-tier defaults (`meta.json` stays untouched).
 
+use crate::runtime::provenance::{Absence, BY_NAME, Entry, Provenance, Record, in_store};
 use std::collections::BTreeMap;
 use std::env;
 use std::ffi::OsStr;
@@ -130,8 +131,12 @@ pub struct VmCliMetadata {
     pub environment: Option<String>,
     /// Where each base name resolves in the guest, recorded at `up` as native
     /// records it (`docs/base-runtime.md`).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub provenance: Vec<GuestProvenance>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "readable_record"
+    )]
+    pub provenance: Option<Record>,
     /// The shell sessions and SSH logins use in the guest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shell: Option<String>,
@@ -158,15 +163,10 @@ pub struct VmCliMetadata {
     pub user: Option<String>,
 }
 
-/// One base name, one lookup form, and where it resolved in the guest.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GuestProvenance {
-    pub name: String,
-    /// `by-name`, or the absolute path looked up.
-    pub form: String,
-    /// `closure:<path>`, `runtime:gen-<N>:<path>`, `image:<path>` or `absent`.
-    pub kind: String,
+/// A record in this version's form, or none: an instance that an older
+/// devcroft recorded differently must still load, to be stopped or restarted.
+fn readable_record<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Record>, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(d)?).ok())
 }
 
 /// The guest script that resolves every base name by `PATH` (never a shell
@@ -176,7 +176,7 @@ fn provenance_probe_script() -> String {
     for name in crate::runtime::BASE_NAMES {
         s.push_str(&format!(
             "p=; o=$IFS; IFS=:; for d in $PATH; do if [ -x \"$d/{name}\" ]; then p=\"$d/{name}\"; break; fi; done; IFS=$o; \
-             printf '%s\\t%s\\t%s\\t%s\\n' {name} by-name \"$p\" \"$([ -n \"$p\" ] && realpath \"$p\" 2>/dev/null)\"\n"
+             printf '%s\\t%s\\t%s\\t%s\\n' {name} {BY_NAME} \"$p\" \"$([ -n \"$p\" ] && realpath \"$p\" 2>/dev/null)\"\n"
         ));
         for abs in crate::runtime::absolute_paths(name) {
             s.push_str(&format!(
@@ -188,33 +188,54 @@ fn provenance_probe_script() -> String {
     s
 }
 
-/// Classify one probe line as native classifies a resolution.
-fn classify_guest_resolution(path: &str, real: &str) -> String {
+/// Where the guest keeps what an artifact provider installed
+/// (`src/vm/prepare_vm.rs`).
+const GUEST_ARTIFACT_ROOT: &str = "/nix/artifacts";
+
+/// Classify one probe line by native's own rule
+/// ([`crate::runtime::provenance::in_store`]).
+fn classify_guest_resolution(path: &str, real: &str, provider: &str) -> Provenance {
     if path.is_empty() {
-        return "absent (not present)".to_owned();
-    }
-    if real.starts_with("/nix/store/") || real.starts_with("/nix/artifacts/") {
-        return format!("closure:{real}");
+        return Provenance::Absent {
+            reason: Absence::NotPresent,
+        };
     }
     if real == "/guest-runtime" {
-        return format!("runtime:gen-{}:{path}", crate::runtime::GENERATION);
+        return Provenance::Runtime {
+            generation: crate::runtime::GENERATION,
+            path: path.to_owned(),
+        };
     }
-    format!("image:{}", if real.is_empty() { path } else { real })
+    let real = if real.is_empty() { path } else { real };
+    in_store(
+        Path::new(real),
+        Some(Path::new(GUEST_ARTIFACT_ROOT)),
+        provider,
+    )
+    .unwrap_or_else(|| Provenance::Image {
+        path: real.to_owned(),
+    })
 }
 
-fn parse_provenance(raw: &str) -> Vec<GuestProvenance> {
-    raw.lines()
+fn parse_provenance(raw: &str, provider: &str) -> Record {
+    let entries = raw
+        .lines()
         .filter_map(|line| {
             let mut f = line.split('\t');
-            let (name, form, path, real) =
+            let (name, lookup, path, real) =
                 (f.next()?, f.next()?, f.next()?, f.next().unwrap_or(""));
-            Some(GuestProvenance {
+            Some(Entry {
                 name: name.to_owned(),
-                form: form.to_owned(),
-                kind: classify_guest_resolution(path, real),
+                lookup: lookup.to_owned(),
+                provenance: classify_guest_resolution(path, real, provider),
             })
         })
-        .collect()
+        .collect();
+    Record {
+        revision: crate::runtime::BASE_NAMES_REVISION,
+        entries,
+        native: None,
+    }
 }
 
 /// Run the provenance probe in a ready guest; the shell is read from the
@@ -222,7 +243,8 @@ fn parse_provenance(raw: &str) -> Vec<GuestProvenance> {
 fn probe_guest_provenance(
     keeper_socket: &Path,
     cwd: &Path,
-) -> Result<(Vec<GuestProvenance>, Option<String>), VmCliError> {
+    provider: &str,
+) -> Result<(Record, Option<String>), VmCliError> {
     let script = format!(
         "{}printf 'SHELL\\t%s\\n' \"$SHELL\"\n",
         provenance_probe_script()
@@ -266,21 +288,20 @@ fn probe_guest_provenance(
         .filter(|l| !l.starts_with("SHELL\t"))
         .collect::<Vec<_>>()
         .join("\n");
-    Ok((parse_provenance(&records), shell))
+    Ok((parse_provenance(&records, provider), shell))
+}
+
+/// Whether `shell` is the guest's copy of devcroft's own, the environment
+/// having none.
+pub fn is_runtime_shell(shell: &str) -> bool {
+    Path::new(shell).starts_with("/runtime")
 }
 
 /// One line per provenance kind, for `up` and `status`.
-pub fn provenance_summary(records: &[GuestProvenance]) -> String {
+pub fn provenance_summary(record: &Record) -> String {
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-    for r in records.iter().filter(|r| r.form == "by-name") {
-        let kind = r.kind.split(':').next().unwrap_or("");
-        *counts
-            .entry(if kind.starts_with("absent") {
-                "absent"
-            } else {
-                kind
-            })
-            .or_default() += 1;
+    for e in record.entries.iter().filter(|e| e.lookup == BY_NAME) {
+        *counts.entry(e.provenance.kind()).or_default() += 1;
     }
     counts
         .iter()
@@ -2019,7 +2040,8 @@ pub fn up_vm_instance(
         .find(|s| s.role == ShareRole::Workspace)
         .map(|s| s.host_path.clone())
         .unwrap_or_else(|| PathBuf::from(CANONICAL_GUEST_WORKSPACE));
-    let (provenance, guest_shell) = probe_guest_provenance(&endpoints.keeper_socket, &probe_cwd)?;
+    let (provenance, guest_shell) =
+        probe_guest_provenance(&endpoints.keeper_socket, &probe_cwd, provider)?;
     // `post_create` belongs to the create: once, or again when the `up` that
     // owed it did not get past it.
     let post_create = opts.hooks.post_create.as_deref().filter(|_| {
@@ -2064,7 +2086,7 @@ pub fn up_vm_instance(
         environment: super::prepare_vm::PreparedProvider::from_name(provider)
             .filter(|_| !bundle_toolchain)
             .map(|p| p.definition().to_owned()),
-        provenance,
+        provenance: Some(provenance),
         shell: guest_shell,
         trusted_manifest_sha256: opts.trusted_manifest_sha256.clone(),
         protect,
@@ -2867,44 +2889,17 @@ pub fn render_vm_policy_plan(
     for name in direct_credentials {
         let _ = writeln!(out, "  credential-clear-env: {name}");
     }
-    if let Some(inst) = existing.as_ref().filter(|i| !i.meta.provenance.is_empty()) {
-        render_guest_base_runtime(&mut out, &inst.meta.provenance, inst.meta.shell.as_deref());
+    if let Some(inst) = existing.as_ref()
+        && let Some(record) = &inst.meta.provenance
+    {
+        crate::policy::render_base_runtime(
+            &mut out,
+            record,
+            "resolve in the guest",
+            inst.meta.shell.as_deref(),
+        );
     }
     Ok(out)
-}
-
-/// The guest's base-runtime record, in the lines native `policy --render`
-/// prints for a native sandbox (`policy::render`), so the two can be read,
-/// and compared, side by side.
-fn render_guest_base_runtime(out: &mut String, records: &[GuestProvenance], shell: Option<&str>) {
-    let _ = writeln!(out);
-    let _ = writeln!(
-        out,
-        "base.runtime (revision {}; where shell and userland resolve in the guest):",
-        crate::runtime::BASE_NAMES_REVISION
-    );
-    if let Some(shell) = shell {
-        let _ = writeln!(out, "  shell: {shell}");
-    }
-    for r in records {
-        let lookup = if r.form == "by-name" {
-            format!("{} (by name)", r.name)
-        } else {
-            r.form.clone()
-        };
-        let _ = writeln!(out, "  {lookup:<24} {}", r.kind);
-    }
-    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-    for r in records {
-        let kind = r.kind.split([':', ' ']).next().unwrap_or("");
-        *counts.entry(kind).or_default() += 1;
-    }
-    let totals = counts
-        .iter()
-        .map(|(k, n)| format!("{k} {n}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let _ = writeln!(out, "  totals: {totals}");
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -3213,26 +3208,36 @@ mod tests {
 
     #[test]
     fn guest_resolutions_are_classified_as_native_classifies_them() {
-        let raw = "sh\tby-name\t/nix/store/abc-bash/bin/sh\t/nix/store/abc-bash/bin/bash\n\
-                   ls\tby-name\t/runtime/ls\t/guest-runtime\n\
-                   grep\tby-name\t\t\n\
+        let raw = "sh\tPATH\t/nix/store/abc-bash/bin/sh\t/nix/store/abc-bash/bin/bash\n\
+                   ls\tPATH\t/runtime/ls\t/guest-runtime\n\
+                   grep\tPATH\t\t\n\
                    nc\t/bin/nc\t/bin/nc\t/bin/busybox";
-        let records = parse_provenance(raw);
-        assert_eq!(records[0].kind, "closure:/nix/store/abc-bash/bin/bash");
+        let raw = format!("{raw}\njq\tPATH\t/shims/jq\t/nix/artifacts/mise/data/jq");
+        let records = parse_provenance(&raw, "mise");
+        let shown: Vec<_> = records
+            .entries
+            .iter()
+            .map(|e| e.provenance.to_string())
+            .collect();
         assert_eq!(
-            records[1].kind,
-            format!("runtime:gen-{}:/runtime/ls", crate::runtime::GENERATION)
+            shown,
+            [
+                "closure:/nix/store/abc-bash/bin/bash".to_owned(),
+                format!("runtime:gen-{}:/runtime/ls", crate::runtime::GENERATION),
+                "absent (not present)".to_owned(),
+                "image:/bin/busybox".to_owned(),
+                // An artifact provider's own install, never a closure.
+                "provider:mise:/nix/artifacts/mise/data/jq".to_owned(),
+            ]
         );
-        assert_eq!(records[2].kind, "absent (not present)");
-        assert_eq!(records[3].kind, "image:/bin/busybox");
         assert_eq!(
             provenance_summary(&records),
-            "1 absent, 1 closure, 1 runtime"
+            "1 absent, 1 closure, 1 provider, 1 runtime"
         );
         // Every base name is probed by name and at each absolute path.
         let script = provenance_probe_script();
         for name in crate::runtime::BASE_NAMES {
-            assert!(script.contains(&format!(" {name} by-name ")), "{name}");
+            assert!(script.contains(&format!(" {name} {BY_NAME} ")), "{name}");
         }
         assert!(script.contains("/usr/bin/env"));
     }

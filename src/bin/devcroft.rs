@@ -3763,11 +3763,17 @@ fn cli_up(args: &[String]) -> i32 {
                 println!("devcroft: runtime: {runtime_label}");
                 if let Some(shell) = &outcome.instance.meta.shell {
                     println!("devcroft: shell: {shell}");
+                    if devcroft::vm::is_runtime_shell(shell) {
+                        eprintln!(
+                            "devcroft: {}",
+                            devcroft::runtime::layer::runtime_shell_notice()
+                        );
+                    }
                 }
-                if !outcome.instance.meta.provenance.is_empty() {
+                if let Some(record) = &outcome.instance.meta.provenance {
                     println!(
                         "devcroft: base names by name: {}",
-                        devcroft::vm::provenance_summary(&outcome.instance.meta.provenance)
+                        devcroft::vm::provenance_summary(record)
                     );
                 }
                 println!(
@@ -4082,11 +4088,8 @@ fn print_vm_status(st: &devcroft::vm::VmLiveStatus) {
     if let Some(shell) = &st.instance.meta.shell {
         println!("shell: {shell}");
     }
-    if !st.instance.meta.provenance.is_empty() {
-        println!(
-            "base-names: {}",
-            devcroft::vm::provenance_summary(&st.instance.meta.provenance)
-        );
+    if let Some(record) = &st.instance.meta.provenance {
+        println!("base-names: {}", devcroft::vm::provenance_summary(record));
     }
     match &st.instance.meta.user {
         Some(user) => println!(

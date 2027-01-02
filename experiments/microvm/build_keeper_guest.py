@@ -119,7 +119,8 @@ def main():
                *sorted((crate / "src").glob("*.rs")), crate / "Cargo.toml", crate / "Cargo.lock",
                crate / "zig-linker.sh", crate / "zig-ar.sh", ROOT / "build_keeper_guest.py",
                ROOT / "build_guest.py", ROOT / "guest/init.c",
-               ROOT.parent.parent / "src/runtime/names.rs", ROOT.parent.parent / "src/runtime/targets.rs"]
+               ROOT.parent.parent / "src/runtime/names.rs", ROOT.parent.parent / "src/runtime/targets.rs",
+               ROOT.parent.parent / "src/shell/search.rs"]
     sources.extend([ROOT / 'fixtures/ssh-consumption-windows.json', ROOT / 'freeze_ssh_sources.py', *sorted(expected)])
     if args.adaptable:
         sources.extend([ROOT / 'fixtures/adaptable-recipe-aarch64.json', ROOT / 'adaptable/recipe.py'])

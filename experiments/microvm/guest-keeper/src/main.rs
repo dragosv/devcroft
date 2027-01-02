@@ -19,6 +19,8 @@ mod runtime_names;
 #[allow(dead_code)]
 #[path = "../../../../src/runtime/targets.rs"]
 mod runtime_targets;
+#[path = "../../../../src/shell/search.rs"]
+mod shell_search;
 
 #[allow(dead_code)]
 mod runtime {

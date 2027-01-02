@@ -50,6 +50,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+mod search;
+use search::{granted_root, is_executable_file, store_root};
+
 /// The shell devcroft asks for by name. POSIX `sh`, never `bash` — the
 /// contract is a POSIX shell, and every candidate below supplies `bin/sh`
 /// whether or not it is bash underneath.
@@ -57,9 +60,6 @@ pub const SHELL_NAME: &str = "sh";
 
 /// The shell an agent's recipe asks for with `requires.shell_env`.
 const BASH_NAME: &str = "bash";
-
-/// The store root every nix-backed provider materializes into.
-const STORE_PREFIX: &str = "/nix/store";
 
 /// An absolute shell path plus the store root to grant so it stays
 /// reachable once `/nix/store` is no longer granted wholesale.
@@ -158,20 +158,6 @@ fn granted_bash(dir: &Path, grants: &[String]) -> Option<PathBuf> {
     granted_root(&link, grants).map(|_| link)
 }
 
-/// The grant `candidate` lives under, if any — the generalized form of
-/// [`store_root`].
-///
-/// Compares canonicalized paths on both sides so a declared grant that is
-/// itself a symlink (macOS's `/tmp` → `/private/tmp` being the case this
-/// project keeps meeting) matches the resolved candidate.
-fn granted_root(candidate: &Path, grants: &[String]) -> Option<PathBuf> {
-    grants.iter().find_map(|g| {
-        let root = Path::new(g);
-        let real_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-        candidate.starts_with(&real_root).then_some(real_root)
-    })
-}
-
 /// A `PATH` search for [`SHELL_NAME`] through the *resolved* environment,
 /// host-side at `up` — never the ambient `PATH` of whoever ran it.
 ///
@@ -192,28 +178,11 @@ fn granted_root(candidate: &Path, grants: &[String]) -> Option<PathBuf> {
 /// then died with `fork/exec /usr/bin/dash: permission denied` — the
 /// original bug, moved rather than fixed.
 pub fn resolve_on_path(env: &BTreeMap<String, String>, grants: &[String]) -> Option<ResolvedShell> {
-    let path = env.get("PATH")?;
-    for dir in path.split(':').filter(|d| !d.is_empty()) {
-        let candidate = Path::new(dir).join(SHELL_NAME);
-        if !is_executable_file(&candidate) {
-            continue;
-        }
-        // Canonicalized before the store test, so a `.flox/run/...`
-        // symlink is judged by what it points at — and so the path
-        // recorded in `meta.json` is the store path itself, which
-        // `up --recreate` cannot repoint out from under a client.
-        let real = candidate.canonicalize().unwrap_or(candidate);
-        // The store first, so a store-backed shell keeps reporting its own
-        // store entry as the grant rather than the broader `/nix/store` a
-        // provider declares — narrower, and unchanged from before.
-        if let Some(root) = store_root(&real).or_else(|| granted_root(&real, grants)) {
-            return Some(ResolvedShell {
-                path: real,
-                grant: Some(root.to_string_lossy().into_owned()),
-            });
-        }
-    }
-    None
+    let (path, root) = search::on_path(env.get("PATH")?, SHELL_NAME, grants)?;
+    Some(ResolvedShell {
+        path,
+        grant: Some(root.to_string_lossy().into_owned()),
+    })
 }
 
 /// The fallback: ask the closure `env` was resolved from what it already
@@ -283,16 +252,6 @@ fn closure_roots(env: &BTreeMap<String, String>) -> Vec<PathBuf> {
     roots
 }
 
-/// `/nix/store/<hash>-<name>/any/deeper/path` → `/nix/store/<hash>-<name>`.
-///
-/// `None` for anything outside the store, which is what keeps a host path
-/// from being granted by this route.
-fn store_root(path: &Path) -> Option<PathBuf> {
-    let rest = path.strip_prefix(STORE_PREFIX).ok()?;
-    let first = rest.components().next()?;
-    Some(Path::new(STORE_PREFIX).join(first))
-}
-
 /// `nix-store --query --requisites`, or an empty list when nix is not
 /// reachable.
 ///
@@ -317,13 +276,6 @@ fn requisites(root: &Path) -> Vec<PathBuf> {
         .filter(|l| !l.is_empty())
         .map(PathBuf::from)
         .collect()
-}
-
-fn is_executable_file(path: &Path) -> bool {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path)
-        .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        .unwrap_or(false)
 }
 
 #[cfg(test)]

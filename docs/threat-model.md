@@ -102,6 +102,34 @@ Approving a manifest covers those exact bytes only — never the code, lockfiles
 flakes or scripts they point to — and for evaluator providers lets host-side
 resolution evaluate repository definitions.
 
+**The opt-in VM mode's reach into the checkout (`align-vm-runtime-with-native`).**
+A guest session can change the same host directories as a native sandbox: the
+project, the sandbox's `HOME` and its scratch directory. They're shared live, so
+a write reaches the host at once, as the user who ran `up`. What a native
+sandbox can do to a checkout, a guest can do too:
+
+- It can edit or delete any file of the project that isn't protected, including
+  build scripts, lockfiles and CI definitions that you or your tools later run
+  on the host. Neither runtime reviews or holds back such a change.
+- It can't read or write `devcroft.toml` or `.devcroft/checkout-id`. In an
+  untrusted checkout, `.git/config`, `.git/hooks/` and configured workspace hook
+  paths are read-only. `devcroft trust` lifts that, as it does natively.
+
+What differs is who enforces it. Natively the kernel the workload runs on
+confines it. For a VM, the host-side helper that serves the shares runs under a
+Seatbelt profile that grants those three directories and not the rest of the
+user's files, and it holds even against root in the guest. The helper's own code
+is attack surface that a native sandbox doesn't have.
+
+The preparation VM shares only the project, and runs the provider there as root.
+Repository code that runs there, such as a build step of a flake, can therefore
+write to the unprotected part of the project before any session starts. An untrusted
+`nix` project is refused natively for that evaluation, and isn't refused here.
+There, `devcroft.toml` is readable but not writable.
+
+None of this backs use case B. VM mode is opt-in, tested on macOS ARM64 only,
+and described as accident protection.
+
 **Not part of the boundary.** The macOS exec redirect, which makes `/bin/sh`
 and the other base names resolve inside a sandbox, is compatibility: a process
 can drop it, and what it may then execute is decided by the policy alone.

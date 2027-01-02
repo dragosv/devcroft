@@ -129,6 +129,7 @@ devcroft rm --yes
 - **Refused providers**: `up --vm` refuses a lock or flake without `aarch64-linux`, and a Flox lock that lags its manifest, before the project's VM starts. It never substitutes the bundle's own tools.
 - **Hooks**: `[hooks] post_create` and `post_start` run in the guest as they do natively, before any session is admitted. Each may take 10 minutes. A failing one stops the VM and fails `up`; `devcroft logs` shows its output.
 - **Manifest keys**: `up --vm` refuses `[ssh] forward_agent`, and a `[runtime] generation` this devcroft doesn't embed.
+- **Shell**: chosen in the native order: one on the environment's `PATH`, one from its closure's dependencies, then devcroft's own `sh`, which `up` says. `devcroft policy --render` shows where each base name resolves in the guest.
 - **User**: guest sessions run as `[identity] user` (`devcroft` by default) with uid 1000, and can't become root. Files they write in the project belong to you on the host. The preparation VM runs as root, and no session runs there.
 - **Ports**: `[network] ports`, `[network.services]` ports and `loopback = "any"` apply to the guest's own loopback, so they never conflict with the host's. To reach a server from the host, forward its port: `devcroft ssh -N -L 8080:127.0.0.1:8080 my-agent`. With `[network] allow` set, port 18080 is the egress relay's and can't be declared.
 - **Tooling layer**: `up --vm` refuses `--tools` and a `[tools]` table in your user configuration. Declare the tools in the project's environment.

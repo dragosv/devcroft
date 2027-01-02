@@ -518,17 +518,7 @@ fn adopt_provider_environment() -> io::Result<()> {
         } else {
             format!("{path}:/runtime")
         };
-        let shell = full
-            .split(':')
-            .map(|dir| std::path::Path::new(dir).join("sh"))
-            .find(|candidate| {
-                std::fs::canonicalize(candidate).is_ok_and(|real| {
-                    real.starts_with("/nix/store")
-                        || real.starts_with("/nix/artifacts")
-                        || candidate.starts_with(runtime_dir)
-                })
-            })
-            .unwrap_or_else(|| runtime_dir.join("sh"));
+        let shell = provider_shell(&path).unwrap_or_else(|| runtime_dir.join("sh"));
         // SAFETY: `run` calls this first, single-threaded, before any thread starts.
         unsafe {
             std::env::set_var("PATH", &full);
@@ -544,6 +534,22 @@ fn adopt_provider_environment() -> io::Result<()> {
         unsafe { std::env::set_var("PATH", &path) };
     }
     Ok(())
+}
+
+/// The shell of the project's own environment, in native's order
+/// (`src/shell.rs`): the first `sh` on the provider's `PATH` inside a store,
+/// then the one its closure already depends on. Only the preparation VM has the
+/// Nix database to answer the second, and it records the answer beside the
+/// environment.
+fn provider_shell(path: &str) -> Option<std::path::PathBuf> {
+    use crate::shell_search::{is_executable_file, on_path, store_root};
+    on_path(path, "sh", &["/nix/store", "/nix/artifacts"])
+        .map(|(shell, _)| shell)
+        .or_else(|| {
+            let recorded = std::fs::read_to_string("/nix/.devcroft-shell").ok()?;
+            let shell = std::path::PathBuf::from(recorded.trim_end());
+            (store_root(&shell).is_some() && is_executable_file(&shell)).then_some(shell)
+        })
 }
 
 /// Flox looks its user up and stops when there is no user database, which this
