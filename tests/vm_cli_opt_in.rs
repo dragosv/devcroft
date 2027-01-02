@@ -463,6 +463,39 @@ fn vm_ssh_config_gates_on_trusted_editor_grant_and_preserves_native_default() {
     )
     .unwrap();
 
+    // Options only native sandboxes answer are refused by name: dropping one
+    // would answer a question that was not asked.
+    write_project_manifest(&proj, "eddemo", "nix");
+    for (args, option) in [
+        (&["up", "--vm", "--plan"][..], "--plan"),
+        (&["status", "--json"], "--json"),
+        (&["status", "eddemo", "--wait"], "--wait"),
+        (&["status", "eddemo", "--next"], "--next"),
+        (&["logs", "eddemo", "--follow"], "--follow"),
+        (&["logs", "eddemo", "--service", "api"], "--service"),
+        (&["policy", "--diff"], "--diff"),
+        (&["why", "--env", "PATH", "--recorded"], "--recorded"),
+        (&["why", "--exec", "git"], "--exec"),
+        (&["ssh-config", "--diff", "eddemo"], "--diff"),
+    ] {
+        let out = h.run_in(&proj, args, &[]);
+        let said = stdout_and_stderr(&out);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {said}");
+        assert!(
+            said.contains("config:") && said.contains(option) && said.contains("not supported"),
+            "{args:?}: {said}"
+        );
+    }
+    // The control: the same commands without the option still answer.
+    let plain = h.run_in(&proj, &["status"], &[]);
+    assert_eq!(
+        plain.status.code(),
+        Some(0),
+        "{}",
+        stdout_and_stderr(&plain)
+    );
+    fs::remove_file(proj.join("devcroft.toml")).unwrap();
+
     // An instance created before the project was shared is refused rather than
     // started with a working directory its guest does not have.
     write_project_manifest(&proj, "eddemo", "nix");

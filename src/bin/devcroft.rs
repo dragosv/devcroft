@@ -320,7 +320,8 @@ agents (host)
 
 ssh
   ssh [name]                  connect over the sandbox's own SSH server
-  ssh-config [--write] [name] emit (or install) ~/.ssh/config (name required for VM instances)
+  ssh-config [--write|--diff] emit, preview diff, or atomically update ~/.ssh/config;
+    [name]                      a VM sandbox's own block (not with --diff)
   proxy <name>.devcroft       ProxyCommand handler; not typed directly
 
   help                        this text
@@ -669,16 +670,20 @@ fn cli_proxy(args: &[String]) -> i32 {
 /// *.devcroft` block for native sandboxes, or gates VM instance blocks behind
 /// `trusted_editor` user grants.
 fn cli_ssh_config(args: &[String]) -> i32 {
-    const USAGE: &str = "devcroft ssh-config: usage: devcroft ssh-config [--write] [name]";
-    let mut write = false;
+    const USAGE: &str = "devcroft ssh-config: usage: devcroft ssh-config [--write | --diff] | devcroft ssh-config [--write] <vm-name>";
+    enum Mode {
+        Print,
+        Diff,
+        Write,
+    }
+    let mut mode = Mode::Print;
     let mut name: Option<String> = None;
     for a in args {
-        if a == "--write" {
-            write = true;
-        } else if a.starts_with('-') {
-            eprintln!("{USAGE}");
-            return 2;
-        } else if name.is_none() {
+        if a == "--write" && matches!(mode, Mode::Print) {
+            mode = Mode::Write;
+        } else if a == "--diff" && matches!(mode, Mode::Print) {
+            mode = Mode::Diff;
+        } else if !a.starts_with('-') && name.is_none() {
             if !devcroft::config::is_valid_name(a) {
                 eprintln!(
                     "devcroft ssh-config: '{a}' is not a valid sandbox name \
@@ -694,7 +699,11 @@ fn cli_ssh_config(args: &[String]) -> i32 {
     }
 
     if let Some(sandbox_name) = name {
-        return cli_vm_ssh_config(&sandbox_name, write);
+        if matches!(mode, Mode::Diff) {
+            eprintln!("devcroft ssh-config: config: --diff is not supported for a VM sandbox yet");
+            return 2;
+        }
+        return cli_vm_ssh_config(&sandbox_name, matches!(mode, Mode::Write));
     }
 
     let (private_path, public_path) = match devcroft::lifecycle::client_key_paths() {
@@ -3534,10 +3543,10 @@ fn vm_rollback_creation_disabled() -> bool {
 }
 
 fn cli_up(args: &[String]) -> i32 {
-    const USAGE: &str = "devcroft up: usage: devcroft up [name] [--name <n>] [--tools <dir>] \
-                         [--recreate] [--yes] [--skip-hooks] [--agent <recipe>] \
-                         [--agent-auth <mode>] [--no-agent] [--agent-from-config] \
-                         [--agent-upgrade] [--drop-auth-state] [--vm] \
+    const USAGE: &str = "devcroft up: usage: devcroft up [name] [--name <n>] [--plan] \
+                         [--tools <dir>] [--recreate] [--yes] [--skip-hooks] \
+                         [--agent <recipe>] [--agent-auth <mode>] [--no-agent] \
+                         [--agent-from-config] [--agent-upgrade] [--drop-auth-state] [--vm] \
                          [--vm-manifest <path>]";
     let (name_override, args) = match take_name_override(args) {
         Ok(v) => v,
@@ -3610,14 +3619,19 @@ fn cli_up(args: &[String]) -> i32 {
         None => manifest,
     };
 
-    if (recreate || agent_flags.drop_auth_state) && !yes && !stdout_is_tty() {
-        eprintln!(
-            "devcroft up: --recreate/--drop-auth-state is destructive; pass --yes to run non-interactively"
-        );
-        return 2;
-    }
-
     if vm_flags.vm_mode == Some(true) {
+        if plan_only {
+            eprintln!(
+                "devcroft up: config: --plan is not supported in VM mode; `devcroft policy --render --vm` shows what a VM would be given"
+            );
+            return 2;
+        }
+        if (recreate || agent_flags.drop_auth_state) && !yes && !stdout_is_tty() {
+            eprintln!(
+                "devcroft up: --recreate/--drop-auth-state is destructive; pass --yes to run non-interactively"
+            );
+            return 2;
+        }
         // VM mode installs no agent package. An explicit request is refused
         // rather than dropped; a configured default is reported once.
         if agent_flags.has_selector() || agent_flags.drop_auth_state {
@@ -3767,13 +3781,6 @@ fn cli_up(args: &[String]) -> i32 {
         );
         return 2;
     }
-
-    // config spec: "validation succeeds but a warning is printed at
-    // `up`, once". Printed before the sandbox comes up, so a grant of
-    // `~/.ssh` is visible above whatever the run produces rather than
-    // scrolled off underneath it.
-    print_manifest_warnings(&cwd);
-    print_degraded_capabilities(&manifest);
 
     let (user_config, tools) = match select_tools_layer(tools_flag.as_deref(), "up") {
         Ok(v) => v,
@@ -4091,11 +4098,46 @@ fn print_vm_status(st: &devcroft::vm::VmLiveStatus) {
     }
 }
 
-/// `devcroft status [name]` (lifecycle spec's "Status and logs"
-/// requirement): keeper health, uptime, session count, environment
-/// staleness, and degraded capabilities. Needs the full manifest (for
-/// degraded-capability detection), so — like `up`/`policy`/`why` — it
-/// requires an actual discoverable project root, not just a name.
+/// `status` for a VM instance, or `None` when `name` isn't one. `extras`
+/// names the options given that only native sandboxes answer.
+fn vm_status(name: &str, extras: &[&str]) -> Option<i32> {
+    let Ok(Some(_)) = devcroft::vm::load_vm_instance(name) else {
+        return None;
+    };
+    if let Some(code) = refuse_for_vm("status", name, extras) {
+        return Some(code);
+    }
+    Some(match devcroft::vm::status_vm_instance(name) {
+        Ok(st) => {
+            print_vm_status(&st);
+            0
+        }
+        Err(e) => {
+            eprintln!("devcroft status: {e}");
+            e.exit_code()
+        }
+    })
+}
+
+/// Options VM mode has no answer for are refused by name: dropping one would
+/// answer a question that was not asked.
+fn refuse_for_vm(cmd: &str, name: &str, options: &[&str]) -> Option<i32> {
+    if options.is_empty() {
+        return None;
+    }
+    eprintln!(
+        "devcroft {cmd}: config: {} not supported for VM sandboxes yet ('{name}' is one)",
+        options.join(", ")
+    );
+    Some(2)
+}
+
+/// `devcroft status [name | --sandbox <name>] [--json]` (lifecycle spec's
+/// "Status and logs" requirement + `add-ux-diagnostics` D5): renders from one
+/// shared [`devcroft::lifecycle::StatusView`] (either human text or a single
+/// v1 JSON document on stdout). When queried by explicit name and recorded
+/// state exists, succeeds even if the checkout moved or its manifest is
+/// missing/invalid.
 fn cli_status(args: &[String]) -> i32 {
     const USAGE: &str = "devcroft status: usage: devcroft status [name | --sandbox <name>] [--json] [--next] [--wait [--timeout <secs>]]";
     let mut positional: Option<String> = None;
@@ -4174,6 +4216,14 @@ fn cli_status(args: &[String]) -> i32 {
         return 2;
     }
     let selected_name = positional.or(sandbox_flag);
+    let vm_extras: Vec<&str> = [
+        (json_output, "--json"),
+        (show_next, "--next"),
+        (wait, "--wait"),
+    ]
+    .into_iter()
+    .filter_map(|(given, flag)| given.then_some(flag))
+    .collect();
     if let Some(explicit_name) = selected_name.as_deref() {
         if !devcroft::config::is_valid_name(explicit_name) {
             eprintln!(
@@ -4182,17 +4232,8 @@ fn cli_status(args: &[String]) -> i32 {
             );
             return 2;
         }
-        if let Ok(Some(_)) = devcroft::vm::load_vm_instance(explicit_name) {
-            return match devcroft::vm::status_vm_instance(explicit_name) {
-                Ok(st) => {
-                    print_vm_status(&st);
-                    0
-                }
-                Err(e) => {
-                    eprintln!("devcroft status: {e}");
-                    e.exit_code()
-                }
-            };
+        if let Some(code) = vm_status(explicit_name, &vm_extras) {
+            return code;
         }
     }
 
@@ -4300,24 +4341,31 @@ fn cli_status(args: &[String]) -> i32 {
             }
         };
 
-    if let Ok(Some(_)) = devcroft::vm::load_vm_instance(&manifest.sandbox.name) {
-        return match devcroft::vm::status_vm_instance(&manifest.sandbox.name) {
-            Ok(st) => {
-                print_vm_status(&st);
-                0
-            }
-            Err(e) => {
-                eprintln!("devcroft status: {e}");
-                e.exit_code()
-            }
-        };
+    if let ResolvedStatusTarget::Manifest { manifest, .. } = &resolved
+        && let Some(code) = vm_status(&manifest.sandbox.name, &vm_extras)
+    {
+        return code;
     }
 
-    match devcroft::lifecycle::status(&manifest) {
-        Ok(s) => {
-            print_status(&s, &manifest.env.provider);
-            if matches!(s.keeper, devcroft::lifecycle::KeeperStatus::Healthy { .. }) {
-                print_legacy_filesystem_notice(&manifest.sandbox.name, &project_root);
+    let healthy_project_root = match &resolved {
+        ResolvedStatusTarget::Manifest { project_root, .. } => Some(project_root.as_path()),
+        ResolvedStatusTarget::RecordedOnly { .. } => None,
+    };
+
+    let (mut view, exit_code) = if wait {
+        let timeout = std::time::Duration::from_secs(timeout_secs.unwrap_or(30));
+        match devcroft::lifecycle::wait_for_services_with(
+            timeout,
+            std::time::Duration::from_millis(100),
+            build_once,
+        ) {
+            Ok((v, outcome)) => (v, outcome.exit_code()),
+            Err(e) => {
+                eprintln!("devcroft status: {e}");
+                return match e {
+                    devcroft::lifecycle::StatusError::State(_) => 1,
+                    devcroft::lifecycle::StatusError::Keeper(_) => 5,
+                };
             }
         }
     } else {
@@ -4782,315 +4830,6 @@ fn print_pins(manifest: &devcroft::config::Manifest, cwd: &std::path::Path, lead
     }
 }
 
-/// The tooling layer in `status`: which, what the project's `PATH` shadows in
-/// it, and whether it is stale. A layer from the user configuration is
-/// compared against the configuration as it reads now; one given with
-/// `--tools` only against itself. Nothing when there is no layer and none is
-/// configured.
-fn print_tools_status(manifest: &devcroft::config::Manifest) {
-    let recorded = devcroft::lifecycle::StatePaths::new(&manifest.sandbox.name)
-        .ok()
-        .and_then(|paths| devcroft::lifecycle::read_meta(&paths.meta).ok().flatten())
-        .and_then(|meta| meta.tools);
-    let wanted = match &recorded {
-        Some(r) if r.source == devcroft::tooling::Source::Flag.as_str() => {
-            Ok(devcroft::tooling::recorded_layer(r))
-        }
-        _ => devcroft::config::load_user_config()
-            .map_err(|e| e.to_string())
-            .and_then(|config| devcroft::tooling::select(None, &config).map_err(|e| e.to_string())),
-    };
-    if let Some(r) = &recorded {
-        println!(
-            "tools: {} ({}), on PATH after the project's",
-            r.path, r.provider
-        );
-        if !r.shadowed.is_empty() {
-            println!(
-                "tools: shadowed by the project's PATH: {}",
-                r.shadowed.join(", ")
-            );
-        }
-    }
-    match wanted {
-        Ok(wanted) => {
-            if let Some(reason) =
-                devcroft::tooling::stale_reason(recorded.as_ref(), wanted.as_ref())
-            {
-                println!("tools: stale — {reason}; run `devcroft up --recreate`");
-            }
-        }
-        Err(e) => println!("tools: unknown — {e}"),
-    }
-}
-
-/// The brew layer in `status` (`add-brew-package-layer` task 4.10): the
-/// prefix and the formulae in it, labeled as personal and not restored on
-/// recreate. Names come from directory names the session can create, so
-/// they are escaped. The origin is "a lifecycle hook" only for kegs `up`
-/// recorded in the state directory (task 4.11), else "unknown". Nothing for
-/// a sandbox without a prefix.
-fn print_brew_status(manifest: &devcroft::config::Manifest) {
-    let Some(prefix) = devcroft::lifecycle::StatePaths::new(&manifest.sandbox.name)
-        .ok()
-        .and_then(|paths| devcroft::lifecycle::read_meta(&paths.meta).ok().flatten())
-        .and_then(|meta| meta.brew_prefix)
-    else {
-        return;
-    };
-    let kegs = devcroft::brew_prefix::installed(std::path::Path::new(&prefix));
-    let by_hook = devcroft::lifecycle::StatePaths::new(&manifest.sandbox.name)
-        .map(|paths| {
-            devcroft::brew_prefix::read_hook_record(
-                &paths.root.join(devcroft::brew_prefix::HOOK_RECORD),
-            )
-        })
-        .unwrap_or_default();
-    println!(
-        "brew: personal layer at {prefix}, not part of the project environment and not \
-         restored by `devcroft up --recreate`"
-    );
-    if kegs.is_empty() {
-        println!("brew: nothing installed");
-    }
-    for keg in kegs {
-        let origin = if by_hook.contains(&keg) {
-            "a lifecycle hook"
-        } else {
-            "unknown"
-        };
-        println!(
-            "brew: {} {} (installed by: {origin})",
-            devcroft::fleet::report::escape(&keg.0),
-            devcroft::fleet::report::escape(&keg.1)
-        );
-    }
-}
-
-fn print_status(s: &devcroft::lifecycle::SandboxStatus, provider: &str) {
-    println!("sandbox: {}", s.name);
-    if let Ok(kind) = devcroft::provider::ProviderKind::from_name(provider) {
-        println!("guarantee: {}", kind.tier().describe());
-        if let Some(reason) = kind.native() {
-            println!("native mode: {reason}");
-        }
-    }
-    match &s.keeper {
-        devcroft::lifecycle::KeeperStatus::None => println!("keeper: not running"),
-        devcroft::lifecycle::KeeperStatus::Stale => {
-            println!(
-                "keeper: stale (dead pid or unresponsive socket) — run `devcroft up` to recover"
-            )
-        }
-        devcroft::lifecycle::KeeperStatus::Healthy {
-            uptime_secs,
-            session_count,
-        } => println!("keeper: healthy (uptime {uptime_secs}s, {session_count} session(s))"),
-    }
-    // Its own line, beside the keeper's rather than instead of it: waiting
-    // on a human is a healthy sandbox's normal state (`agent-attention`).
-    // The message is the agent's, escaped so it cannot drive the terminal.
-    match &s.attention {
-        Ok(Some(note)) => println!(
-            "attention: {} (reported {} ago)",
-            devcroft::fleet::report::escape(&note.message),
-            ago(devcroft::fleet::report::now_unix(), note.at_unix)
-        ),
-        Ok(None) => {}
-        Err(e) => println!("attention: unknown — {e}"),
-    }
-    match s.env_stale {
-        Some(true) => {
-            let what = match provider {
-                "nix" => "flake",
-                "mise" => "mise.toml/.mise.toml or a consumed input",
-                "pixi" => "pixi manifest, lock, config or an activation script",
-                "devbox" => "devbox.json/devbox.lock",
-                "devenv" => "devenv definition",
-                "swift" => "Swift package",
-                _ => "flox manifest",
-            };
-            println!(
-                "env: stale — the {what} changed since the last `up`; run `devcroft up --recreate`"
-            )
-        }
-        Some(false) => println!("env: fresh"),
-        None => println!("env: unknown"),
-    }
-    // add-hardened-tier: `resolved_backend` is "process" for the process
-    // tier, or "<backend>/<platform>" (e.g. "gvisor/systrap") for the
-    // hardened tier — printed as `isolation: hardened (gvisor/systrap)`
-    // per that change's spec scenario, `isolation: process` otherwise.
-    match s.isolation.as_deref() {
-        Some("process") => println!("isolation: process"),
-        Some(backend) => println!("isolation: hardened ({backend})"),
-        None => println!("isolation: unknown (no successful `up` yet)"),
-    }
-    // `add-manifest-approval`: trust state, recorded/current hash, unapplied keys,
-    // and manifest visibility inside the sandbox.
-    match s.trust_state {
-        Some(devcroft::trust::TrustState::Trusted) => println!("trust: trusted"),
-        Some(devcroft::trust::TrustState::Untrusted) => println!("trust: untrusted"),
-        None if s.isolation.is_some() => println!("trust: unrecorded (legacy generation)"),
-        None => {}
-    }
-    if let Some(rec_hash) = &s.manifest_sha256 {
-        let match_note = match s.manifest_matches_disk {
-            Some(true) => " (matches disk)",
-            Some(false) if s.trust_state == Some(devcroft::trust::TrustState::Trusted) => {
-                " (CHANGED on disk; running sessions are NOT revoked — run `devcroft down && devcroft up` or `devcroft trust && devcroft up --recreate`)"
-            }
-            Some(false) => " (changed on disk)",
-            None => " (current disk file unreadable)",
-        };
-        println!("manifest.sha256: {rec_hash}{match_note}");
-    }
-    if let Some(vis) = &s.manifest_visibility {
-        println!("manifest.visibility: {vis}");
-    }
-    if !s.not_applied.is_empty() {
-        println!("not_applied:");
-        for na in &s.not_applied {
-            println!("  {} ({})", na.key, na.summary);
-        }
-    }
-    match (&s.sandbox_identity, &s.isolation) {
-        (Some(id), _) => println!("identity: {id}"),
-        (None, Some(_)) => println!(
-            "identity: legacy (the user's uid and name; `devcroft up --recreate` starts the \
-             sandbox with its own)"
-        ),
-        (None, None) => {}
-    }
-    // `add-session-locale` D7: what sessions start with, and why.
-    match (&s.session_locale, &s.isolation) {
-        (Some(locale), _) => println!("locale: {locale}"),
-        (None, Some(_)) => println!(
-            "locale: not recorded (brought up before devcroft resolved one; \
-             `devcroft up --recreate` resolves it)"
-        ),
-        (None, None) => {}
-    }
-    // `add-own-userland`: the generation the keeper started with, beside
-    // the installed binary's. A live keeper keeps its own until
-    // `up --recreate`, so a difference is worth one line saying so.
-    let installed = devcroft::runtime::GENERATION;
-    match s.runtime_generation {
-        Some(g) if g == installed => println!("runtime: generation {g}"),
-        Some(g) => println!(
-            "runtime: generation {g} (the installed devcroft embeds {installed}; \
-             sessions keep {g} until `devcroft up --recreate`)"
-        ),
-        None => println!(
-            "runtime: not recorded (the installed devcroft embeds generation {installed}; \
-             `devcroft up --recreate` starts the sandbox with it)"
-        ),
-    }
-    if s.runtime_shell {
-        println!(
-            "shell: {}",
-            devcroft::runtime::layer::runtime_shell_notice()
-        );
-    }
-    // `add-runtime-provenance`: counts per kind, and every host entry by
-    // name, since those are what break reproducibility at this level.
-    match &s.base_runtime {
-        Some(record) => {
-            let counts = record
-                .counts()
-                .iter()
-                .map(|(k, n)| format!("{k} {n}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            println!("base runtime: {counts} (`policy --render` lists each)");
-            for e in record.host_entries() {
-                let what = if e.lookup == devcroft::runtime::provenance::BY_NAME {
-                    format!("{} (by name)", e.name)
-                } else {
-                    e.lookup.clone()
-                };
-                println!(
-                    "  host: {what} → {}",
-                    e.provenance.path().unwrap_or_default()
-                );
-            }
-        }
-        None => println!("base runtime: not recorded (run `devcroft up` to record it)"),
-    }
-    // A healthy keeper with a dead database must not read as simply
-    // healthy (the `services` spec's "failure is visible, never silent"),
-    // so failures are named per service rather than summarized.
-    match &s.services {
-        None => {}
-        Some(report) => {
-            for svc in &report.states {
-                // The pid is only shown while running: process-compose
-                // keeps reporting the last pid after a service dies, and
-                // printing it next to "failed" reads as though something
-                // is still there to inspect.
-                // Readiness as fleet's `ls` shows it, only for a service
-                // with a probe (`add-service-readiness`): without this an
-                // `up` sandbox reported a postgres whose `pg_isready` had
-                // not passed exactly as one that had.
-                let readiness = match svc.ready {
-                    Some(true) => ", ready",
-                    Some(false) => ", not ready",
-                    None => "",
-                };
-                match svc.pid {
-                    Some(pid) if svc.health == devcroft::services::ServiceHealth::Running => {
-                        println!(
-                            "service {}: {} pid={pid}{readiness}",
-                            svc.name,
-                            svc.health.label()
-                        )
-                    }
-                    _ => println!("service {}: {}{readiness}", svc.name, svc.health.label()),
-                }
-            }
-            // A supervisor that never came up, or died, is the failure
-            // that used to be invisible: every service disappeared from
-            // the listing at once and the sandbox read as healthy.
-            if let Some(err) = &report.supervisor_error {
-                println!("services: {err} — see `devcroft logs` for output");
-            }
-            let failed = report
-                .states
-                .iter()
-                .filter(|s| s.health.is_failure())
-                .count();
-            if failed > 0 {
-                println!("services: {failed} failed — see `devcroft logs` for output");
-            }
-        }
-    }
-
-    // `add-port-allocation`: every allocated port with the variable that
-    // carries it, since nothing can connect to a value it cannot read. A
-    // stopped sandbox keeps its record, but a bare port there would read as
-    // though something were listening on it.
-    let running = matches!(s.keeper, devcroft::lifecycle::KeeperStatus::Healthy { .. });
-    for a in &s.allocations {
-        if running {
-            println!("port {}={} (service {})", a.var, a.port, a.service);
-        } else {
-            println!(
-                "port {}={} (service {}): recorded for this sandbox; nothing is \
-                 listening while it is down",
-                a.var, a.port, a.service
-            );
-        }
-    }
-
-    if s.degraded.is_empty() {
-        println!("policy: no degraded capabilities on this host");
-    } else {
-        for d in &s.degraded {
-            println!("policy: {d}");
-        }
-    }
-}
-
 /// Prints a sandbox's log, with terminal controls escaped when stdout is a
 /// terminal: log content comes from inside the sandbox.
 fn print_log_bytes(bytes: Vec<u8>) -> i32 {
@@ -5109,10 +4848,10 @@ fn print_log_bytes(bytes: Vec<u8>) -> i32 {
     0
 }
 
-/// `devcroft logs [name] [--tail N]` (lifecycle spec's "Status and logs"
-/// requirement): the keeper log tail, including session spawn/exit
-/// records with timestamps (`keeper::connection` writes these to its own
-/// stdout/stderr, which `up` redirects to this file).
+/// `devcroft logs [name] [--tail N] [--service <service>] [--follow | -f]`
+/// (lifecycle spec's "Status and logs" requirement + `add-ux-diagnostics` D2 +
+/// `add-ux-diagnostics-phase3` D3): bounded snapshot or streaming follow of
+/// keeper logs or verified-attribution lines for one declared service.
 fn cli_logs(args: &[String]) -> i32 {
     const USAGE: &str = "devcroft logs: usage: devcroft logs [name] [--tail N] [--service <service>] [--follow | -f]";
     let mut name_arg: Option<String> = None;
@@ -5185,6 +4924,13 @@ fn cli_logs(args: &[String]) -> i32 {
     };
 
     if let Ok(Some(_)) = devcroft::vm::load_vm_instance(&name) {
+        let extras: Vec<&str> = [(follow, "--follow"), (service.is_some(), "--service")]
+            .into_iter()
+            .filter_map(|(given, flag)| given.then_some(flag))
+            .collect();
+        if let Some(code) = refuse_for_vm("logs", &name, &extras) {
+            return code;
+        }
         return match devcroft::vm::logs_vm_instance(&name, tail) {
             Ok(text) => print_log_bytes(text.into_bytes()),
             Err(e) => {
@@ -5194,12 +4940,51 @@ fn cli_logs(args: &[String]) -> i32 {
         };
     }
 
-    match devcroft::lifecycle::logs_bytes(&name, tail) {
-        Ok(bytes) => print_log_bytes(bytes),
-        Err(e) => {
-            eprintln!("devcroft logs: state: {e}");
-            1
-        }
+    // SAFETY: `isatty` has no preconditions beyond passing a valid fd integer.
+    let is_tty = unsafe { libc::isatty(libc::STDOUT_FILENO) } != 0;
+
+    if follow {
+        let mut out = std::io::stdout().lock();
+        let mut err = std::io::stderr().lock();
+        return match devcroft::lifecycle::follow_logs(
+            &name,
+            service.as_deref(),
+            tail,
+            is_tty,
+            &mut out,
+            &mut err,
+        ) {
+            Ok(()) => 0,
+            Err(e) => {
+                use std::io::Write;
+                let _ = writeln!(err, "devcroft logs: {e}");
+                e.exit_code()
+            }
+        };
+    }
+
+    let snapshot = match service.as_deref() {
+        Some(svc) => match devcroft::lifecycle::logs_service_snapshot(&name, svc, tail) {
+            Ok(snap) => snap,
+            Err(e) => {
+                eprintln!("devcroft logs: {e}");
+                return e.exit_code();
+            }
+        },
+        None => match devcroft::lifecycle::logs_snapshot(&name, tail) {
+            Ok(snap) => snap,
+            Err(e) => {
+                eprintln!("devcroft logs: state: {e}");
+                return 1;
+            }
+        },
+    };
+
+    if snapshot.truncated {
+        eprintln!(
+            "devcroft logs: note: log exceeded {} MiB snapshot cap; showing the last complete lines",
+            devcroft::lifecycle::MAX_LOG_READ_BYTES / (1024 * 1024)
+        );
     }
 
     use std::io::Write;
@@ -6638,18 +6423,20 @@ fn cli_runtime(args: &[String]) -> i32 {
     }
 }
 
-/// `devcroft policy --render [--backend nono] [name]` (policy spec's
-/// "Inspectable policy" requirement).
+/// `devcroft policy --render [--backend nono] [name]` or
+/// `devcroft policy --diff [name]` (policy spec's "Inspectable policy"
+/// requirement + `add-ux-diagnostics-phase2` D4).
 fn cli_policy(args: &[String]) -> i32 {
-    const USAGE: &str =
-        "devcroft policy: usage: devcroft policy --render [--backend nono] [--vm] [name]";
+    const USAGE: &str = "devcroft policy: usage: devcroft policy --render [--backend nono] [--vm] [name] | devcroft policy --diff [name]";
     let mut render = false;
+    let mut diff = false;
     let mut vm_mode = false;
     let mut name_arg: Option<String> = None;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--render" => render = true,
+            "--diff" => diff = true,
             "--vm" => vm_mode = true,
             "--backend" => match it.next().map(String::as_str) {
                 Some("nono") => {}
@@ -6695,6 +6482,15 @@ fn cli_policy(args: &[String]) -> i32 {
                 Ok(v) => v,
                 Err(code) => return code,
             };
+        if (vm_mode
+            || matches!(
+                devcroft::vm::load_vm_instance(&manifest.sandbox.name),
+                Ok(Some(_))
+            ))
+            && let Some(code) = refuse_for_vm("policy", &manifest.sandbox.name, &["--diff"])
+        {
+            return code;
+        }
         let paths = match devcroft::lifecycle::StatePaths::new(&manifest.sandbox.name) {
             Ok(p) => p,
             Err(e) => {
@@ -8426,8 +8222,9 @@ fn provider_static_name(name: &str) -> &'static str {
 /// or `devcroft why --exec <CMD> [name]` (policy spec's "Explainable decisions"
 /// requirement + `add-ux-diagnostics-phase2` D3).
 fn cli_why(args: &[String]) -> i32 {
-    const USAGE: &str = "devcroft why: usage: devcroft why [--vm] --path <p> --op <read|write|readwrite> [--provisioning] [name] | devcroft why [--vm] --host <domain> [--provisioning] [name] | devcroft why [--vm] --env <NAME> [name]";
+    const USAGE: &str = "devcroft why: usage: devcroft why [--vm] --path <p> --op <read|write|readwrite> [--provisioning] [name] | devcroft why [--vm] --host <domain> [--provisioning] [name] | devcroft why [--vm] --env <NAME> [--recorded] [name] | devcroft why --exec <CMD> [name]";
     let mut provisioning = false;
+    let mut recorded = false;
     let mut vm_mode = false;
     let mut path: Option<String> = None;
     let mut op: Option<String> = None;
@@ -8608,6 +8405,13 @@ fn cli_why(args: &[String]) -> i32 {
             .flatten()
             .is_some()
     {
+        let extras: Vec<&str> = [(recorded, "--recorded"), (exec_cmd.is_some(), "--exec")]
+            .into_iter()
+            .filter_map(|(given, flag)| given.then_some(flag))
+            .collect();
+        if let Some(code) = refuse_for_vm("why", &manifest.sandbox.name, &extras) {
+            return code;
+        }
         if provisioning && env_name.is_some() {
             eprintln!(
                 "devcroft why: --env answers for sessions only; the activation script starts from the same environment"
@@ -8703,6 +8507,45 @@ fn cli_why(args: &[String]) -> i32 {
         println!("{}", v.detail);
         return 0;
     }
+
+    if provisioning && env_name.is_some() {
+        eprintln!(
+            "devcroft why: --env answers for sessions only; the activation script starts \
+             from the same environment"
+        );
+        return 2;
+    }
+
+    if let Some(name) = env_name.as_deref()
+        && recorded
+    {
+        let meta = devcroft::lifecycle::StatePaths::new(&manifest.sandbox.name)
+            .ok()
+            .and_then(|p| devcroft::lifecycle::read_meta(&p.meta).ok().flatten());
+        let (compiled, _) = compile_with_provider_grants(&manifest, &project_root);
+        return print_recorded_env_explanation(
+            &manifest.sandbox.name,
+            name,
+            meta.as_ref(),
+            &compiled,
+        );
+    }
+
+    if let Some(cmd) = exec_cmd.as_deref() {
+        let meta = devcroft::lifecycle::StatePaths::new(&manifest.sandbox.name)
+            .ok()
+            .and_then(|p| devcroft::lifecycle::read_meta(&p.meta).ok().flatten());
+        let (compiled, _) = compile_with_provider_grants(&manifest, &project_root);
+        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        return print_exec_provenance(
+            cmd,
+            meta.as_ref(),
+            &compiled,
+            Some(&project_root),
+            home.as_deref(),
+        );
+    }
+
     let (compiled, fidelity) = compile_with_provider_grants(&manifest, &project_root);
     // An inverted verdict is worse than none: an agent acts on it. So an
     // incomplete policy gives no bare ALLOWED/DENIED, only why it cannot.

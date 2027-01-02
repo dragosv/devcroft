@@ -33,6 +33,10 @@ pub use hooks::HookError;
 pub use materialize::{
     ENTRY as MATERIALIZE_ENTRY, Installer, REQUEST_ENV as MATERIALIZE_REQUEST_ENV,
 };
+pub use plan::{
+    DeclaredPlan, PlanAction, PlanRefusal, PlannedAgent, PlannedBroker, PlannedCredential,
+    RecordedPlan, UpPlan, plan_up,
+};
 pub use state::{
     AgentMetaState, Allocation, Health, KEEPER_PROTOCOL_VERSION, Liveness, Meta, RecordedAgent,
     ServicePortBinding, StatePaths, ToolsRecord, client_key_paths, data_dir, fleet_state_dir,
